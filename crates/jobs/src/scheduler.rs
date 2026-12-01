@@ -75,6 +75,9 @@ pub(crate) fn spawn_ticking(
                 tracing::warn!(%error, "job scheduler tick failed");
             }
             // Retention of every kind, by one instance rather than every worker.
+            // A change of leader is safe: the cleanup is idempotent, so two
+            // leaders for a moment run it twice to no effect, and a new leader
+            // runs it at once, so it never pauses for much over a minute.
             if leads && cleaned.is_none_or(|at| at.elapsed() >= CLEANUP_EVERY) {
                 cleaned = Some(std::time::Instant::now());
                 if let Err(error) = crate::cleanup(&pool).await {

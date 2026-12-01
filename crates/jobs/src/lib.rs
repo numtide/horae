@@ -175,9 +175,15 @@ impl Registry {
     /// handler's own cleanup, the end of exhausted jobs whose last attempt
     /// lost its worker, and the removal of succeeded jobs kept for less than
     /// 30 days. Removal after 30 days, for every kind, is [`cleanup`]'s.
+    /// A handler whose cleanup fails does not hold back the rest; its error
+    /// is logged, and the first one returned at the end.
     pub async fn cleanup(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
-        for handler in self.handlers.values() {
-            handler.cleanup(pool).await?;
+        let mut failed = None;
+        for (kind, handler) in &self.handlers {
+            if let Err(error) = handler.cleanup(pool).await {
+                tracing::warn!(kind, %error, "job handler cleanup failed");
+                failed.get_or_insert(error);
+            }
         }
         let (kinds, _) = self.claimable();
         worker::end_exhausted(pool, &kinds).await?;
@@ -199,7 +205,7 @@ impl Registry {
             .execute(pool)
             .await?;
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 

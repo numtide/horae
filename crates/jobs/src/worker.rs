@@ -201,13 +201,19 @@ async fn claim_kinds(
            claimed AS (
              UPDATE horae_jobs j
                 SET status = 'running', attempts = j.attempts + 1,
+                    -- `j` is the version this statement locked; the subquery
+                    -- covers attempts an older binary opened without the column.
+                    last_attempt = GREATEST(j.last_attempt,
+                        (SELECT COALESCE(max(attempt), 0) FROM horae_job_attempts
+                          WHERE job_id = j.id)) + 1,
                     stale_after_secs = candidate.stale, heartbeat_at = now(),
                     lease_until = now() + candidate.stale * interval '1 second',
                     worker_id = $1, claim_token = $2,
                     started_at = COALESCE(j.started_at, now()), updated_at = now()
                FROM candidate
               WHERE j.id = candidate.id
-          RETURNING j.id, j.org_id, j.kind, j.payload, j.attempts, j.stale_after_secs
+          RETURNING j.id, j.org_id, j.kind, j.payload, j.attempts, j.last_attempt,
+                    j.stale_after_secs
            ),
            -- A reclaimed job's previous attempt lost its worker.
            interrupted AS (
@@ -220,10 +226,7 @@ async fn claim_kinds(
              -- budget. The filter reads `interrupted` to close the previous
              -- attempt first: `horae_job_attempts_open_idx` allows one open.
              INSERT INTO horae_job_attempts (id, org_id, job_id, attempt, worker_id, started_at)
-             SELECT $5, claimed.org_id, claimed.id,
-                    (SELECT COALESCE(max(attempt), 0) + 1 FROM horae_job_attempts
-                      WHERE job_id = claimed.id),
-                    $1, now()
+             SELECT $5, claimed.org_id, claimed.id, claimed.last_attempt, $1, now()
                FROM claimed
               WHERE (SELECT count(*) FROM interrupted) >= 0
            )
