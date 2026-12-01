@@ -40,6 +40,7 @@ struct CalEvent {
     state: EntryState,
     /// Whether the loaded sheet and choices allow changing it; `busy` locks it too.
     editable: bool,
+    synced_from_harvest: bool,
 }
 
 /// One day's events, and the minute ranges they occupy so the "+ Add time"
@@ -105,6 +106,7 @@ fn layout(
                     client: clients.get(&e.project_id).cloned().unwrap_or_default(),
                     state: e.state,
                     editable: tracking::editable(loaded, tracking, e),
+                    synced_from_harvest: e.synced_from_harvest,
                 });
             }
             CalDay { events, occupied }
@@ -130,6 +132,7 @@ pub(super) fn CalendarView(
     /// Whether the sheet's write context has arrived.
     loaded: Memo<bool>,
 ) -> Element {
+    let tr = crate::i18n::use_tr();
     // The free calendar slot the cursor is over: (column, snapped minute). Drives
     // the cursor-following "+ Add time" hint.
     let mut add_hint = use_signal(|| None::<(usize, i32)>);
@@ -391,11 +394,12 @@ pub(super) fn CalendarView(
                                     base.to_string()
                                 };
                                 let lock_title = match ev.state {
-                                    EntryState::Submitted => "Submitted for approval — can't be moved",
-                                    EntryState::Approved => "Approved — can't be moved",
-                                    EntryState::Invoiced => "Invoiced — can't be moved",
-                                    EntryState::Open if locked => "Not currently editable",
-                                    EntryState::Open => "",
+                                    _ if ev.synced_from_harvest => tr.harvest_mirror_read_only(),
+                                    EntryState::Submitted => "Submitted for approval — can't be moved".into(),
+                                    EntryState::Approved => "Approved — can't be moved".into(),
+                                    EntryState::Invoiced => "Invoiced — can't be moved".into(),
+                                    EntryState::Open if locked => "Not currently editable".into(),
+                                    EntryState::Open => String::new(),
                                 };
                                 let id = ev.id;
                                 let timed = ev.timed;

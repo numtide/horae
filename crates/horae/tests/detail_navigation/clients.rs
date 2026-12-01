@@ -41,6 +41,7 @@ pub(super) fn overview(probe: &Probe) -> client::ClientOverview {
             active_projects: 1,
             total_projects: 1,
             project_currencies: vec!["USD".into()],
+            synced_from_harvest: false,
         }],
     }
 }
@@ -329,6 +330,7 @@ async fn detail_distinguishes_restricted_from_unset_rate() {
                     client: client_record(id),
                     billing,
                 },
+                synced_from_harvest: false,
             }),
         );
         let dom = mount(&probe);

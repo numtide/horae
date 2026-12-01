@@ -33,6 +33,7 @@ pub mod menu;
 pub mod modal;
 
 mod models {
+    pub use horae_types::harvest_mirror;
     pub use horae_types::jobs::*;
 
     pub mod user {
@@ -1641,9 +1642,41 @@ mod server_fns {
         Ok(probe.connection.borrow().clone())
     }
 
+    /// The mirror panel's functions. Its status is refused, as for anyone
+    /// the mirror is not shown to, so the panel stays out of these tests.
+    pub mod mirror {
+        use super::super::models::harvest_mirror::{MirrorStatus, PassScope};
+        use dioxus::prelude::ServerFnError;
+
+        fn refused<T>() -> Result<T, ServerFnError> {
+            Err(ServerFnError::ServerError {
+                message: "Administrator access required".into(),
+                code: 403,
+                details: None,
+            })
+        }
+
+        pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+        pub async fn pause_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+        pub async fn resume_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+        pub async fn run_harvest_mirror_pass(_: PassScope) -> Result<uuid::Uuid, ServerFnError> {
+            refused()
+        }
+        pub async fn set_harvest_mirror_interval(_: u32) -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+    }
+
     pub async fn list_harvest_import_jobs(
         before: Option<Uuid>,
         limit: Option<i64>,
+        _kind: Option<String>,
     ) -> Result<Vec<models::JobStatus>, ServerFnError> {
         let probe = consume_context::<Probe>();
         probe.history_cursors.borrow_mut().push(before);

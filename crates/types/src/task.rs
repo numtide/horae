@@ -34,6 +34,9 @@ pub struct TaskCatalogEntry {
     /// in its own currency.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_rate_cents: Option<i64>,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 /// Rows and affordances share the same current authorization transaction.

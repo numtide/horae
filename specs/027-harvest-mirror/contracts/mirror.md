@@ -99,21 +99,37 @@ Harvest import section.
 
 ## Read-only refusal (FR-020)
 
-`OpError::Conflict` with code `harvest_mirror_read_only` and the message "Synced from Harvest: edit
-this in Harvest while the mirror is on." Mapped as:
+`OpError::Conflict` with the reason `harvest_mirror_read_only` and the message "Synced from Harvest:
+edit this in Harvest while the mirror is on." Mapped as:
 
-- server functions: 409 with the message;
-- `/api/v1`: `application/problem+json`, status 409, `type` `…/problems/harvest-mirror-read-only`;
+- server functions: 409 with the message, and the reason in `details`;
+- `/api/v1`: `application/problem+json`, status 409, `code` `harvest_mirror_read_only` (`type`
+  stays `about:blank`, as for every other problem);
 - `/harvest/v2`: 422 with `{"message": …}`, Harvest's error shape.
 
-Guarded operations: create, update, archive, restore and delete of clients, projects (including
-tasks, task settings, managers, member budgets and rates on them), tasks, people (profile fields
-Harvest owns: name, email, active, rates), time entries (including timers, submit and approve) and
-invoices (including status changes). Not guarded: permissions, profiles, sign-in bindings, API
-tokens, OAuth, organization settings, plugins, notification preferences.
+The guard (`importers::harvest::mirror::guard`, called through `ops::harvest_mirror::guard`)
+refuses while the mirror is on or paused: only turning it off hands the records back (FR-023). An
+existing record is refused when it has Harvest provenance (`harvest_import_map`); a new record of a
+mirrored kind is always refused. A replay (`ops::begin_replay`) is let through: the guard's query
+reads the transaction-local `horae.replay` setting.
 
-The UI shows a "Synced from Harvest" badge on mirrored records' detail and rows and disables their
-edit actions with the same text as a tooltip. The read DTOs gain `synced_from_harvest: bool`.
+Guarded operations: create, update, archive, restore and delete of clients, projects (including
+tasks, task settings, member budgets and rates on them, through the project editor), tasks, a
+person's rates, adding people from the People page, time entries (including timers, submit,
+approve and reopen) and invoices (generation, edits and status changes). Reordering a day's entries
+stays open: the order is Horae's own.
+
+Not guarded: permissions, profiles, sign-in bindings, API tokens, OAuth, organization settings,
+plugins, notification preferences, and what the mirror leaves for an administrator to settle in
+Horae: project manager designations, a person's email and active flag (the status page's
+`differences`). Adding people through sign-in provisioning or the operator CLI stays open too, as
+that is how someone reaches Horae at all.
+
+The UI shows a "Synced from Harvest" badge on mirrored records' rows and detail and removes or
+disables their edit actions, with the same text as a tooltip; New buttons and the Start timer panel
+say the same while the mirror is on or paused (`harvest_mirror_read_only`, any signed-in person).
+The read DTOs gain `synced_from_harvest: bool`. Invoices from Harvest are already read only as
+imported invoices.
 
 ## Configuration
 

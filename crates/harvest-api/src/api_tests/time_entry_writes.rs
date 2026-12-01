@@ -594,6 +594,56 @@ async fn submitted_approved_and_invoiced_entries_are_locked(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn mirrored_entries_are_refused_with_422_while_the_mirror_runs(pool: PgPool) {
+    let team = team(&pool).await;
+    let app = router(pool.clone(), limiter());
+    let mirrored = time_entry(&pool, &team.member, EntryState::Open).await;
+    sqlx::query!(
+        "INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)
+         VALUES ($1, 'time_entry', 1, $2)",
+        team.admin.org_id,
+        mirrored
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at)
+         VALUES ($1, $2, 'on', $3, now())",
+        Uuid::now_v7(),
+        team.admin.org_id,
+        team.admin.user_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let uri = format!(
+        "/harvest/v2/time_entries/{}",
+        api_id(&pool, "time_entry", mirrored).await
+    );
+    let new = entry(&pool, &team.member, json!({ "hours": 1 })).await;
+    for request in [
+        json_request("PATCH", &uri, &team.member_token, &json!({ "hours": 2 })),
+        bare("DELETE", &uri, &team.member_token),
+        json_request(
+            "POST",
+            "/harvest/v2/time_entries",
+            &team.member_token,
+            &new,
+        ),
+    ] {
+        let (status, refused) = send(&app, request).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");
+        assert!(
+            refused["message"]
+                .as_str()
+                .is_some_and(|message| message.starts_with("Synced from Harvest")),
+            "{refused}"
+        );
+    }
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn missing_and_malformed_fields_are_422(pool: PgPool) {
     let team = team(&pool).await;
     let app = router(pool.clone(), limiter());

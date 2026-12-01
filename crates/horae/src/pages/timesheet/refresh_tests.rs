@@ -259,6 +259,7 @@ fn draft_rows_lists_only_rows_nothing_else_shows_this_week() {
         sort_order: 0,
         state: horae_core::types::EntryState::Open,
         created_at: chrono::Utc::now(),
+        synced_from_harvest: false,
     };
     let rows = draft_rows(&drafts, start, std::slice::from_ref(&entry), &[pending]);
     assert_eq!(rows, vec![hidden]);

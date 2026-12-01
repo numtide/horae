@@ -37,6 +37,7 @@ fn overview() -> project::ProjectOverview {
             },
             client: Some(client),
             can_edit: true,
+            synced_from_harvest: false,
         }],
     }
 }

@@ -377,6 +377,13 @@ pub async fn set_status(
     target: InvoiceStatus,
 ) -> Result<Done<Invoice>, OpError> {
     authorize_write(actor)?;
+    super::harvest_mirror::guard(
+        tx,
+        actor,
+        crate::models::harvest_mirror::MirrorEntity::Invoice,
+        Some(id),
+    )
+    .await?;
     let org_id = actor.org_id();
     balances::lock_invoices(tx, org_id).await?;
 

@@ -66,6 +66,7 @@ pub fn use_running_timer() -> RunningTimer {
 pub fn TimerWidget() -> Element {
     let mut timer = use_running_timer();
     let timer_resource = timer.entry;
+    let mirror_read_only = super::synced::use_mirror_read_only();
 
     // A 1s tick re-renders this component so the running display counts up.
     // Idle, there is nothing to count, so the tick does not re-render.
@@ -349,6 +350,10 @@ pub fn TimerWidget() -> Element {
                         if catalog_pending {
                             div { class: "sidebar-timer-pop-body",
                                 Loading { label: "Loading projects…" }
+                            }
+                        } else if mirror_read_only() {
+                            div { class: "sidebar-timer-pop-body", "data-testid": "sidebar-timer-mirror",
+                                super::synced::MirrorNotice {}
                             }
                         } else if nothing_to_track {
                             div { class: "sidebar-timer-pop-body",

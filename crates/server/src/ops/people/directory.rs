@@ -45,7 +45,11 @@ pub async fn page(tx: &mut Tx, actor: &Actor, week: NaiveDate) -> Result<PeopleP
                   p.source AS "source?", p.built_in_profile AS "built_in_profile?",
                   t.name AS "template?",
                   ($6::bool OR ($7::bool AND d.managed) OR ($8::bool AND u.id=$2)) AS "hours_visible!",
-                  wk.total AS "total?", wk.billable AS "billable?"
+                  wk.total AS "total?", wk.billable AS "billable?",
+                  EXISTS (SELECT 1 FROM harvest_import_map hm
+                            JOIN harvest_mirrors mirror ON mirror.org_id=hm.org_id AND mirror.state<>'off'
+                           WHERE hm.org_id=u.org_id AND hm.harvest_entity_type='person'
+                             AND hm.horae_id=u.id) AS "synced_from_harvest!"
              FROM users u
              CROSS JOIN LATERAL (SELECT EXISTS (
                SELECT 1 FROM person_management_assignments m
@@ -105,6 +109,7 @@ pub async fn page(tx: &mut Tx, actor: &Actor, week: NaiveDate) -> Result<PeopleP
             name: row.name,
             email: row.email,
             active: row.active,
+            synced_from_harvest: row.synced_from_harvest,
         })
         .collect();
     Ok(PeoplePage {

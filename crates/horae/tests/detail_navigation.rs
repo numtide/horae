@@ -65,11 +65,14 @@ pub mod toast;
 #[allow(dead_code)]
 #[path = "../src/components/today.rs"]
 pub mod today;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 mod components {
     pub use super::{
         back_link, badge, button, card, combobox, confirm_dialog, controls, date_field, debounce,
         filter_bar, form, icons, menu, modal, page_header, screen_state, select_field, session,
-        table, toast, today,
+        synced, table, toast, today,
     };
 }
 #[path = "../src/pages/clients.rs"]
@@ -969,6 +972,15 @@ fn run_action<O: 'static, T: 'static>(
 mod server_fns {
     use super::*;
     use assignment::Assignment;
+
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
     use client::Client;
     use invoice::{Invoice, InvoiceDetailView, InvoiceListItem, InvoiceWithLines};
     use organization::OrgBranding;
@@ -1123,6 +1135,7 @@ mod server_fns {
             can_manage: !probe.member && !probe.reader,
             can_read_invoices: !probe.member && !probe.reader,
             details: get_client_details(id).await?,
+            synced_from_harvest: false,
         })
     }
     pub async fn create_client_profile(
@@ -1327,6 +1340,7 @@ mod server_fns {
             team,
             tasks,
             budget: None,
+            synced_from_harvest: false,
         })
     }
     pub async fn list_project_spend(

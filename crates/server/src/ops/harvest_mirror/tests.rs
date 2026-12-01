@@ -5,6 +5,7 @@ use uuid::Uuid;
 
 use super::*;
 use crate::config::JobPolicy;
+use crate::models::harvest_mirror::{MirrorEntityCounts, MirrorPassReport};
 use crate::jobs::{self, JobPayload};
 use crate::ops::{Caller, NoEvents, OpError, begin};
 use horae_core::importers::harvest::types::{ImportMode, SyncScope};
@@ -152,8 +153,29 @@ async fn only_administrators_reach_the_mirror(pool: PgPool) {
         id: org.id,
         admin: member,
     };
+    let forbidden = |result: &Result<_, OpError>| matches!(result, Err(OpError::Forbidden(_)));
     let refused = as_admin(&pool, &member, async |tx, actor| pause(tx, actor).await).await;
-    assert!(matches!(refused, Err(OpError::Forbidden(_))), "{refused:?}");
+    assert!(forbidden(&refused), "{refused:?}");
+    let refused = as_admin(&pool, &member, async |tx, actor| resume(tx, actor).await).await;
+    assert!(forbidden(&refused), "{refused:?}");
+    let refused = as_admin(&pool, &member, async |tx, actor| {
+        enable(tx, actor, true, 300).await
+    })
+    .await;
+    assert!(forbidden(&refused), "{refused:?}");
+    let refused = as_admin(&pool, &member, async |tx, actor| {
+        set_interval(tx, actor, 600).await
+    })
+    .await;
+    assert!(forbidden(&refused), "{refused:?}");
+    let refused = as_admin(&pool, &member, async |tx, actor| {
+        run_pass(tx, actor, PassScope::Full).await
+    })
+    .await;
+    assert!(
+        matches!(refused, Err(OpError::Forbidden(_))),
+        "{refused:?}"
+    );
     let mut read = crate::ops::begin_read(&pool, Caller::session(member.id, member.admin))
         .await
         .unwrap();
@@ -213,6 +235,73 @@ async fn pause_resume_and_passes_on_demand(pool: PgPool) {
     })
     .await;
     assert!(matches!(too_long, Err(OpError::Invalid { .. })));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn status_reports_the_last_pass_and_the_failed_ones(pool: PgPool) {
+    let org = enabled(&pool).await;
+    let pass = pass_jobs(&pool, &org).await[0].0;
+    let mut report = MirrorPassReport::new(PassScope::Incremental);
+    report.entities.push(MirrorEntityCounts {
+        created: 2,
+        updated: 3,
+        ..MirrorEntityCounts::new(MirrorEntity::Client)
+    });
+    sqlx::query!(
+        "UPDATE horae_jobs SET status = 'succeeded', started_at = now() - interval '70 seconds',
+                finished_at = now() - interval '10 seconds', report = $2
+          WHERE id = $1",
+        pass,
+        serde_json::to_value(&report).unwrap(),
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE harvest_mirrors SET last_pass_job_id = $2 WHERE org_id = $1",
+        org.id,
+        pass
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Twelve failed passes: the status keeps the latest ten.
+    for minutes in 1..=12 {
+        // A pass is queued once at a time, so each is failed before the next.
+        let mut tx = pool.begin().await.unwrap();
+        let failed = job::enqueue_pass(&mut tx, org.id, PassScope::Incremental)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        sqlx::query!(
+            "UPDATE horae_jobs SET status = 'failed', last_error = $2,
+                    finished_at = now() - make_interval(mins => $3)
+              WHERE id = $1",
+            failed,
+            format!("failure {minutes}"),
+            minutes,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let mut read = crate::ops::begin_read(&pool, Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    let status = status(&mut read.tx, &read.actor).await.unwrap();
+    let last = status.last_pass.unwrap();
+    assert_eq!(last.job_id, pass);
+    let counts = last.report.unwrap();
+    let counts = counts.counts(MirrorEntity::Client).unwrap();
+    assert_eq!((counts.created, counts.updated), (2, 3));
+    let errors: Vec<_> = status
+        .recent_errors
+        .iter()
+        .map(|error| error.message.as_str())
+        .collect();
+    assert_eq!(errors.len(), 10);
+    assert_eq!(errors[0], "failure 1");
+    assert_eq!(errors[9], "failure 10");
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

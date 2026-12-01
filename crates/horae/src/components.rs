@@ -30,6 +30,7 @@ pub mod screen_state;
 pub mod select_field;
 pub mod session;
 pub mod sidebar;
+pub mod synced;
 pub mod table;
 pub mod theme;
 pub mod timer_widget;

@@ -9,8 +9,9 @@ use horae_core::permissions::oauth::Scope;
 use horae_core::types::EntryState;
 use uuid::Uuid;
 
-use super::{Actor, Done, OpError, Tx};
+use super::{Actor, Done, OpError, Tx, harvest_mirror};
 use crate::models::TimeEntry;
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::scoped_time::{
     TimesheetCommand, TimesheetEntryInput, TimesheetTrackingOption, TimesheetWriteContext,
 };
@@ -235,6 +236,7 @@ pub async fn start_timer(
     if !(actor.has(Permission::TimeWriteOwn) || actor.has(Permission::TimeWriteAll)) {
         return Err(OpError::forbidden(TIME_WRITE_REQUIRED));
     }
+    harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
     let user_id = actor.id();
     let running = sqlx::query_scalar!(
         "SELECT id FROM time_entries WHERE user_id = $1 AND is_running",
@@ -298,6 +300,7 @@ pub async fn stop_timer(
     // Stopping an own running timer remains possible after task access is revoked.
     begin_own_time_write(tx, actor).await?;
     actor.require_scope(Scope::TimeWrite)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, Some(entry_id)).await?;
     let user_id = actor.id();
 
     // The row is locked before the day, as on every other write path, so
@@ -702,6 +705,22 @@ async fn write(
     };
     if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
         return Err(OpError::invalid("entry_ids", "Duplicate entry identifiers"));
+    }
+    // The order of a day's entries is Horae's own, so a reorder stays open.
+    if !matches!(write, Write::Command(TimesheetCommand::Reorder { .. })) {
+        if matches!(
+            write,
+            Write::Command(
+                TimesheetCommand::Create { .. }
+                    | TimesheetCommand::StartTimer { .. }
+                    | TimesheetCommand::RestartTimer { .. }
+            )
+        ) {
+            harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
+        }
+        for id in &ids {
+            harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, Some(*id)).await?;
+        }
     }
     // Starting or restarting stops the subject's running timer first (021 D-6),
     // so that entry is locked and checked with the others.

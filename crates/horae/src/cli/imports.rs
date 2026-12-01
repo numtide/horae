@@ -7,12 +7,17 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Commands, ImportAction, JobAction, RemoteOptions, WaitOptions};
+use super::{Commands, ImportAction, JobAction, MirrorAction, RemoteOptions, WaitOptions};
 use crate::models::JobStatus;
+use crate::models::harvest_mirror::MirrorPassReport;
 
+mod mirror;
 #[cfg(test)]
 mod tests;
 mod transport;
+
+/// The kind of a mirror pass job, which `mirror run` and `jobs` follow too.
+const PASS_KIND: &str = "harvest_mirror_pass";
 
 #[derive(Debug, Serialize)]
 pub(super) struct CliError {
@@ -116,6 +121,14 @@ async fn run_async(command: &Commands, options: &RemoteOptions) -> CommandResult
             JobAction::Cancel { .. } => "jobs.cancel",
             JobAction::Retry { .. } => "jobs.retry",
             JobAction::Wait { .. } => "jobs.wait",
+        },
+        Commands::Mirror { action } => match action {
+            MirrorAction::Status => "mirror.status",
+            MirrorAction::Enable { .. } => "mirror.enable",
+            MirrorAction::Pause => "mirror.pause",
+            MirrorAction::Resume => "mirror.resume",
+            MirrorAction::Run { .. } => "mirror.run",
+            MirrorAction::Interval { .. } => "mirror.interval",
         },
         _ => return failure_result("dispatch", CliError::configuration("Not a remote command")),
     };
@@ -241,12 +254,17 @@ async fn execute(
             observation.job_id.set(Some(job.id));
             finish_submission(client, job, options).await
         }
+        Commands::Mirror { action } => mirror::execute(action, client, observation).await,
         Commands::Jobs { action } => match action {
-            JobAction::List { before, limit } => {
+            JobAction::List {
+                before,
+                limit,
+                kind,
+            } => {
                 let value = client
                     .post(
                         "/api/import/harvest/history",
-                        &json!({"before":before,"limit":limit}),
+                        &json!({"before":before,"limit":limit,"kind":kind}),
                         None,
                     )
                     .await?;
@@ -356,7 +374,7 @@ fn decode_job(value: Value) -> Result<JobStatus, CliError> {
         .map_err(|_| CliError::failure("protocol", "Invalid job response"))?;
     if !matches!(
         job.kind.as_str(),
-        "harvest_api_import" | "harvest_csv_import"
+        "harvest_api_import" | "harvest_csv_import" | PASS_KIND
     ) || !matches!(
         job.status.as_str(),
         "queued" | "running" | "succeeded" | "failed" | "cancelled"
@@ -388,6 +406,25 @@ async fn wait(
         loop {
             let job = get_job(client, id).await?;
             match job.status.as_str() {
+                "succeeded" if job.kind == PASS_KIND => {
+                    let report: MirrorPassReport =
+                        serde_json::from_value(job.report.clone().ok_or_else(|| {
+                            CliError::failure("protocol", "Completed pass has no report")
+                        })?)
+                        .map_err(|_| {
+                            CliError::failure("protocol", "Completed pass has an invalid report")
+                        })?;
+                    let errored = report.entities.iter().any(|counts| counts.errored > 0);
+                    return Ok((
+                        if errored {
+                            "partial_success"
+                        } else {
+                            "succeeded"
+                        },
+                        json!(job),
+                        0,
+                    ));
+                }
                 "succeeded" => {
                     let report: ImportReport =
                         serde_json::from_value(job.report.clone().ok_or_else(|| {

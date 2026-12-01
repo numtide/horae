@@ -36,10 +36,13 @@ pub mod page_header;
 pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 mod components {
     pub use super::{
         badge, confirm_dialog, controls, filter_bar, form, icons, menu, modal, page_header,
-        screen_state, select_field,
+        screen_state, select_field, synced,
     };
 }
 pub use horae_types::{permission_editor, task};
@@ -187,6 +190,7 @@ fn catalog(edit: bool, rates: bool) -> TaskCatalogPage {
             is_default: false,
             active: true,
             default_rate_cents: rates.then_some(8000),
+            synced_from_harvest: false,
         }],
         next_after: None,
     }
@@ -716,6 +720,16 @@ async fn financial_editor_sends_a_template_and_clears_for_zero_or_clear() {
 
 mod server_fns {
     use super::*;
+
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
+
     pub async fn create_task(
         name: String,
         billable: bool,

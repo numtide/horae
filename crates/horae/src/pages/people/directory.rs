@@ -44,6 +44,7 @@ pub(super) fn PeopleDirectory(
     on_view_history: Option<Callback<Uuid>>,
 ) -> Element {
     let tr = use_tr();
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let this_week = horae_core::week::week_start(today, first_day).unwrap_or(today);
     let mut week = use_signal(|| this_week);
     let status = use_signal(|| PeopleActivity::Active);
@@ -193,7 +194,9 @@ pub(super) fn PeopleDirectory(
     rsx! {
         PageHeader { title: tr.people_title(),
             actions: rsx! {
-                if can_manage_people {
+                if can_manage_people && mirror_read_only() {
+                    crate::components::synced::UnavailableNew { label: tr.people_add() }
+                } else if can_manage_people {
                     Button { id: "people-add", label: tr.people_add(), onclick: open_add }
                 }
             },
@@ -511,6 +514,9 @@ fn PersonRow(
                             }
                             if !person.active {
                                 Badge { variant: "warning", {tr.people_archived()} }
+                            }
+                            if person.synced_from_harvest {
+                                crate::components::synced::SyncedBadge {}
                             }
                         }
                         div { class: "text-xs text-secondary truncate", "{person.email}" }

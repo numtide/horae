@@ -74,10 +74,13 @@ pub mod screen_state;
 pub mod select_field;
 #[path = "../src/components/today.rs"]
 pub mod today;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 mod components {
     pub use super::{
         badge, button, confirm_dialog, controls, icons, menu, modal, no_tracking, page_header,
-        period_nav, screen_state, select_field, today,
+        period_nav, screen_state, select_field, synced, today,
     };
 
     /// The shell's week start and a viewer who cannot manage projects, without
@@ -254,6 +257,15 @@ mod server_fns {
         TimesheetPeoplePage, TimesheetPeopleQuery, TimesheetQuery, TimesheetWriteContext,
     };
 
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
+
     pub async fn load_timesheet_page(
         query: TimesheetQuery,
     ) -> Result<TimesheetPage, ServerFnError> {
@@ -349,6 +361,7 @@ fn entry(day: NaiveDate, minutes: i32, project_name: &str) -> VisibleTimeEntry {
         sort_order: 0,
         state: horae_core::types::EntryState::Open,
         created_at: chrono::Utc::now(),
+        synced_from_harvest: false,
     }
 }
 

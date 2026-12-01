@@ -13,7 +13,25 @@ pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
     let mut read = crate::ops::begin_read(&state.db, caller)
         .await
         .map_err(op_error)?;
-    let result = crate::ops::harvest_mirror::status(&mut read.tx, &read.actor).await;
+    let result = crate::ops::harvest_mirror::status(&mut read.tx, &read.actor)
+        .await
+        .map(|status| MirrorStatus {
+            server_switch: state.harvest_mirror,
+            ..status
+        });
+    read.finish(result).await.map_err(op_error)
+}
+
+/// Whether the mirror refuses new records, for any signed-in person: the
+/// screens disable their New and Start timer actions and say why.
+#[dioxus_fullstack::post("/api/import/harvest/mirror/read-only")]
+pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+    let caller = unchecked_session_caller().await?;
+    let state = crate::state::global_state().await;
+    let mut read = crate::ops::begin_read(&state.db, caller)
+        .await
+        .map_err(op_error)?;
+    let result = crate::ops::harvest_mirror::read_only(&mut read.tx, &read.actor).await;
     read.finish(result).await.map_err(op_error)
 }
 

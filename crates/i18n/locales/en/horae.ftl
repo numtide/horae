@@ -382,6 +382,7 @@ oauth-consent-send-failed = Could not finish. Try again.
 
 ## Tasks
 
+tasks-new = New task
 tasks-load-failed = Could not load tasks
 tasks-archive-title = Archive this task?
 tasks-archive-body = It is archived in every project. Existing time is kept. Stop running timers using this task first.
@@ -414,6 +415,7 @@ tasks-rate-invalid = Enter a positive rate with at most two decimal places, or 0
 
 ## Clients
 
+clients-new = New client
 clients-edit = Edit client
 clients-archive = Archive client
 clients-restore = Restore client
@@ -736,6 +738,79 @@ harvest-billing-conflicts-more = { $count ->
    *[other] and { $count } more
 }
 
+## Harvest mirror
+
+harvest-mirror-synced = Synced from Harvest
+# Why a mirrored record, or a new one of its kind, can't be changed in Horae.
+harvest-mirror-read-only = Synced from Harvest: keep tracking and editing in Harvest while the mirror runs.
+harvest-mirror-title = Harvest mirror
+harvest-mirror-failed = Could not load the mirror's status.
+harvest-mirror-state-on = On
+harvest-mirror-state-paused = Paused
+harvest-mirror-state-off = Off
+harvest-mirror-off-hint = The mirror is off: Horae doesn't read from Harvest, and every record can be edited here.
+harvest-mirror-paused-administrator = An administrator paused it.
+harvest-mirror-paused-connection = Harvest refused the connection. Reconnect Harvest, then resume the mirror.
+harvest-mirror-paused-authority = The administrator it ran as lost that role. Resume it to run it as you.
+harvest-mirror-interval = { $minutes ->
+    [one] Every minute
+   *[other] Every { $minutes } minutes
+}
+harvest-mirror-interval-label = Interval
+harvest-mirror-authority-label = Runs as
+harvest-mirror-lag-label = Behind Harvest by
+harvest-mirror-next-pass-label = Next pass
+harvest-mirror-next-pass-none = None scheduled
+harvest-mirror-last-pass-title = Last pass
+harvest-mirror-last-pass-none = No pass has finished yet.
+harvest-mirror-last-pass-summary = Started { $started }, took { $duration }: { $status }
+harvest-mirror-entity-label = Records
+harvest-mirror-created = Created
+harvest-mirror-updated = Updated
+harvest-mirror-skipped = Skipped
+harvest-mirror-unsupported = Unsupported
+harvest-mirror-errored = Errors
+harvest-mirror-entity-person = People
+harvest-mirror-entity-client = Clients
+harvest-mirror-entity-project = Projects
+harvest-mirror-entity-task = Tasks
+harvest-mirror-entity-task-assignment = Project tasks
+harvest-mirror-entity-user-assignment = Project members
+harvest-mirror-entity-invoice = Invoices
+harvest-mirror-entity-time-entry = Time entries
+harvest-mirror-entity-expense = Expenses
+harvest-mirror-entity-estimate = Estimates
+harvest-mirror-rate-limit = Waiting for Harvest's rate limit until { $time }.
+harvest-mirror-clock-skew = Harvest's clock and this server's differ by { $seconds } seconds. Passes allow five minutes; check the server's time.
+harvest-mirror-errors-title = Errors of recent passes
+harvest-mirror-errors-none = No recent pass failed.
+harvest-mirror-differences-title = Left for you to settle in Horae
+harvest-mirror-differences-hint = The mirror never changes who can do what. These differ from Harvest; change them here if Harvest is right.
+harvest-mirror-differences-none = Nothing differs.
+harvest-mirror-difference-manager = Project manager
+harvest-mirror-difference-email = Email
+harvest-mirror-difference-active = Active
+# A kind of difference and how many people or projects have it.
+harvest-mirror-difference-group = { $kind } ({ $count })
+harvest-mirror-switch-off = This server doesn't run the mirror (HORAE_HARVEST_MIRROR is off): no pass starts, and records stay read only.
+harvest-mirror-difference-row ={ $person }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-difference-project-row = { $person } on { $project }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-pause = Pause
+harvest-mirror-pause-title = Pause the mirror?
+harvest-mirror-pause-hint = No pass runs until you resume it. Records stay read only while it is paused.
+harvest-mirror-resume = Resume
+harvest-mirror-resume-title = Resume the mirror?
+harvest-mirror-resume-hint = Passes run as you from now on, and the next one reads everything that changed while it was paused.
+harvest-mirror-run = Start a pass
+harvest-mirror-run-full = Start a full pass
+harvest-mirror-run-full-title = Start a full pass?
+harvest-mirror-run-full-hint = A full pass reads every record from Harvest again, which takes longer and uses more of Harvest's rate limit.
+harvest-mirror-pass-queued = Pass queued.
+harvest-mirror-change-interval = Change interval
+harvest-mirror-interval-minutes-label = Minutes between passes
+harvest-mirror-interval-invalid = Enter a whole number of minutes from 1 to 60.
+harvest-mirror-save-interval = Save interval
+
 ## People and permissions
 
 people-title = { -people }
@@ -934,6 +1009,7 @@ approvals-reopen-for = Reopen { $name }'s week
 ## Projects
 
 projects-title = Projects
+projects-new = New project
 projects-load-failed = Could not load projects
 projects-archive-failed = Could not archive the project. Try again, or refresh the page.
 projects-status-active = Active projects ({ $count })

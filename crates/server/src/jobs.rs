@@ -607,6 +607,17 @@ pub async fn list<'e, E: sqlx::PgExecutor<'e>>(
     limit: i64,
     before: Option<Uuid>,
 ) -> anyhow::Result<Vec<crate::models::JobStatus>> {
+    list_of(exec, org_id, limit, before, None).await
+}
+
+/// [`list`], only the jobs of `kind` when one is given.
+pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
+    exec: E,
+    org_id: Uuid,
+    limit: i64,
+    before: Option<Uuid>,
+    kind: Option<&str>,
+) -> anyhow::Result<Vec<crate::models::JobStatus>> {
     let rows = sqlx::query!(
         r#"SELECT id, kind, status, phase, processed_count, total_count,
                   COALESCE(checkpoint->'report', report) AS report, last_error,
@@ -636,11 +647,13 @@ pub async fn list<'e, E: sqlx::PgExecutor<'e>>(
               AND ($3::uuid IS NULL OR (created_at, id) < (
                   SELECT created_at, id FROM horae_jobs WHERE id = $3 AND org_id = $1
               ))
+              AND ($4::text IS NULL OR kind = $4)
             ORDER BY created_at DESC, id DESC
             LIMIT $2"#,
         org_id,
         limit.clamp(1, 100),
         before,
+        kind,
     )
     .fetch_all(exec)
     .await?;

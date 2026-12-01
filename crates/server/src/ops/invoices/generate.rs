@@ -7,6 +7,7 @@ use horae_core::types::{InvoiceStatus, RoundingMethod};
 use uuid::Uuid;
 
 use super::{SourceRead, balances, defaults, entries, fees, preview};
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::invoice::InvoiceLine;
 use crate::models::invoice::{InvoiceDefaults, InvoiceGenerationRequest, InvoiceSource};
 use crate::models::{Invoice, InvoiceWithLines};
@@ -71,6 +72,7 @@ pub async fn generate(
     // Generation prices the work from current billable rates, as its preview
     // did.
     super::authorize_prepare(actor)?;
+    crate::ops::harvest_mirror::guard(tx, actor, MirrorEntity::Invoice, None).await?;
     let org_id = actor.org_id();
     let actor_id = actor.id();
     balances::lock_invoices(tx, org_id).await?;

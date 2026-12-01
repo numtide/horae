@@ -223,6 +223,13 @@ pub async fn save(
     // The saved edit reprices fee lines against the same balances the editor
     // showed, as its review did.
     authorize_prepare(actor)?;
+    crate::ops::harvest_mirror::guard(
+        tx,
+        actor,
+        crate::models::harvest_mirror::MirrorEntity::Invoice,
+        Some(id),
+    )
+    .await?;
     let org_id = actor.org_id();
     let actor_id = actor.id();
     balances::lock_invoices(tx, org_id).await?;

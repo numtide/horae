@@ -17,6 +17,10 @@ use uuid::Uuid;
 mod i18n;
 #[path = "../src/components/timer_widget.rs"]
 mod timer_widget;
+// `timer_widget` names it as its sibling, `super::synced`.
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+mod synced;
 
 const PROJECT: Uuid = Uuid::from_u128(1);
 const TASK: Uuid = Uuid::from_u128(2);
@@ -338,6 +342,15 @@ mod models {
 
 mod server_fns {
     use super::*;
+
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
 
     pub async fn get_current_timer() -> Result<Option<models::TimeEntry>, ServerFnError> {
         let running = consume_context::<Server>().running.get();

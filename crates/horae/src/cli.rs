@@ -32,6 +32,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: JobAction,
     },
+    /// Watch and control the Harvest mirror of a running server
+    Mirror {
+        #[command(subcommand)]
+        action: MirrorAction,
+    },
     /// Start the HTTP server
     Serve(ServeArgs),
     /// Bootstrap a fresh installation: one organization and one admin user
@@ -126,6 +131,9 @@ pub enum JobAction {
         before: Option<uuid::Uuid>,
         #[arg(long, default_value_t = 20, value_parser = clap::value_parser!(u16).range(1..=100))]
         limit: u16,
+        /// Only jobs of this kind, such as harvest_mirror_pass
+        #[arg(long)]
+        kind: Option<String>,
     },
     /// Read a job's confirmed outcome summary
     Report { job_id: uuid::Uuid },
@@ -150,6 +158,35 @@ pub enum JobAction {
         job_id: uuid::Uuid,
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..=86400))]
         timeout: Option<u64>,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MirrorAction {
+    /// Show the mirror's state, last pass, recent errors and differences
+    Status,
+    /// Turn the mirror on, running as you
+    Enable {
+        /// Minutes between passes
+        #[arg(long, default_value_t = 5, value_parser = clap::value_parser!(u32).range(1..=60))]
+        interval: u32,
+    },
+    /// Stop passes until resumed; records stay read only
+    Pause,
+    /// Turn a paused mirror back on, running as you
+    Resume,
+    /// Start a pass now, or return the one already queued or running
+    Run {
+        /// Read every record again, whatever was read before
+        #[arg(long)]
+        full: bool,
+        #[command(flatten)]
+        wait: WaitOptions,
+    },
+    /// Change the minutes between passes
+    Interval {
+        #[arg(value_parser = clap::value_parser!(u32).range(1..=60))]
+        minutes: u32,
     },
 }
 

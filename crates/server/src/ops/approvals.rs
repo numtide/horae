@@ -16,7 +16,8 @@ use horae_core::permissions::{ManagementAssignments, ScopedResource};
 use horae_core::types::{EntryState, RoundDir};
 use uuid::Uuid;
 
-use super::{Actor, Done, OpError, Tx};
+use super::{Actor, Done, OpError, Tx, harvest_mirror};
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::scoped_time::TimesheetWriteContext;
 use crate::models::{Approval, ApprovalSummary};
 use crate::plugin::AppEvent;
@@ -54,6 +55,8 @@ pub async fn submit_week(
     }
     // `time:write` covers TimeWriteOwn, but submitting is an approval step.
     actor.refuse_oauth()?;
+    // Approval states come from Harvest's entries while it is mirrored.
+    harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
     if !actor.has(Permission::TimeWriteOwn) {
         return Err(OpError::forbidden("You cannot submit your own time"));
     }
@@ -253,6 +256,7 @@ pub async fn approve(
     ids: &[Uuid],
 ) -> Result<Done<Vec<Approval>>, OpError> {
     require_approval_access(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
     let approvals = sqlx::query_as!(
         Approval,
         r#"UPDATE approvals
@@ -342,6 +346,7 @@ pub async fn reopen(
     approval_id: Uuid,
 ) -> Result<Done<Approval>, OpError> {
     require_approval_access(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
     // Lock the row so a concurrent approval cannot interleave with the reopen.
     let approval = sqlx::query_as!(
         Approval,

@@ -250,6 +250,7 @@ pub async fn get_harvest_import_job(
 pub async fn list_harvest_import_jobs(
     before: Option<uuid::Uuid>,
     limit: Option<i64>,
+    kind: Option<String>,
 ) -> Result<Vec<crate::models::JobStatus>, ServerFnError> {
     let caller = unchecked_session_caller().await?;
     let state = crate::state::global_state().await;
@@ -259,6 +260,7 @@ pub async fn list_harvest_import_jobs(
         caller.user_id,
         limit.unwrap_or(20),
         before,
+        kind.as_deref(),
     )
     .await
 }

@@ -161,4 +161,7 @@ pub struct VisibleTimeEntry {
     pub sort_order: i32,
     pub state: EntryState,
     pub created_at: DateTime<Utc>,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }

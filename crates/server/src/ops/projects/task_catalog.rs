@@ -152,12 +152,16 @@ pub async fn page(
     // Common tasks first, so the page splits into its two groups in order.
     let mut tasks = sqlx::query_as!(
         TaskCatalogEntry,
-        "SELECT id,name,billable_default,is_default,active,
-                CASE WHEN $2 THEN default_rate_cents END AS default_rate_cents
+        r#"SELECT id,name,billable_default,is_default,active,
+                CASE WHEN $2 THEN default_rate_cents END AS default_rate_cents,
+                EXISTS (SELECT 1 FROM harvest_import_map hm
+                          JOIN harvest_mirrors mirror ON mirror.org_id=hm.org_id AND mirror.state<>'off'
+                         WHERE hm.org_id=tasks.org_id AND hm.harvest_entity_type='task' AND hm.horae_id=tasks.id)
+                  AS "synced_from_harvest!"
          FROM tasks
          WHERE org_id=$1 AND (NOT $3 OR active) AND (NOT $4 OR NOT active)
            AND ($5::text IS NULL OR (NOT is_default,name,id) > (NOT $7::boolean,$5,$6::uuid))
-         ORDER BY NOT is_default,name,id LIMIT 101",
+         ORDER BY NOT is_default,name,id LIMIT 101"#,
         org_id,
         can_read_rates,
         active_only,

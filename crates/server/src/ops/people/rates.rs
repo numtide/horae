@@ -39,7 +39,20 @@ pub async fn load(
     expected: PermissionRequester,
 ) -> Result<PersonRates, OpError> {
     same_requester(actor, expected)?;
-    let access = access(tx, actor, person_id).await?;
+    let mut access = access(tx, actor, person_id).await?;
+    // Harvest owns a mirrored person's rates: shown, not editable.
+    let mirrored = !crate::importers::harvest::mirror::mirrored_ids(
+        tx,
+        actor.org_id(),
+        crate::models::harvest_mirror::MirrorEntity::Person,
+        &[person_id],
+    )
+    .await?
+    .is_empty();
+    if mirrored {
+        access.write_billable = false;
+        access.write_cost = false;
+    }
     visible(tx, actor, person_id, access).await
 }
 
@@ -56,6 +69,13 @@ pub async fn update(
 ) -> Result<Done<PersonRates>, OpError> {
     same_requester(actor, expected)?;
     let access = access(tx, actor, person_id).await?;
+    crate::ops::harvest_mirror::guard(
+        tx,
+        actor,
+        crate::models::harvest_mirror::MirrorEntity::Person,
+        Some(person_id),
+    )
+    .await?;
     let denied = |_| OpError::forbidden(EDIT_REQUIRED);
     let billable = billable.authorize(access.write_billable).map_err(denied)?;
     let cost = cost.authorize(access.write_cost).map_err(denied)?;

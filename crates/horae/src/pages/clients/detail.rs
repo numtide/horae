@@ -133,6 +133,8 @@ fn ClientDetailContent(id: Uuid) -> Element {
     // Billing visibility is a separate grant and never implies management.
     // A reloading resource keeps its previous value, so require a settled one.
     let can_manage = ready && matches!(&*data, Some(Ok(view)) if view.can_manage);
+    let synced = matches!(&*data, Some(Ok(view)) if view.synced_from_harvest);
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let can_read_invoices = ready && matches!(&*data, Some(Ok(view)) if view.can_read_invoices);
 
     rsx! {
@@ -152,12 +154,14 @@ fn ClientDetailContent(id: Uuid) -> Element {
                                 "{detail.client.currency.trim()}"
                             }
                             if !detail.client.active { Badge { variant: "neutral", "Archived" } }
+                            if synced { crate::components::synced::SyncedBadge {} }
                         },
                         actions: can_manage.then(|| rsx! {
-                            if detail.client.active {
+                            if detail.client.active && !mirror_read_only() {
                                 Link { to: Route::NewInvoiceForClient { client: id.to_string() }, class: "btn btn-primary", "New invoice" }
                                 Link { to: Route::NewProjectForClient { client: id.to_string() }, class: "btn btn-secondary", "New project" }
                             }
+                            if !synced {
                             Menu { id: "client-actions", align_right: true, trigger_class: "text-sm py-3 px-5",
                                 label: if restoring() { tr.clients_restoring() } else { tr.action_menu() }, busy: restoring(),
                                 MenuItem { id: "client-edit", onclick: open_editor, {tr.clients_edit()} }
@@ -171,6 +175,7 @@ fn ClientDetailContent(id: Uuid) -> Element {
                                         if restoring() { {tr.clients_restoring()} } else { {tr.clients_restore()} }
                                     }
                                 }
+                            }
                             }
                         }),
                     }

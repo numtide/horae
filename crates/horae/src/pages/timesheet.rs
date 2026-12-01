@@ -21,6 +21,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::period_nav::PeriodNav;
 use crate::components::screen_state::{EmptyState, LoadError, Loading};
 use crate::components::session::{use_session, use_week_start};
+use crate::components::synced::{MirrorNotice, SyncedBadge};
 use crate::components::timer_widget::use_running_timer;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::scoped_time::{
@@ -513,8 +514,9 @@ fn TimesheetContent(
     // own retry alert): only then does the disabled add button need a reason.
     let nothing_to_track =
         matches!(toolbar_tracking.read().as_ref(), Some(Ok(options)) if options.is_empty());
-    let can_add =
-        matches!(toolbar_tracking.read().as_ref(), Some(Ok(options)) if !options.is_empty());
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
+    let can_add = !mirror_read_only()
+        && matches!(toolbar_tracking.read().as_ref(), Some(Ok(options)) if !options.is_empty());
     // Another person's sheet names them; one's own (also when opened by its
     // id) says "you".
     let assignee = {
@@ -655,7 +657,7 @@ fn TimesheetContent(
     // the first project/task.
     let open_add = use_callback(move |date: NaiveDate| {
         // A held sheet's '+' only looks as it did: it has nothing to add to.
-        if pending_action() || held().is_some() {
+        if pending_action() || held().is_some() || mirror_read_only() {
             return;
         }
         let Some(first) = tracking.read().first().cloned() else {
@@ -844,7 +846,10 @@ fn TimesheetContent(
         let Some(context) = context() else {
             return;
         };
-        if pending_action() || !tracking::eligible(&tracking.read(), e.project_id, e.task_id) {
+        if pending_action()
+            || mirror_read_only()
+            || !tracking::eligible(&tracking.read(), e.project_id, e.task_id)
+        {
             return;
         }
         let command = if e.state == horae_core::types::EntryState::Open
@@ -1123,7 +1128,7 @@ fn TimesheetContent(
     });
 
     let open_add_row = use_callback(move |()| {
-        if pending_action() {
+        if pending_action() || mirror_read_only() {
             return;
         }
         let Some(first) = tracking.read().first().cloned() else {
@@ -1168,6 +1173,7 @@ fn TimesheetContent(
         tracking,
         busy,
         loaded,
+        mirror_read_only,
     };
 
     // Shared validation for the entry dialog's Start-timer / Save actions: a
@@ -1393,6 +1399,7 @@ fn TimesheetContent(
     // Only the person's own open week can be submitted.
     let submittable = !week_entries.read().is_empty()
         && has_open
+        && !mirror_read_only()
         && context()
             .is_some_and(|context| context.subject_id == context.expected_requester.user_id);
     let submit_week = use_callback(move |_: MouseEvent| {
@@ -1461,8 +1468,8 @@ fn TimesheetContent(
                     id: "ts-add",
                     r#type: "button",
                     class: "btn btn-secondary",
-                    title: if nothing_to_track { "{empty_message}" },
-                    "aria-describedby": if nothing_to_track { "ts-add-empty" },
+                    title: if mirror_read_only() { Some(tr.harvest_mirror_read_only()) } else if nothing_to_track { Some(empty_message.to_string()) } else { None },
+                    "aria-describedby": if mirror_read_only() { Some("ts-mirror") } else if nothing_to_track { Some("ts-add-empty") } else { None },
                     // Not `disabled` while held: that would drop the focus a
                     // closing dialog returns here and restyle it for the reload.
                     "aria-disabled": if held().is_some() { "true" },
@@ -1471,7 +1478,9 @@ fn TimesheetContent(
                     span { class: "text-primary", "aria-hidden": "true", "+" }
                     {tr.timesheet_add_entry()}
                 }
-                if nothing_to_track {
+                if mirror_read_only() {
+                    div { id: "ts-mirror", MirrorNotice {} }
+                } else if nothing_to_track {
                     NoTrackingHint { id: "ts-add-empty", assignee: assignee.clone(), can_manage: session.can_create_projects() }
                 }
                 PeriodNav {
@@ -1573,7 +1582,7 @@ fn TimesheetContent(
                         WeekGrid { entries: week_entries, daily_totals, week_start: shown_ws, today, project_names, task_names, pending: pending_rows, actions: week_actions }
                     },
                     ViewMode::Day => rsx! {
-                        {render_day_view(&by_day.read(), &daily_totals.read(), shown_ws, sel_offset, select_day, &project_names.read(), &task_names.read(), open_edit, start_entry, stop_entry, &tracking.read(), busy(), context(), tr)}
+                        {render_day_view(&by_day.read(), &daily_totals.read(), shown_ws, sel_offset, select_day, &project_names.read(), &task_names.read(), open_edit, start_entry, stop_entry, &tracking.read(), busy(), context(), mirror_read_only(), tr)}
                     },
                     ViewMode::Calendar => rsx! {
                         calendar::CalendarView {
@@ -1878,6 +1887,7 @@ fn render_day_view(
     tracking: &[crate::models::scoped_time::TimesheetTrackingOption],
     busy: bool,
     context: Option<TimesheetWriteContext>,
+    mirror_read_only: bool,
     tr: crate::i18n::Tr,
 ) -> Element {
     let offset = selected_offset.clamp(0, 6) as usize;
@@ -1924,9 +1934,12 @@ fn render_day_view(
                             let e_edit = entry.clone();
                             // One name per row, so a list of buttons tells the entries apart.
                             let edit_label = tr.timesheet_edit_entry(&proj, &task);
+                            let synced = entry.synced_from_harvest;
+                            // A disabled edit says why when the mirror owns the entry.
+                            let edit_title = if synced { tr.harvest_mirror_read_only() } else { edit_label.clone() };
                             let e_stop = entry.clone();
                             let can_edit = !busy && tracking::editable(context.is_some(), tracking, entry);
-                            let can_start = !busy && tracking::eligible(tracking, entry.project_id, entry.task_id);
+                            let can_start = !busy && !mirror_read_only && tracking::eligible(tracking, entry.project_id, entry.task_id);
                             let can_stop = !busy && tracking::stoppable(tracking, entry, context.map(|context| context.expected_requester.user_id));
                             rsx! {
                                 div { key: "{entry.id}", class: "ts-day-entry",
@@ -1938,6 +1951,9 @@ fn render_day_view(
                                         }
                                     }
                                     div { class: "ts-day-entry-side",
+                                        if synced {
+                                            SyncedBadge {}
+                                        }
                                         if running {
                                             span { class: "badge badge-success", "Running" }
                                             button { r#type: "button", class: "btn btn-secondary btn-sm", disabled: !can_stop, onclick: move |_| stop_entry.call(e_stop.clone()), "Stop" }
@@ -1952,7 +1968,7 @@ fn render_day_view(
                                             }
                                         }
                                         // `IconButton`'s markup: a row helper cannot hold the hook its handler needs.
-                                        button { r#type: "button", class: "btn btn-ghost btn-icon", aria_label: "{edit_label}", title: "{edit_label}", disabled: !can_edit,
+                                        button { r#type: "button", class: "btn btn-ghost btn-icon", aria_label: "{edit_label}", title: "{edit_title}", disabled: !can_edit,
                                             onclick: move |_| open_edit.call(e_edit.clone()),
                                             NavIcon { name: "pencil" }
                                         }
@@ -2056,6 +2072,8 @@ struct WeekActions {
     busy: Memo<bool>,
     /// Whether the sheet's write context has arrived.
     loaded: Memo<bool>,
+    /// The Harvest mirror refuses new entries.
+    mirror_read_only: Memo<bool>,
 }
 
 /// One editable week-grid cell. It reads its own draft and saving state, so
@@ -2165,6 +2183,7 @@ fn render_week_view(
     pending: &[(Uuid, Uuid)],
     actions: WeekActions,
 ) -> Element {
+    let tr = crate::i18n::use_tr();
     // Group by (project_id, task_id), tracking per-day minutes and entry ids,
     // preserving first-seen order. Rows added via "Add row" (no entries yet)
     // are appended so they render as empty, editable rows.
@@ -2236,6 +2255,7 @@ fn render_week_view(
                         let row_total: i32 = agg.mins.iter().sum();
                         let eligible = tracking::eligible(&actions.tracking.read(), pid, tid);
                         let row_editable = entries.iter().filter(|entry| entry.project_id == pid && entry.task_id == tid).all(|entry| tracking::editable((actions.loaded)(), &actions.tracking.read(), entry));
+                        let row_synced = entries.iter().any(|entry| entry.project_id == pid && entry.task_id == tid && entry.synced_from_harvest);
                         rsx! {
                             div { key: "{pid}:{tid}", class: "ts-row ts-body",
                                 div { class: "ts-project",
@@ -2243,6 +2263,9 @@ fn render_week_view(
                                     div { class: "min-w-0 wrap-anywhere",
                                         div { class: "ts-project-title", strong { "{proj}" } }
                                         div { class: "ts-project-task", "{task}" }
+                                        if row_synced {
+                                            SyncedBadge {}
+                                        }
                                     }
                                 }
                                 for i in 0..7 {
@@ -2255,7 +2278,7 @@ fn render_week_view(
                                             let day = week_start + Duration::days(i as i64);
                                             let existing = agg.ids[i].first().copied();
                                             let editable = match existing {
-                                                None => eligible,
+                                                None => eligible && !(actions.mirror_read_only)(),
                                                 Some(id) => entries.iter().find(|entry| entry.id == id).is_some_and(|entry| tracking::editable((actions.loaded)(), &actions.tracking.read(), entry)),
                                             };
                                             let saved = if mins > 0 { format_hhmm(mins.into()) } else { String::new() };
@@ -2301,7 +2324,8 @@ fn render_week_view(
                     button {
                         r#type: "button",
                         class: "ts-addrow",
-                        disabled: (actions.busy)() || actions.tracking.read().is_empty(),
+                        disabled: (actions.busy)() || (actions.mirror_read_only)() || actions.tracking.read().is_empty(),
+                        title: (actions.mirror_read_only)().then(|| tr.harvest_mirror_read_only()),
                         onclick: move |_| actions.add_row.call(()),
                         span { class: "plus", "\u{ff0b}" }
                         "Add row"
@@ -2532,6 +2556,7 @@ mod tests {
             sort_order: 0,
             state: horae_core::types::EntryState::Open,
             created_at: chrono::Utc::now(),
+            synced_from_harvest: false,
         }
     }
 

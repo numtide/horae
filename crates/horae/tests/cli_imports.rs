@@ -341,3 +341,94 @@ async fn executable_wait_and_failure_exit_codes_match_the_json_contract() {
         server.abort();
     }
 }
+
+#[tokio::test]
+async fn mirror_commands_use_the_documented_wire_contract() {
+    use axum::{Router, extract::Request, response::IntoResponse};
+    let id = uuid::Uuid::now_v7();
+    let observed = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let calls = observed.clone();
+    let router = Router::new().fallback(move |request: Request| {
+        let calls = calls.clone();
+        async move {
+            assert_eq!(request.headers()["cookie"], "id=test_session");
+            let path = request.uri().path().to_owned();
+            let body = axum::body::to_bytes(request.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+            let body: Value = serde_json::from_slice(&body).unwrap();
+            calls.lock().unwrap().push((path.clone(), body));
+            match path.as_str() {
+                "/api/import/harvest/mirror/run" => axum::Json(json!(id)).into_response(),
+                "/api/import/harvest/status" => {
+                    let mut pass = job(id, "succeeded");
+                    pass["kind"] = json!("harvest_mirror_pass");
+                    pass["report"] = json!({
+                        "scope": "full", "entities": [], "watermarks": [], "errors": [],
+                        "omitted_errors": 0,
+                    });
+                    axum::Json(pass).into_response()
+                }
+                "/api/import/harvest/history" => axum::Json(json!([])).into_response(),
+                // A paused mirror refuses another pause.
+                "/api/import/harvest/mirror/pause" => {
+                    axum::http::StatusCode::CONFLICT.into_response()
+                }
+                path if path.starts_with("/api/import/harvest/mirror/") => {
+                    axum::Json(json!({"state": "on"})).into_response()
+                }
+                _ => axum::http::StatusCode::NOT_FOUND.into_response(),
+            }
+        }
+    });
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let session = session_file(&format!("http://{}", listener.local_addr().unwrap()));
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    for (args, code, outcome) in [
+        (vec!["mirror", "status"], 0, "observed"),
+        (vec!["mirror", "enable", "--interval", "10"], 0, "enabled"),
+        (vec!["mirror", "resume"], 0, "resumed"),
+        (vec!["mirror", "interval", "15"], 0, "changed"),
+        (
+            vec!["mirror", "run", "--full", "--wait", "--timeout", "5"],
+            0,
+            "succeeded",
+        ),
+        (vec!["mirror", "pause"], 1, "error"),
+        (
+            vec!["jobs", "list", "--kind", "harvest_mirror_pass"],
+            0,
+            "observed",
+        ),
+    ] {
+        let output = run(session.path(), &args).await;
+        let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(output.status.code(), Some(code), "{args:?}: {result}");
+        assert_eq!(result["outcome"], outcome, "{args:?}");
+    }
+    let calls = observed.lock().unwrap().clone();
+    let body = |path: &str| {
+        calls
+            .iter()
+            .find(|(called, _)| called == path)
+            .map(|(_, body)| body.clone())
+            .unwrap_or_else(|| panic!("{path} was not called"))
+    };
+    assert_eq!(body("/api/import/harvest/mirror/enable")["interval_secs"], 600);
+    assert_eq!(body("/api/import/harvest/mirror/interval")["interval_secs"], 900);
+    assert_eq!(body("/api/import/harvest/mirror/run")["scope"], "full");
+    assert_eq!(body("/api/import/harvest/history")["kind"], "harvest_mirror_pass");
+    server.abort();
+}
+
+#[test]
+fn mirror_intervals_outside_one_to_sixty_minutes_are_usage_errors() {
+    for args in [["mirror", "interval", "0"], ["mirror", "interval", "61"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_horae"))
+            .args(args)
+            .args(["--json", "--session-file", "/missing-horae-cli-session.json"])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{args:?}");
+    }
+}

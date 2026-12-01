@@ -34,6 +34,7 @@ fn view() -> project::ProjectDetailView {
             name: "Visible task".into(),
         }],
         budget: None,
+        synced_from_harvest: false,
     }
 }
 

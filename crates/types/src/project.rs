@@ -40,6 +40,9 @@ pub struct ProjectOverviewRow {
     /// Display affordance for editing and archiving; every write reloads
     /// current server authority.
     pub can_edit: bool,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 /// Rows and workflow labels bound to one authenticated requester.
@@ -130,6 +133,9 @@ pub struct ProjectDetailView {
     pub tasks: Vec<ProjectDetailIdentity>,
     /// Absent when no budget is set.
     pub budget: Option<ProjectDetailBudget>,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 /// Whole-project budget figures for one period. Task/person scope details and

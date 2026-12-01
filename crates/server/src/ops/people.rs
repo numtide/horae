@@ -231,6 +231,15 @@ pub async fn add(
             if profile != BuiltInProfile::Member && !actor.administrator() {
                 return Err(OpError::forbidden(PROFILE_NEEDS_ADMINISTRATOR));
             }
+            // A sign-in's provisioning (System) and the operator's CLI still
+            // add people: they are how someone reaches Horae at all.
+            super::harvest_mirror::guard(
+                tx,
+                actor,
+                crate::models::harvest_mirror::MirrorEntity::Person,
+                None,
+            )
+            .await?;
         }
         Channel::Token { .. } | Channel::OAuth { .. } => {
             return Err(OpError::forbidden(TOKEN_ADDS_NO_ONE));

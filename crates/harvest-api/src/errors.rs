@@ -103,6 +103,13 @@ impl From<OpError> for ApiError {
             OpError::NotFound(_) => StatusCode::NOT_FOUND,
             OpError::Forbidden(_) => StatusCode::FORBIDDEN,
             OpError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
+            // Harvest answers a write it will not take with 422.
+            OpError::Conflict(_)
+                if error.detail().and_then(|detail| detail.reason)
+                    == Some(horae_server::importers::harvest::mirror::READ_ONLY) =>
+            {
+                StatusCode::UNPROCESSABLE_ENTITY
+            }
             OpError::Conflict(_) => StatusCode::CONFLICT,
             OpError::Internal(_) | OpError::Detailed { .. } => return Self::internal(error),
         };

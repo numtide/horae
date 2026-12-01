@@ -76,6 +76,7 @@ const CONFLICT: u16 = 409;
 #[component]
 pub fn TaskCatalog() -> Element {
     let tr = crate::i18n::use_tr();
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let mut activity = use_signal(|| TaskActivity::Active);
     let mut cursors = use_signal(|| vec![None::<TaskCursor>]);
     let mut requester = use_signal(|| None::<PermissionRequester>);
@@ -174,7 +175,9 @@ pub fn TaskCatalog() -> Element {
         section { aria_labelledby: "tasks-title", class: "min-w-0",
             PageHeader { title: "Tasks", title_id: "tasks-title",
                 actions: rsx! { if !refused {
-                    if let Some(Ok(page)) = current && page.can_edit {
+                    if let Some(Ok(page)) = current && page.can_edit && mirror_read_only() {
+                        crate::components::synced::UnavailableNew { label: tr.tasks_new() }
+                    } else if let Some(Ok(page)) = current && page.can_edit {
                         button { id: "tasks-new", r#type: "button", class: "btn btn-primary",
                             onclick: {
                                 let selection = editor::Selection { task: None, requester: page.requester,
@@ -249,9 +252,14 @@ pub fn TaskCatalog() -> Element {
                                         } else {
                                             Badge { variant: "neutral", {tr.tasks_status_archived()} }
                                         }
+                                        if task.synced_from_harvest {
+                                            crate::components::synced::SyncedBadge {}
+                                        }
                                     }
                                     if page.can_edit { td { class: "text-right",
-                                        activity::TaskActions { task: task.clone(), on_edit, on_activity }
+                                        if !task.synced_from_harvest {
+                                            activity::TaskActions { task: task.clone(), on_edit, on_activity }
+                                        }
                                     } }
                                 }
                             } }
