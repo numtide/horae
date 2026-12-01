@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT string_agg(x, ',' ORDER BY x) AS \"versions!\" FROM (\n             SELECT 'u' || xmin::text AS x FROM users\n             UNION ALL SELECT 'c' || xmin::text FROM clients\n             UNION ALL SELECT 'p' || xmin::text FROM projects\n             UNION ALL SELECT 't' || xmin::text FROM tasks\n             UNION ALL SELECT 'pt' || xmin::text FROM project_tasks\n             UNION ALL SELECT 'b' || xmin::text FROM project_member_budgets\n             UNION ALL SELECT 'e' || xmin::text FROM time_entries\n             UNION ALL SELECT 'i' || xmin::text FROM invoices\n             UNION ALL SELECT 'm' || xmin::text FROM harvest_import_map\n             UNION ALL SELECT 'd' || xmin::text FROM harvest_mirror_differences) v",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "versions!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "45a58cc77e07794d6df2d77dbb74de5d06fbef329018552eaaaadb2e57a1fc90"
+}

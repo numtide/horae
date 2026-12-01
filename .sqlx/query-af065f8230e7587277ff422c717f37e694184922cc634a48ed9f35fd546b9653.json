@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT every_secs FROM horae_job_schedules WHERE org_id = $1 AND name = 'harvest_mirror_pass'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "every_secs",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "af065f8230e7587277ff422c717f37e694184922cc634a48ed9f35fd546b9653"
+}

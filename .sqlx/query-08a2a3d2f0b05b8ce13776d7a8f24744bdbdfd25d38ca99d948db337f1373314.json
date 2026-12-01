@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             EXISTS(SELECT 1 FROM assignments WHERE project_id = $2 AND user_id = $3) AS \"member!\",\n             EXISTS(SELECT 1 FROM project_management_assignments\n                     WHERE org_id = $1 AND project_id = $2 AND manager_id = $3) AS \"designated!\",\n             (SELECT budget_minutes FROM project_member_budgets\n               WHERE project_id = $2 AND user_id = $3) AS budget",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "member!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "designated!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "budget",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "08a2a3d2f0b05b8ce13776d7a8f24744bdbdfd25d38ca99d948db337f1373314"
+}
