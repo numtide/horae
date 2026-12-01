@@ -16,7 +16,7 @@ pub mod test_server;
 
 const API_BASE: &str = "https://api.harvestapp.com/v2/";
 const PER_PAGE: usize = 100;
-const MAX_PAGE_RECORDS: usize = 2_000;
+pub const MAX_PAGE_RECORDS: usize = 2_000;
 const MAX_PAGE_BYTES: u64 = 10 * 1024 * 1024;
 const MAX_LINK_BYTES: usize = 8_192;
 const REQUEST_INTERVAL: Duration = Duration::from_millis(160);

@@ -4,7 +4,9 @@ use super::pause;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading};
 use crate::components::table::DataTable;
 use crate::i18n::{Tr, use_tr};
-use crate::models::harvest_parity::{ParityMonths, ParityOverview, ParityRunSummary};
+use crate::models::harvest_parity::{
+    LayerCounts, ParityMonths, ParityOverview, ParityRunSummary,
+};
 use crate::server_fns;
 
 /// The nightly time a schedule is turned on with; changed from the CLI.
@@ -263,6 +265,18 @@ fn LatestRun(run: ParityRunSummary) -> Element {
     }
 }
 
+/// Known results under rules that explain a difference, or (`not_compared`)
+/// under rules that say the pair was not compared yet: in flight, stale.
+fn known(counts: &LayerCounts, not_compared: bool) -> i64 {
+    const NOT_COMPARED: [&str; 3] = ["in_flight", "stale", "deletion_pending"];
+    counts
+        .known
+        .iter()
+        .filter(|(rule, _)| NOT_COMPARED.contains(&rule.as_str()) == not_compared)
+        .map(|(_, count)| count)
+        .sum()
+}
+
 #[component]
 fn Counts(run: ParityRunSummary) -> Element {
     let tr = use_tr();
@@ -277,6 +291,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                         th { scope: "col", class: "text-right", {tr.harvest_parity_extra()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_different()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_explained()} }
+                        th { scope: "col", class: "text-right", {tr.harvest_parity_not_compared()} }
                     }
                 }
                 tbody {
@@ -287,7 +302,8 @@ fn Counts(run: ParityRunSummary) -> Element {
                             td { class: "text-right text-mono", "{counts.missing_in_horae}" }
                             td { class: "text-right text-mono", "{counts.extra_in_horae}" }
                             td { class: "text-right text-mono", "{counts.different}" }
-                            td { class: "text-right text-mono", {counts.known.values().sum::<i64>().to_string()} }
+                            td { class: "text-right text-mono", {known(counts, false).to_string()} }
+                            td { class: "text-right text-mono", {known(counts, true).to_string()} }
                         }
                     }
                 }

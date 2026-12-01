@@ -4,7 +4,7 @@
 //! (`not_imported`), so the gaps stay visible without hiding a real
 //! difference.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use horae_core::importers::harvest::types::EntityType;
@@ -12,7 +12,7 @@ use horae_core::parity::{Facts, FieldDiff, Outcome, diff_fields};
 use uuid::Uuid;
 
 use super::harvest::Records;
-use super::{Comparison, Ids, Provenance, Scope, cents, minutes, money_text};
+use super::{Comparison, Ids, Line, Provenance, Scope, cents, minutes, money_text};
 use crate::ops::Tx;
 
 /// Text for an optional value; absent is empty.
@@ -28,16 +28,17 @@ fn money(value: Option<i64>) -> String {
     value.map(money_text).unwrap_or_default()
 }
 
-/// Compares every record; returns the days of entries deleted in Harvest
-/// since the snapshot, which make their aggregates stale.
+/// Compares every record; returns Horae's entries as the totals layer sums
+/// them, and adds to `scope.touched` where Horae still holds entries that
+/// changed in Harvest after the snapshot.
 pub(super) async fn compare(
     tx: &mut Tx,
     org_id: Uuid,
-    scope: &Scope,
+    scope: &mut Scope,
     harvest: &Records,
     provenance: &Provenance,
     out: &mut Comparison,
-) -> anyhow::Result<BTreeSet<NaiveDate>> {
+) -> anyhow::Result<Vec<Line>> {
     people(tx, org_id, scope, harvest, provenance, out).await?;
     clients(tx, org_id, scope, harvest, provenance, out).await?;
     projects(tx, org_id, scope, harvest, provenance, out).await?;
@@ -68,7 +69,9 @@ fn unpaired(
     );
 }
 
-/// Horae records of a kind that no Harvest record paired with.
+/// Horae records of a kind that no Harvest record paired with. One that
+/// came from Harvest is gone there (`extra_in_horae`); one created in Horae
+/// is counted per entity, since Harvest never had it.
 fn extras(
     out: &mut Comparison,
     entity: &'static str,
@@ -77,14 +80,19 @@ fn extras(
     provenance: &Provenance,
 ) {
     for id in horae {
-        if !paired.contains(&id) {
+        if paired.contains(&id) {
+            continue;
+        }
+        if provenance.harvest(id).is_none() {
+            out.created_in_horae(horae_core::parity::Layer::Records, entity);
+        } else {
             unpaired(
                 out,
                 entity,
                 Ids {
                     harvest_id: provenance.harvest(id),
                     horae_id: Some(id),
-                    key: None,
+                    ..Ids::default()
                 },
                 Outcome::ExtraInHorae,
                 false,
@@ -673,50 +681,86 @@ struct HoraeEntry {
     user_id: Uuid,
     project_id: Uuid,
     task_id: Uuid,
+    client_id: Uuid,
     minutes: i32,
     billable: bool,
     notes: Option<String>,
     state: String,
     harvest_invoice_id: Option<i64>,
     rate_cents: Option<i64>,
+    report_billable: bool,
+    uninvoiced: bool,
+    currency: String,
+    cents: i64,
 }
 
-/// Returns the days of Horae entries Harvest no longer lists.
+impl HoraeEntry {
+    fn groups(&self, provenance: &Provenance) -> [String; 4] {
+        [self.client_id, self.project_id, self.task_id, self.user_id]
+            .map(|id| provenance.reference(Some(id)))
+    }
+}
+
 async fn time_entries(
     tx: &mut Tx,
     org_id: Uuid,
-    scope: &Scope,
+    scope: &mut Scope,
     harvest: &Records,
     provenance: &Provenance,
     out: &mut Comparison,
-) -> anyhow::Result<BTreeSet<NaiveDate>> {
-    // The rate each entry bills at, resolved as the reports resolve it.
+) -> anyhow::Result<Vec<Line>> {
+    // Each entry as `ops::reports::time` and the uninvoiced view count it:
+    // its rate resolved as they resolve it, its minutes after the
+    // organization's rounding, whether each counts it, and its line amount.
+    // The totals layer sums these to check that Horae's reports equal the sum
+    // of their own lines (FR-031).
     let rows = sqlx::query_as!(
         HoraeEntry,
-        r#"SELECT te.id, te.spent_date AS "spent_date: NaiveDate", te.user_id, te.project_id, te.task_id, te.minutes,
-                  te.billable, te.notes, te.state::text AS "state!",
+        r#"SELECT te.id, te.spent_date AS "spent_date: NaiveDate", te.user_id, te.project_id,
+                  te.task_id, p.client_id, te.minutes, te.billable, te.notes,
+                  te.state::text AS "state!",
                   hi.harvest_invoice_id AS "harvest_invoice_id?",
-                  CASE WHEN ps.project_id IS NULL OR p.project_type = 'time_and_materials'
-                    THEN resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
-                      CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
-                      CASE WHEN p.currency = c.currency THEN c.default_rate_cents END) END AS rate_cents
+                  r.rate_cents,
+                  (te.billable AND (te.state = 'invoiced' OR (p.project_type <> 'non_billable'
+                    AND COALESCE(pt.billable, t.billable_default)))) AS "report_billable!",
+                  (te.billable AND NOT te.is_running AND te.invoice_id IS NULL
+                    AND te.state IN ('open', 'approved') AND te.spent_date <= $2 AND c.active
+                    AND p.project_type <> 'non_billable'
+                    AND (ps.project_id IS NULL OR p.project_type = 'time_and_materials')
+                    AND COALESCE(pt.billable, t.billable_default)) AS "uninvoiced!",
+                  r.currency AS "currency!",
+                  COALESCE(line.amount_cents,
+                    line_amount_cents(COALESCE(r.rate_cents, 0), r.minutes, r.currency))::bigint AS "cents!"
              FROM time_entries te
              JOIN projects p ON p.id = te.project_id
              JOIN clients c ON c.id = p.client_id
+             JOIN tasks t ON t.id = te.task_id
              JOIN users u ON u.id = te.user_id
              JOIN organizations o ON o.id = te.org_id
              LEFT JOIN project_settings ps ON ps.project_id = p.id
              LEFT JOIN project_tasks pt ON pt.project_id = te.project_id AND pt.task_id = te.task_id
              LEFT JOIN assignments a ON a.project_id = te.project_id AND a.user_id = te.user_id
              LEFT JOIN harvest_invoices hi ON hi.invoice_id = te.invoice_id
+             LEFT JOIN invoices invoice ON invoice.id = te.invoice_id
+             LEFT JOIN invoice_line_items line ON line.invoice_id = te.invoice_id AND line.time_entry_id = te.id
+             CROSS JOIN LATERAL (SELECT
+                  CASE WHEN ps.project_id IS NULL OR p.project_type = 'time_and_materials'
+                    THEN resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
+                      CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
+                      CASE WHEN p.currency = c.currency THEN c.default_rate_cents END) END AS rate_cents,
+                  effective_minutes(te.minutes, te.rounded_minutes, o.round_minutes, o.round_dir) AS minutes,
+                  COALESCE(invoice.currency,
+                    CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END) AS currency) r
             WHERE te.org_id = $1"#,
-        org_id
+        org_id,
+        scope.today as NaiveDate,
     )
     .fetch_all(&mut **tx)
     .await?;
     let horae: HashMap<Uuid, HoraeEntry> = rows.into_iter().map(|row| (row.id, row)).collect();
     let mut paired = HashSet::new();
-    let by_person: &BTreeSet<i64> = &scope.by_person;
+    let by_person = scope.by_person.clone();
+    let mut touched = Vec::new();
     for entry in &harvest.entries {
         // A running timer, or an entry changed or created after the
         // snapshot, is not compared.
@@ -736,6 +780,10 @@ async fn time_entries(
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
+        if in_flight {
+            // Where Horae still holds it, before Harvest's change.
+            touched.push(row.id);
+        }
         // Within half a minute is the importer's conversion, not a difference.
         let hours = crate::importers::harvest::decimal(&entry.hours);
         let harvest_minutes =
@@ -818,13 +866,37 @@ async fn time_entries(
             },
         );
     }
-    // Entries Harvest no longer lists were deleted there after the import:
-    // their days' aggregates are stale.
-    let deleted = horae
-        .values()
-        .filter(|row| !paired.contains(&row.id) && provenance.harvest(row.id).is_some())
-        .map(|row| row.spent_date)
+    for id in touched {
+        let row = &horae[&id];
+        scope.touched.entry(row.spent_date, &row.groups(provenance));
+    }
+    // A project Harvest changed after the snapshot may have moved to another
+    // client: Horae's client of its entries is stale too.
+    let moved: HashSet<i64> = harvest
+        .projects
+        .iter()
+        .filter(|project| scope.changed_after_snapshot(project.updated_at))
+        .map(|project| project.id)
         .collect();
+    let mut lines = Vec::with_capacity(horae.len());
+    for row in horae.values() {
+        let groups = row.groups(provenance);
+        let project = provenance.harvest(row.project_id);
+        if project.is_some_and(|project| moved.contains(&project)) {
+            scope.touched.add("client", groups[0].clone(), row.spent_date);
+        }
+        lines.push(Line {
+            day: row.spent_date,
+            groups,
+            currency: row.currency.trim().to_uppercase(),
+            billable: row.report_billable,
+            uninvoiced: row.uninvoiced,
+            cents: row.cents,
+            by_person: project.is_some_and(|project| by_person.contains(&project)),
+        });
+    }
+    // An entry Harvest no longer lists is extra in Horae: without the mirror
+    // nothing tells whether it was deleted before or after the snapshot.
     extras(out, "time_entry", horae.into_keys(), &paired, provenance);
-    Ok(deleted)
+    Ok(lines)
 }

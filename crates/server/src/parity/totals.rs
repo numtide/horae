@@ -2,114 +2,272 @@
 //! person), its team report by week (2b), and its uninvoiced report, against
 //! the operations behind Horae's reports and its uninvoiced view (FR-029).
 //!
-//! Report hours are compared as text at Harvest's precision; a difference
-//! rounding explains is known (`rounding`), with the entries counted and the
-//! precision in the aggregate key so the bound can be checked. Expenses are
-//! left out: the time reports never include them, and the uninvoiced
-//! report's expense amount is subtracted and recorded on the run.
+//! Report hours are compared at Harvest's precision. A difference is known
+//! (`rounding`) only when it is no larger than what converting the
+//! aggregate's own Harvest entries produced, and, for amounts, when Horae's
+//! figure is the sum of its own lines; what Horae should hold from those
+//! entries is stored with the finding. A project billed by person is
+//! compared apart: its share is taken out of each amount, and the rest must
+//! still agree. An aggregate is stale only when a record changed after the
+//! snapshot belongs to it. Expenses are left out: the time reports never
+//! include them, and the uninvoiced report's expense amount is subtracted
+//! and recorded on the run.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::NaiveDate;
+use horae_core::importers::harvest::convert::hours_to_minutes;
 use horae_core::money::amount_step;
 use horae_core::parity::{
-    Facts, FieldDiff, Layer, Outcome, decimals, hours_explained, minutes_as_hours, month_end,
-    rounding_explains, week_approval,
+    EntrySums, Facts, FieldDiff, Layer, Outcome, REPORT_DECIMALS, amount_explained, decimals,
+    hours_explained, minutes_as_hours, month_end, week_approval,
 };
 use horae_harvest::v2::{ApiTimeEntry, ApiTimeReportRow};
 use serde_json::json;
 
 use super::harvest::{Records, Reports};
-use super::{Comparison, Ids, Provenance, Scope, cents, minutes, money_text};
+use super::{
+    Comparison, DIMENSIONS, Ids, Line, Provenance, Scope, cents, entry_groups, minutes, money_text,
+};
 use crate::models::ReportRow;
 use crate::models::harvest_parity::ExcludedExpenses;
 use crate::ops::reports::ReportFilters;
 use crate::ops::{Actor, Tx};
 
-/// A report dimension: Horae's group, the finding's entity and key name, and
-/// how a Harvest row and entry name the group.
+/// A report dimension: its index in [`DIMENSIONS`], Horae's group, the
+/// finding's entity, and how a Harvest row names the group.
 struct Dimension {
+    index: usize,
     group_by: &'static str,
     entity: &'static str,
-    key: &'static str,
     row_id: fn(&ApiTimeReportRow) -> Option<i64>,
-    entry_id: fn(&ApiTimeEntry, &Records) -> Option<i64>,
 }
 
-fn entry_client(entry: &ApiTimeEntry, records: &Records) -> Option<i64> {
-    records
-        .projects
-        .iter()
-        .find(|project| project.id == entry.project.id)
-        .map(|project| project.client.id)
-        .or(entry.client.as_ref().map(|client| client.id))
-}
-
-const DIMENSIONS: [Dimension; 4] = [
+const REPORTS: [Dimension; 4] = [
     Dimension {
+        index: 0,
         group_by: "client",
         entity: "report_client",
-        key: "client",
         row_id: |row| row.client_id,
-        entry_id: entry_client,
     },
     Dimension {
+        index: 1,
         group_by: "project",
         entity: "report_project",
-        key: "project",
         row_id: |row| row.project_id,
-        entry_id: |entry, _| Some(entry.project.id),
     },
     Dimension {
+        index: 2,
         group_by: "task",
         entity: "report_task",
-        key: "task",
         row_id: |row| row.task_id,
-        entry_id: |entry, _| Some(entry.task.id),
     },
     Dimension {
+        index: 3,
         group_by: "person",
         entity: "report_person",
-        key: "person",
         row_id: |row| row.user_id,
-        entry_id: |entry, _| Some(entry.user.id),
     },
 ];
 
-/// Harvest's entries in a period, per group: all of them, the billable ones,
-/// and whether any is on a project billed by person.
-#[derive(Default, Clone, Copy)]
-struct Tally {
-    entries: u32,
-    billable: u32,
+/// One Harvest entry with what the totals layer groups it by.
+struct Entry<'a> {
+    entry: &'a ApiTimeEntry,
+    groups: [String; 4],
+    currency: String,
     by_person: bool,
 }
 
-fn tallies(
-    records: &Records,
-    scope: &Scope,
-    period: (NaiveDate, NaiveDate),
-    entry_id: fn(&ApiTimeEntry, &Records) -> Option<i64>,
-) -> HashMap<i64, Tally> {
-    let mut tallies: HashMap<i64, Tally> = HashMap::new();
-    for entry in &records.entries {
-        if entry.is_running || entry.spent_date < period.0 || entry.spent_date > period.1 {
-            continue;
-        }
-        let Some(id) = entry_id(entry, records) else {
-            continue;
-        };
-        let tally = tallies.entry(id).or_default();
-        tally.entries += 1;
-        tally.billable += u32::from(entry.billable);
-        tally.by_person |= scope.by_person.contains(&entry.project.id);
+impl Entry<'_> {
+    /// The hours its report counts: the rounded ones.
+    fn hours(&self) -> String {
+        crate::importers::harvest::decimal(
+            self.entry
+                .rounded_hours
+                .as_ref()
+                .unwrap_or(&self.entry.hours),
+        )
     }
-    tallies
+
+    fn rate(&self) -> i64 {
+        self.entry
+            .billable_rate
+            .as_ref()
+            .and_then(cents)
+            .unwrap_or_default()
+    }
 }
 
-/// One group's figures on each side, keyed by the Harvest id as text (or
-/// `horae:<id>` for a Horae record without provenance) and the currency.
+fn entries<'a>(records: &'a Records, scope: &Scope) -> Vec<Entry<'a>> {
+    let currencies: HashMap<String, String> = records
+        .clients
+        .iter()
+        .map(|client| {
+            (
+                client.id.to_string(),
+                client
+                    .currency
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_uppercase(),
+            )
+        })
+        .collect();
+    records
+        .entries
+        .iter()
+        .filter(|entry| !entry.is_running)
+        .map(|entry| {
+            let groups = entry_groups(entry, records);
+            Entry {
+                currency: currencies.get(&groups[0]).cloned().unwrap_or_default(),
+                by_person: scope.by_person.contains(&entry.project.id),
+                entry,
+                groups,
+            }
+        })
+        .collect()
+}
+
+/// A group of one report: its id as text (or `horae:<id>` for a Horae
+/// record without provenance) and its currency.
 type GroupKey = (String, String);
+
+/// Harvest's entries behind one group, summed exactly: the hours of all of
+/// them, the hours and amounts of the billable ones, and the amounts of the
+/// billable ones on projects billed by person.
+#[derive(Default, Clone, Copy)]
+struct Expected {
+    all: EntrySums,
+    billable: EntrySums,
+    by_person: EntrySums,
+}
+
+impl Expected {
+    fn add(&mut self, entry: &Entry<'_>) {
+        let hours = entry.hours();
+        self.all.add_hours(&hours);
+        if entry.entry.billable {
+            self.billable.add_hours(&hours);
+            self.billable
+                .add_amount(&hours, entry.rate(), &entry.currency);
+            if entry.by_person {
+                self.by_person
+                    .add_amount(&hours, entry.rate(), &entry.currency);
+            }
+        }
+    }
+
+    /// What Horae should hold, from these entries: the bound's inputs.
+    fn bound(&self) -> serde_json::Value {
+        json!({
+            "entries": self.all.entries,
+            "billable_entries": self.billable.entries,
+            "expected_minutes": self.all.minutes,
+            "expected_billable_minutes": self.billable.minutes,
+            "expected_amount": money_text(self.billable.amount_of_lines),
+            "by_person_amount": money_text(self.by_person.amount_per_entry),
+        })
+    }
+}
+
+/// Horae's billable line amounts of one group, and the share of them on
+/// projects Harvest bills by person.
+#[derive(Default, Clone, Copy)]
+struct Lines {
+    cents: i64,
+    by_person: i64,
+}
+
+impl Lines {
+    fn add(&mut self, line: &Line) {
+        self.cents += line.cents;
+        if line.by_person {
+            self.by_person += line.cents;
+        }
+    }
+}
+
+/// How one differing field is explained.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Explained {
+    Rounding,
+    /// Only the share of projects billed by person differs.
+    Unsupported,
+    No,
+}
+
+/// The facts of an aggregate whose fields were explained as given.
+fn facts(explained: &[Explained], stale: bool) -> Facts {
+    let all = |allowed: &[Explained]| {
+        !explained.is_empty() && explained.iter().all(|e| allowed.contains(e))
+    };
+    Facts {
+        rounding: all(&[Explained::Rounding]),
+        unsupported: all(&[Explained::Rounding, Explained::Unsupported]),
+        stale,
+        ..Facts::default()
+    }
+}
+
+/// How a differing amount is explained: by rounding, by the share of
+/// projects billed by person alone (taken out of both sides, the rest
+/// agrees), or not at all.
+fn amount(
+    harvest: i64,
+    horae: i64,
+    lines: Lines,
+    expected: &Expected,
+    rows: u32,
+    currency: &str,
+) -> Explained {
+    let step = amount_step(currency);
+    if amount_explained(harvest, horae, lines.cents, rows, &expected.billable, step) {
+        return Explained::Rounding;
+    }
+    if expected.by_person.entries == 0 && lines.by_person == 0 {
+        return Explained::No;
+    }
+    let rest = expected.billable.less_amounts(&expected.by_person);
+    let (harvest, horae) = (
+        harvest - expected.by_person.amount_per_entry,
+        horae - lines.by_person,
+    );
+    if harvest == horae
+        || amount_explained(
+            harvest,
+            horae,
+            lines.cents - lines.by_person,
+            rows,
+            &rest,
+            step,
+        )
+    {
+        Explained::Unsupported
+    } else {
+        Explained::No
+    }
+}
+
+/// A single field's explanation, when it differs at all.
+fn explanations(different: bool, explained: Explained) -> Vec<Explained> {
+    if different { vec![explained] } else { Vec::new() }
+}
+
+/// Decimal text written with at least `places` decimals: `1.5` → `1.50`.
+fn padded(text: &str, places: u32) -> String {
+    let have = decimals(text);
+    if have >= places {
+        return text.to_owned();
+    }
+    let dot = if have == 0 { "." } else { "" };
+    format!("{text}{dot}{}", "0".repeat((places - have) as usize))
+}
+
+fn currency_of(text: Option<&str>) -> String {
+    text.unwrap_or_default().trim().to_uppercase()
+}
 
 fn harvest_groups(
     rows: &[ApiTimeReportRow],
@@ -117,13 +275,10 @@ fn harvest_groups(
 ) -> BTreeMap<GroupKey, &ApiTimeReportRow> {
     rows.iter()
         .filter_map(|row| {
-            let currency = row
-                .currency
-                .as_deref()
-                .unwrap_or_default()
-                .trim()
-                .to_uppercase();
-            Some(((row_id(row)?.to_string(), currency), row))
+            Some((
+                (row_id(row)?.to_string(), currency_of(row.currency.as_deref())),
+                row,
+            ))
         })
         .collect()
 }
@@ -145,77 +300,96 @@ fn horae_groups<'a>(
         .collect()
 }
 
+/// Both sides' entries of one period and dimension, by group.
+struct Period<'a> {
+    dimension: &'a Dimension,
+    first: NaiveDate,
+    last: NaiveDate,
+    expected: HashMap<GroupKey, Expected>,
+    lines: HashMap<GroupKey, Lines>,
+}
+
+impl<'a> Period<'a> {
+    fn new(
+        dimension: &'a Dimension,
+        (first, last): (NaiveDate, NaiveDate),
+        entries: &[Entry<'_>],
+        lines: &[Line],
+    ) -> Self {
+        let within = |day: NaiveDate| day >= first && day <= last;
+        let mut expected: HashMap<GroupKey, Expected> = HashMap::new();
+        for entry in entries.iter().filter(|e| within(e.entry.spent_date)) {
+            expected
+                .entry((entry.groups[dimension.index].clone(), entry.currency.clone()))
+                .or_default()
+                .add(entry);
+        }
+        let mut sums: HashMap<GroupKey, Lines> = HashMap::new();
+        for line in lines.iter().filter(|l| l.billable && within(l.day)) {
+            sums.entry((line.groups[dimension.index].clone(), line.currency.clone()))
+                .or_default()
+                .add(line);
+        }
+        Self {
+            dimension,
+            first,
+            last,
+            expected,
+            lines: sums,
+        }
+    }
+}
+
 /// Compares two reports of the same period and dimension.
-#[expect(
-    clippy::too_many_arguments,
-    reason = "one aggregate comparison, used by the month and week layers"
-)]
 fn compare_groups(
     out: &mut Comparison,
+    scope: &Scope,
     entity: &'static str,
-    key_name: &str,
     period_key: (&str, String),
+    period: &Period<'_>,
     harvest: BTreeMap<GroupKey, &ApiTimeReportRow>,
     horae: BTreeMap<GroupKey, &ReportRow>,
-    tallies: &HashMap<i64, Tally>,
-    stale: bool,
 ) {
+    let dimension = DIMENSIONS[period.dimension.index];
     let keys: BTreeSet<&GroupKey> = harvest.keys().chain(horae.keys()).collect();
     for group in keys {
-        let tally = group
-            .0
-            .parse::<i64>()
-            .ok()
-            .and_then(|id| tallies.get(&id).copied())
-            .unwrap_or_default();
         let mut key = serde_json::Map::new();
         key.insert(period_key.0.to_owned(), json!(period_key.1));
         key.insert(
-            key_name.to_owned(),
+            dimension.to_owned(),
             group
                 .0
                 .parse::<i64>()
                 .map_or_else(|_| json!(group.0), |id| json!(id)),
         );
         key.insert("currency".to_owned(), json!(group.1));
-        let facts = Facts {
-            stale,
-            ..Facts::default()
-        };
+        let stale = scope
+            .touched
+            .within(dimension, &group.0, period.first, period.last);
+        let expected = period.expected.get(group).copied().unwrap_or_default();
+        let mut bound = None;
         let (outcome, facts) = match (harvest.get(group), horae.get(group)) {
             (Some(row), None) => {
                 if minutes(&row.total_hours) == Some(0) {
                     continue;
                 }
-                (Outcome::MissingInHorae, facts)
+                (Outcome::MissingInHorae, self::facts(&[], stale))
             }
             (None, Some(row)) => {
                 if row.total_minutes == 0 {
                     continue;
                 }
-                (Outcome::ExtraInHorae, facts)
+                (Outcome::ExtraInHorae, self::facts(&[], stale))
             }
             (Some(theirs), Some(ours)) => {
-                let (fields, explained, amount_only) = group_fields(theirs, ours, &group.1, tally);
-                if let Some(places) = fields
-                    .first()
-                    .map(|_| decimals(&crate::importers::harvest::decimal(&theirs.total_hours)))
-                {
-                    key.insert("entries".to_owned(), json!(tally.entries));
-                    key.insert("billable_entries".to_owned(), json!(tally.billable));
-                    key.insert("decimals".to_owned(), json!(places));
-                }
-                let facts = Facts {
-                    rounding: !fields.is_empty() && explained,
-                    unsupported: !fields.is_empty() && amount_only && tally.by_person,
-                    ..facts
-                };
-                let outcome = if fields.is_empty() {
-                    Outcome::Equal
+                let lines = period.lines.get(group).copied().unwrap_or_default();
+                let (fields, explained) = group_fields(theirs, ours, &group.1, &expected, lines);
+                if fields.is_empty() {
+                    (Outcome::Equal, Facts::default())
                 } else {
-                    Outcome::Different(fields)
-                };
-                (outcome, facts)
+                    bound = Some(expected.bound());
+                    (Outcome::Different(fields), self::facts(&explained, stale))
+                }
             }
             (None, None) => continue,
         };
@@ -224,6 +398,7 @@ fn compare_groups(
             entity,
             Ids {
                 key: Some(serde_json::Value::Object(key)),
+                bound,
                 ..Ids::default()
             },
             outcome,
@@ -232,51 +407,65 @@ fn compare_groups(
     }
 }
 
-/// The differing fields of one group, whether rounding explains every one,
-/// and whether only the amount differs.
+/// The differing fields of one group, and how each is explained. An amount
+/// one side reports and the other withholds is a difference too.
 fn group_fields(
     harvest: &ApiTimeReportRow,
     horae: &ReportRow,
     currency: &str,
-    tally: Tally,
-) -> (Vec<FieldDiff>, bool, bool) {
+    expected: &Expected,
+    lines: Lines,
+) -> (Vec<FieldDiff>, Vec<Explained>) {
     let mut fields = Vec::new();
-    let mut explained = true;
-    for (field, theirs, ours, entries) in [
+    let mut explained = Vec::new();
+    for (field, theirs, ours, sums) in [
         (
             "hours",
             &harvest.total_hours,
             horae.rounded_minutes,
-            tally.entries,
+            &expected.all,
         ),
         (
             "billable_hours",
             &harvest.billable_hours,
             horae.billable_minutes,
-            tally.billable,
+            &expected.billable,
         ),
     ] {
         let text = crate::importers::harvest::decimal(theirs);
-        let ours_text = minutes_as_hours(ours, decimals(&text));
-        if text != ours_text {
-            explained &= hours_explained(&text, ours, entries);
-            fields.push(FieldDiff::new(field, text, ours_text));
+        let places = decimals(&text).max(REPORT_DECIMALS);
+        let ours_text = minutes_as_hours(ours, places);
+        let theirs_text = padded(&text, places);
+        if theirs_text != ours_text {
+            explained.push(if hours_explained(&[&text], ours, sums) {
+                Explained::Rounding
+            } else {
+                Explained::No
+            });
+            fields.push(FieldDiff::new(field, theirs_text, ours_text));
         }
     }
-    let hours_differ = !fields.is_empty();
-    if let (Some(theirs), Some(ours)) = (
-        harvest.billable_amount.as_ref().and_then(cents),
-        horae.billable_cents,
-    ) && theirs != ours
-    {
-        explained &= rounding_explains(theirs, ours, ours, tally.billable, amount_step(currency));
-        fields.push(FieldDiff::new(
-            "billable_amount",
-            money_text(theirs),
-            money_text(ours),
-        ));
+    let theirs = harvest.billable_amount.as_ref().and_then(cents);
+    match (theirs, horae.billable_cents) {
+        (Some(theirs), Some(ours)) if theirs != ours => {
+            explained.push(amount(theirs, ours, lines, expected, 1, currency));
+            fields.push(FieldDiff::new(
+                "billable_amount",
+                money_text(theirs),
+                money_text(ours),
+            ));
+        }
+        (Some(theirs), None) => {
+            explained.push(Explained::No);
+            fields.push(FieldDiff::new("billable_amount", money_text(theirs), ""));
+        }
+        (None, Some(ours)) => {
+            explained.push(Explained::No);
+            fields.push(FieldDiff::new("billable_amount", "", money_text(ours)));
+        }
+        _ => {}
     }
-    (fields, explained, !hours_differ)
+    (fields, explained)
 }
 
 async fn horae_report(
@@ -288,6 +477,10 @@ async fn horae_report(
     Ok(crate::ops::reports::time(tx, actor, period, group_by, ReportFilters::default()).await?)
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "both sides of the layer, read before it runs"
+)]
 pub(super) async fn compare(
     tx: &mut Tx,
     actor: &Actor,
@@ -295,38 +488,42 @@ pub(super) async fn compare(
     records: &Records,
     reports: &Reports,
     provenance: &Provenance,
+    lines: &[Line],
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
+    let entries = entries(records, scope);
     for month in &reports.months {
         let period = (month.month, month_end(month.month));
-        let stale = scope.stale(period.0, period.1);
         let label = month.month.format("%Y-%m").to_string();
         for (dimension, rows) in
-            DIMENSIONS
+            REPORTS
                 .iter()
                 .zip([&month.clients, &month.projects, &month.tasks, &month.team])
         {
             let horae = horae_report(tx, actor, period, dimension.group_by).await?;
             compare_groups(
                 out,
+                scope,
                 dimension.entity,
-                dimension.key,
                 ("month", label.clone()),
+                &Period::new(dimension, period, &entries, lines),
                 harvest_groups(rows, dimension.row_id),
                 horae_groups(&horae, provenance),
-                &tallies(records, scope, period, dimension.entry_id),
-                stale,
             );
         }
     }
-    weeks(tx, actor, scope, records, reports, provenance, out).await?;
-    uninvoiced(tx, actor, scope, records, reports, provenance, out).await?;
+    weeks(tx, actor, scope, records, reports, provenance, &entries, lines, out).await?;
+    uninvoiced(tx, actor, scope, reports, provenance, &entries, lines, out).await?;
     billing_by_person(scope, reports, out);
     Ok(())
 }
 
 /// 2b: hours per person per week, and the week's approval when the account
 /// uses approvals.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "both sides of the layer, read before it runs"
+)]
 async fn weeks(
     tx: &mut Tx,
     actor: &Actor,
@@ -334,24 +531,25 @@ async fn weeks(
     records: &Records,
     reports: &Reports,
     provenance: &Provenance,
+    entries: &[Entry<'_>],
+    lines: &[Line],
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
-    let person = &DIMENSIONS[3];
+    let person = &REPORTS[3];
     for ((first, last), (_, rows)) in scope.weeks.iter().zip(&reports.weeks) {
         let period = (*first, *last);
         let horae = horae_report(tx, actor, period, "person").await?;
         compare_groups(
             out,
+            scope,
             "person_week",
-            "person",
             ("week", first.to_string()),
+            &Period::new(person, period, entries, lines),
             harvest_groups(rows, person.row_id),
             horae_groups(&horae, provenance),
-            &tallies(records, scope, period, person.entry_id),
-            scope.stale(period.0, period.1),
         );
         if scope.approvals {
-            week_approvals(tx, actor.org_id(), scope, records, provenance, period, out).await?;
+            week_approvals(tx, actor.org_id(), records, provenance, period, out).await?;
         }
     }
     Ok(())
@@ -360,17 +558,16 @@ async fn weeks(
 async fn week_approvals(
     tx: &mut Tx,
     org_id: uuid::Uuid,
-    scope: &Scope,
     records: &Records,
     provenance: &Provenance,
     period: (NaiveDate, NaiveDate),
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
-    let mut theirs: BTreeMap<i64, Vec<&str>> = BTreeMap::new();
+    let mut theirs: BTreeMap<String, Vec<&str>> = BTreeMap::new();
     for entry in &records.entries {
         if entry.spent_date >= period.0 && entry.spent_date <= period.1 {
             theirs
-                .entry(entry.user.id)
+                .entry(entry.user.id.to_string())
                 .or_default()
                 .push(entry.approval_status.as_deref().unwrap_or("unsubmitted"));
         }
@@ -386,30 +583,22 @@ async fn week_approvals(
     )
     .fetch_all(&mut **tx)
     .await?;
-    let mut ours: BTreeMap<i64, Vec<String>> = BTreeMap::new();
+    let mut ours: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for row in rows {
-        if let Some(id) = provenance.harvest(row.user_id) {
-            ours.entry(id).or_default().push(row.state);
-        }
+        ours.entry(provenance.reference(Some(row.user_id)))
+            .or_default()
+            .push(row.state);
     }
-    for (person, states) in theirs {
-        let harvest = week_approval(states);
-        let horae = week_approval(ours.get(&person).into_iter().flatten().map(String::as_str));
+    let people: BTreeSet<&String> = theirs.keys().chain(ours.keys()).collect();
+    for person in people {
+        let harvest = week_approval(theirs.get(person).into_iter().flatten().copied());
+        let horae = week_approval(ours.get(person).into_iter().flatten().map(String::as_str));
         if harvest != horae {
             // Horae's importer does not carry approvals yet.
             out.add_not_imported(
                 Layer::Totals,
                 "person_week",
-                Ids {
-                    key: Some(json!({"week": period.0.to_string(), "person": person})),
-                    ..Ids::default()
-                },
-                FieldDiff::new("approval", harvest, horae),
-                false,
-                Facts {
-                    stale: scope.stale(period.0, period.1),
-                    ..Facts::default()
-                },
+                &[(FieldDiff::new("approval", harvest, horae), false)],
             );
         }
     }
@@ -419,37 +608,41 @@ async fn week_approvals(
 /// The uninvoiced view per client (hours) and per client and currency
 /// (amounts) over the whole history, with Harvest's expense amounts taken
 /// out and recorded.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "both sides of the layer, read before it runs"
+)]
 async fn uninvoiced(
     tx: &mut Tx,
     actor: &Actor,
     scope: &Scope,
-    records: &Records,
     reports: &Reports,
     provenance: &Provenance,
+    entries: &[Entry<'_>],
+    lines: &[Line],
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
-    let mut hours: BTreeMap<i64, (i64, u32)> = BTreeMap::new();
-    let mut amounts: BTreeMap<(i64, String), i64> = BTreeMap::new();
+    // Harvest's rows: hours per client, amounts per client and currency.
+    let mut hours: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    let mut amounts: BTreeMap<GroupKey, (i64, u32)> = BTreeMap::new();
     let mut expenses: BTreeMap<(NaiveDate, NaiveDate, String), i64> = BTreeMap::new();
     for ((from, to), rows) in &reports.uninvoiced {
         for row in rows {
-            let currency = row
-                .currency
-                .as_deref()
-                .unwrap_or_default()
-                .trim()
-                .to_uppercase();
-            let client = hours.entry(row.client_id).or_default();
-            client.0 += minutes(&row.uninvoiced_hours).unwrap_or_default();
-            client.1 += 1;
+            let client = row.client_id.to_string();
+            let currency = currency_of(row.currency.as_deref());
+            hours
+                .entry(client.clone())
+                .or_default()
+                .push(crate::importers::harvest::decimal(&row.uninvoiced_hours));
             let expense = row
                 .uninvoiced_expenses
                 .as_ref()
                 .and_then(cents)
                 .unwrap_or_default();
             *expenses.entry((*from, *to, currency.clone())).or_default() += expense;
-            *amounts.entry((row.client_id, currency)).or_default() +=
-                cents(&row.uninvoiced_amount).unwrap_or_default() - expense;
+            let amount = amounts.entry((client, currency)).or_default();
+            amount.0 += cents(&row.uninvoiced_amount).unwrap_or_default() - expense;
+            amount.1 += 1;
         }
     }
     out.expenses = expenses
@@ -463,151 +656,147 @@ async fn uninvoiced(
         })
         .collect();
 
-    // Harvest's uninvoiced entries per client, for the rounding bound.
-    let mut entries: HashMap<i64, u32> = HashMap::new();
-    for entry in &records.entries {
-        if entry.billable
-            && !entry.is_billed
-            && !entry.is_running
-            && entry.spent_date <= scope.today
-            && let Some(client) = entry_client(entry, records)
+    // Harvest's uninvoiced entries, and Horae's, per client and currency.
+    let mut expected: HashMap<GroupKey, Expected> = HashMap::new();
+    let mut expected_hours: HashMap<String, Expected> = HashMap::new();
+    for entry in entries {
+        if entry.entry.billable && !entry.entry.is_billed && entry.entry.spent_date <= scope.today
         {
-            *entries.entry(client).or_default() += 1;
+            expected
+                .entry((entry.groups[0].clone(), entry.currency.clone()))
+                .or_default()
+                .add(entry);
+            expected_hours
+                .entry(entry.groups[0].clone())
+                .or_default()
+                .add(entry);
         }
     }
-    let stale = !scope.stale_days.is_empty();
+    let mut ours_lines: HashMap<GroupKey, Lines> = HashMap::new();
+    for line in lines.iter().filter(|line| line.uninvoiced) {
+        ours_lines
+            .entry((line.groups[0].clone(), line.currency.clone()))
+            .or_default()
+            .add(line);
+    }
+
     let ours = crate::ops::invoices::uninvoiced::list(tx, actor).await?;
     let mut paired = BTreeSet::new();
     let mut paired_amounts = BTreeSet::new();
+    let key_of = |client: &str| {
+        client
+            .parse::<i64>()
+            .map_or_else(|_| json!(client), |id| json!(id))
+    };
     for client in &ours {
         let id = provenance.reference(Some(client.client_id));
-        let harvest_id = id.parse::<i64>().ok();
-        let theirs = harvest_id.and_then(|id| hours.get(&id).copied());
-        let n = harvest_id
-            .and_then(|id| entries.get(&id).copied())
-            .unwrap_or(0);
-        let key = json!({"client": harvest_id.map_or_else(|| json!(id), |id| json!(id))});
-        if let Some(id) = harvest_id {
-            paired.insert(id);
-        }
+        let stale = scope.touched.ever("client", &id);
+        paired.insert(id.clone());
+        let rows = hours.get(&id);
+        let theirs: Option<i64> = rows.map(|rows| row_minutes(rows));
+        let sums = expected_hours.get(&id).copied().unwrap_or_default();
         let outcome = match theirs {
             None if client.unbilled_minutes == 0 => None,
-            None => Some((Outcome::ExtraInHorae, false)),
-            Some((minutes, rows)) if minutes != client.unbilled_minutes => {
-                // Each row was converted half up as well as each entry.
-                let difference = i128::from(minutes - client.unbilled_minutes).abs();
-                let explained = 2 * difference <= i128::from(n) + i128::from(rows);
+            None => Some((Outcome::ExtraInHorae, Explained::No)),
+            Some(minutes) if minutes != client.unbilled_minutes => {
+                let texts: Vec<&str> = rows.into_iter().flatten().map(String::as_str).collect();
                 Some((
                     Outcome::Different(vec![FieldDiff::new(
                         "uninvoiced_minutes",
                         minutes,
                         client.unbilled_minutes,
                     )]),
-                    explained,
+                    if hours_explained(&texts, client.unbilled_minutes, &sums.billable) {
+                        Explained::Rounding
+                    } else {
+                        Explained::No
+                    },
                 ))
             }
-            Some(_) => Some((Outcome::Equal, false)),
+            Some(_) => Some((Outcome::Equal, Explained::No)),
         };
-        if let Some((outcome, rounding)) = outcome {
-            let mut key = key.clone();
-            if rounding {
-                key["entries"] = json!(n);
-            }
+        if let Some((outcome, explained)) = outcome {
+            let different = matches!(outcome, Outcome::Different(_));
             out.add(
                 Layer::Totals,
                 "uninvoiced",
                 Ids {
-                    key: Some(key),
+                    key: Some(json!({ "client": key_of(&id) })),
+                    bound: different.then(|| sums.bound()),
                     ..Ids::default()
                 },
                 outcome,
-                Facts {
-                    rounding,
-                    stale,
-                    ..Facts::default()
-                },
+                facts(&explanations(different, explained), stale),
             );
         }
-        for amount in &client.time {
-            let currency = amount.currency.trim().to_uppercase();
-            let key = json!({
-                "client": harvest_id.map_or_else(|| json!(id), |id| json!(id)),
-                "currency": currency,
-            });
-            let theirs = harvest_id.and_then(|id| amounts.get(&(id, currency.clone())).copied());
-            if let Some(id) = harvest_id {
-                paired_amounts.insert((id, currency.clone()));
-            }
-            let (outcome, rounding) = match theirs {
-                None if amount.cents == 0 => continue,
-                None => (Outcome::ExtraInHorae, false),
-                Some(theirs) if theirs != amount.cents => (
+        for time in &client.time {
+            let group = (id.clone(), time.currency.trim().to_uppercase());
+            paired_amounts.insert(group.clone());
+            let sums = expected.get(&group).copied().unwrap_or_default();
+            let lines = ours_lines.get(&group).copied().unwrap_or_default();
+            let (outcome, explained) = match amounts.get(&group).copied() {
+                None if time.cents == 0 => continue,
+                None => (Outcome::ExtraInHorae, Explained::No),
+                Some((theirs, rows)) if theirs != time.cents => (
                     Outcome::Different(vec![FieldDiff::new(
                         "uninvoiced_amount",
                         money_text(theirs),
-                        money_text(amount.cents),
+                        money_text(time.cents),
                     )]),
-                    rounding_explains(
-                        theirs,
-                        amount.cents,
-                        amount.cents,
-                        n,
-                        amount_step(&currency),
-                    ),
+                    amount(theirs, time.cents, lines, &sums, rows, &group.1),
                 ),
-                Some(_) => (Outcome::Equal, false),
+                Some(_) => (Outcome::Equal, Explained::No),
             };
+            let different = matches!(outcome, Outcome::Different(_));
             out.add(
                 Layer::Totals,
                 "uninvoiced",
                 Ids {
-                    key: Some(key),
+                    key: Some(json!({ "client": key_of(&id), "currency": group.1 })),
+                    bound: different.then(|| sums.bound()),
                     ..Ids::default()
                 },
                 outcome,
-                Facts {
-                    rounding,
-                    stale,
-                    ..Facts::default()
-                },
+                facts(&explanations(different, explained), stale),
             );
         }
     }
-    for (client, (minutes, _)) in hours {
-        if !paired.contains(&client) && minutes != 0 {
+    for (client, rows) in &hours {
+        if !paired.contains(client) && row_minutes(rows) != 0 {
             out.add(
                 Layer::Totals,
                 "uninvoiced",
                 Ids {
-                    key: Some(json!({"client": client})),
+                    key: Some(json!({ "client": key_of(client) })),
                     ..Ids::default()
                 },
                 Outcome::MissingInHorae,
-                Facts {
-                    stale,
-                    ..Facts::default()
-                },
+                facts(&[], scope.touched.ever("client", client)),
             );
         }
     }
-    for ((client, currency), cents) in amounts {
-        if !paired_amounts.contains(&(client, currency.clone())) && cents != 0 {
+    for ((client, currency), (cents, _)) in amounts {
+        if !paired_amounts.contains(&(client.clone(), currency.clone())) && cents != 0 {
             out.add(
                 Layer::Totals,
                 "uninvoiced",
                 Ids {
-                    key: Some(json!({"client": client, "currency": currency})),
+                    key: Some(json!({"client": key_of(&client), "currency": currency})),
                     ..Ids::default()
                 },
                 Outcome::MissingInHorae,
-                Facts {
-                    stale,
-                    ..Facts::default()
-                },
+                facts(&[], scope.touched.ever("client", &client)),
             );
         }
     }
     Ok(())
+}
+
+/// Report rows' decimal hours as whole minutes, summed.
+fn row_minutes(rows: &[String]) -> i64 {
+    rows.iter()
+        .map(|text| hours_to_minutes(text).unwrap_or_default())
+        .sum()
 }
 
 /// Each project billed by person, once per run, with its billable amounts

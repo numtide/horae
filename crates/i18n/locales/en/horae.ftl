@@ -781,6 +781,7 @@ harvest-parity-missing = Missing in { -brand }
 harvest-parity-extra = Only in { -brand }
 harvest-parity-different = Different
 harvest-parity-explained = Explained
+harvest-parity-not-compared = Not compared yet
 harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
 harvest-parity-not-imported-title = Fields the import does not bring in yet
 harvest-parity-not-imported-row = { $entity } { $field }: { $count ->

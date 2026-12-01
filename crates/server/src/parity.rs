@@ -5,9 +5,9 @@
 //!
 //! It needs no mirror. Horae's data is the last import's snapshot, so a
 //! record Harvest changed after that import started is in flight, not a
-//! difference, and an aggregate it touches is stale. Horae's figures come
-//! from the operations users see (`ops::reports::time`, the uninvoiced view)
-//! under the authority of the administrator who asked for the run.
+//! difference, and the aggregates it belongs to are stale. Horae's figures
+//! come from the operations users see (`ops::reports::time`, the uninvoiced
+//! view) under the authority of the administrator who asked for the run.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -22,6 +22,7 @@ use horae_core::parity::{
     describe_horae_rounding, infer_rounding, months_to_compare, weeks_to_compare,
 };
 use horae_harvest::http::ApiHttp;
+use horae_harvest::v2::ApiTimeEntry;
 use horae_jobs::{BoxFuture, Completed, JobContext, JobError, RetryPolicy};
 use serde::{Deserialize, Serialize};
 use sqlx::PgPool;
@@ -117,6 +118,9 @@ pub(crate) struct Finding {
     pub class: Class,
     pub rule: Option<Rule>,
     pub fields: Vec<FieldDiff>,
+    /// For an aggregate, the inputs of its rounding rule: what Horae should
+    /// hold from Harvest's entries. Not part of the fingerprint.
+    pub bound: Option<serde_json::Value>,
 }
 
 /// Which record or aggregate a result is about.
@@ -125,6 +129,7 @@ pub(crate) struct Ids {
     pub harvest_id: Option<i64>,
     pub horae_id: Option<Uuid>,
     pub key: Option<serde_json::Value>,
+    pub bound: Option<serde_json::Value>,
 }
 
 /// Everything a run found, by layer.
@@ -132,8 +137,11 @@ pub(crate) struct Ids {
 pub(crate) struct Comparison {
     pub findings: Vec<Finding>,
     pub counts: BTreeMap<Layer, LayerCounts>,
-    /// By entity and field: records affected, and whether it changes amounts.
-    pub not_imported: BTreeMap<(String, String), (i64, bool)>,
+    /// By layer, entity and field: records affected, and whether it changes
+    /// amounts. Stored as one finding per field, not one per record.
+    pub not_imported: BTreeMap<(Layer, &'static str, String), (i64, bool)>,
+    /// Horae records without provenance, by layer and entity.
+    pub created_in_horae: BTreeMap<(Layer, &'static str), i64>,
     pub expenses: Vec<ExcludedExpenses>,
 }
 
@@ -172,13 +180,15 @@ impl Comparison {
             class,
             rule,
             fields,
+            bound: ids.bound,
         });
     }
 
     /// A record compared on fields Horae imports (`fields`) and on fields
     /// the importer does not carry (`not_imported`, each with whether it can
-    /// change an amount). The second kind is one known finding per field,
-    /// summed per field for the run.
+    /// change an amount). A difference in an imported field is a finding; a
+    /// record that differs only in fields the importer does not carry is
+    /// counted as known, and each such field is summed for the run.
     pub fn add_record(
         &mut self,
         entity: &'static str,
@@ -187,55 +197,155 @@ impl Comparison {
         not_imported: Vec<(FieldDiff, bool)>,
         facts: Facts,
     ) {
-        let all_equal = fields.is_empty() && not_imported.is_empty();
-        if !fields.is_empty() || all_equal {
-            let outcome = if all_equal {
-                Outcome::Equal
-            } else {
-                Outcome::Different(fields)
-            };
-            self.add(Layer::Records, entity, ids.clone(), outcome, facts);
+        if fields.is_empty() && !not_imported.is_empty() {
+            self.add_not_imported(Layer::Records, entity, &not_imported);
+            return;
         }
-        for (field, changes_amount) in not_imported {
-            self.add_not_imported(
-                Layer::Records,
-                entity,
-                ids.clone(),
-                field,
-                changes_amount,
-                facts,
-            );
+        let outcome = if fields.is_empty() {
+            Outcome::Equal
+        } else {
+            Outcome::Different(fields)
+        };
+        self.add(Layer::Records, entity, ids, outcome, facts);
+        for (field, changes_amount) in &not_imported {
+            self.not_imported_field(Layer::Records, entity, &field.field, *changes_amount);
         }
     }
 
-    /// A field the importer does not carry: a known finding of its own, and
-    /// one more record in the run's per-field summary.
+    /// A record or aggregate that differs only in fields the importer does
+    /// not carry: counted as known, each field summed for the run.
     pub fn add_not_imported(
         &mut self,
         layer: Layer,
         entity: &'static str,
-        ids: Ids,
-        field: FieldDiff,
+        fields: &[(FieldDiff, bool)],
+    ) {
+        *self
+            .counts
+            .entry(layer)
+            .or_default()
+            .known
+            .entry(Rule::NotImported.as_str().to_owned())
+            .or_default() += 1;
+        for (field, changes_amount) in fields {
+            self.not_imported_field(layer, entity, &field.field, *changes_amount);
+        }
+    }
+
+    fn not_imported_field(
+        &mut self,
+        layer: Layer,
+        entity: &'static str,
+        field: &str,
         changes_amount: bool,
-        facts: Facts,
     ) {
         let summary = self
             .not_imported
-            .entry((entity.to_owned(), field.field.clone()))
+            .entry((layer, entity, field.to_owned()))
             .or_default();
         summary.0 += 1;
         summary.1 |= changes_amount;
-        self.add(
+    }
+
+    /// A Horae record without provenance: counted, and summed per entity.
+    pub fn created_in_horae(&mut self, layer: Layer, entity: &'static str) {
+        *self
+            .counts
+            .entry(layer)
+            .or_default()
+            .known
+            .entry(Rule::CreatedInHorae.as_str().to_owned())
+            .or_default() += 1;
+        *self.created_in_horae.entry((layer, entity)).or_default() += 1;
+    }
+
+    /// The per-field and per-entity summaries as one known finding each, so
+    /// the CSV lists them without a row per record.
+    pub fn summarize(&mut self) {
+        let known = |layer, entity: &'static str, key, rule, field: FieldDiff| Finding {
             layer,
             entity,
-            ids,
-            Outcome::Different(vec![field]),
-            Facts {
-                not_imported: true,
-                ..facts
-            },
-        );
+            harvest_id: None,
+            horae_id: None,
+            aggregate_key: Some(key),
+            class: Class::Known,
+            rule: Some(rule),
+            fields: vec![field],
+            bound: None,
+        };
+        for ((layer, entity, field), (records, _)) in &self.not_imported {
+            self.findings.push(known(
+                *layer,
+                *entity,
+                serde_json::json!({ "field": field }),
+                Rule::NotImported,
+                FieldDiff::new("records", records, ""),
+            ));
+        }
+        for ((layer, entity), records) in &self.created_in_horae {
+            self.findings.push(known(
+                *layer,
+                *entity,
+                serde_json::json!({ "source": "horae" }),
+                Rule::CreatedInHorae,
+                FieldDiff::new("records", "", records),
+            ));
+        }
     }
+}
+
+/// The report groups a record changed after the snapshot belongs to (C1 of
+/// the review): by dimension (`client`, `project`, `task`, `person`), group
+/// (the Harvest id as text, or `horae:<id>`) and day. Only those aggregates
+/// are stale; any other difference in the same period stands.
+#[derive(Debug, Default)]
+pub(crate) struct Touched(BTreeSet<(&'static str, String, NaiveDate)>);
+
+/// The four report dimensions, in the order [`Line::groups`] holds them.
+pub(crate) const DIMENSIONS: [&str; 4] = ["client", "project", "task", "person"];
+
+impl Touched {
+    pub fn add(&mut self, dimension: &'static str, group: String, day: NaiveDate) {
+        self.0.insert((dimension, group, day));
+    }
+
+    /// Every group of an entry's day.
+    pub fn entry(&mut self, day: NaiveDate, groups: &[String; 4]) {
+        for (dimension, group) in DIMENSIONS.into_iter().zip(groups) {
+            self.add(dimension, group.clone(), day);
+        }
+    }
+
+    /// Whether a group was touched on a day from `first` to `last`.
+    pub fn within(&self, dimension: &'static str, group: &str, first: NaiveDate, last: NaiveDate) -> bool {
+        self.0
+            .range((dimension, group.to_owned(), first)..=(dimension, group.to_owned(), last))
+            .next()
+            .is_some()
+    }
+
+    /// Whether a group was touched on any day.
+    pub fn ever(&self, dimension: &'static str, group: &str) -> bool {
+        self.within(dimension, group, NaiveDate::MIN, NaiveDate::MAX)
+    }
+}
+
+/// One Horae entry as the totals layer sums it: its report groups, and what
+/// the report and the uninvoiced view count of it.
+#[derive(Debug, Clone)]
+pub(crate) struct Line {
+    pub day: NaiveDate,
+    /// The group of each of [`DIMENSIONS`].
+    pub groups: [String; 4],
+    pub currency: String,
+    /// Billable as the reports count it.
+    pub billable: bool,
+    /// Eligible for the uninvoiced view.
+    pub uninvoiced: bool,
+    /// The entry's line amount, as the reports and the uninvoiced view sum it.
+    pub cents: i64,
+    /// On a project Harvest bills by person.
+    pub by_person: bool,
 }
 
 /// Harvest ids and Horae ids, both ways, from the import's provenance.
@@ -296,10 +406,11 @@ pub(crate) struct Scope {
     pub months: Vec<NaiveDate>,
     pub weeks: Vec<(NaiveDate, NaiveDate)>,
     pub windows: Vec<(NaiveDate, NaiveDate)>,
-    /// Months and weeks (by first day) a record changed after the snapshot
-    /// touches: their aggregates are stale.
-    pub stale_days: BTreeSet<NaiveDate>,
-    /// Harvest projects billed by person, which Horae cannot represent yet.
+    /// The report groups records changed after the snapshot belong to,
+    /// before and after the change: only those aggregates are stale.
+    pub touched: Touched,
+    /// Harvest projects billed by person, whose rates Horae cannot represent
+    /// yet: their share of an amount is compared apart.
     pub by_person: BTreeSet<i64>,
     pub approvals: bool,
 }
@@ -307,12 +418,6 @@ pub(crate) struct Scope {
 impl Scope {
     pub fn changed_after_snapshot(&self, updated_at: Option<DateTime<Utc>>) -> bool {
         updated_at.is_some_and(|at| at > self.snapshot.at)
-    }
-
-    /// Whether a period from `first` to `last` holds a day a record changed
-    /// after the snapshot touches.
-    pub fn stale(&self, first: NaiveDate, last: NaiveDate) -> bool {
-        self.stale_days.range(first..=last).next().is_some()
     }
 }
 
@@ -398,83 +503,97 @@ async fn compare(
     };
     let today = organization.today();
 
+    // The import's lock is held only to load the connection (a token refresh
+    // must not race an import) and while Horae is read, never while Harvest
+    // is read and paced, so an import started meanwhile is not refused.
     let (session, connection) = crate::importers::harvest::open_session(pool, org_id, cfg)
         .await
         .map_err(anyhow::Error::from)?;
+    crate::importers::harvest::release_session(session).await?;
     let stopped = Arc::new(AtomicBool::new(false));
     let _stop = StopOnDrop(stopped.clone());
+    let reader = harvest::Reader::new(
+        http,
+        connection.access_token.clone(),
+        connection.account_id.clone(),
+        stopped,
+    );
+    let (mut reader, records) = tokio::task::spawn_blocking(move || {
+        let mut reader = reader;
+        let records = reader.records();
+        (reader, records)
+    })
+    .await?;
+    let records = records?;
+
+    let earliest = records.entries.iter().map(|entry| entry.spent_date).min();
+    let last_compared = store::last_compared(pool, org_id).await?;
+    let months = months_to_compare(
+        today,
+        earliest,
+        &last_compared,
+        payload.months == ParityMonths::All,
+    );
+    let week_start = records
+        .company
+        .week_start_day
+        .as_deref()
+        .and_then(|day| day.parse::<chrono::Weekday>().ok())
+        .unwrap_or(chrono::Weekday::Mon);
+    let weeks = weeks_to_compare(today, week_start, PREVIOUS_WEEKS);
+    let windows = harvest::windows(earliest.unwrap_or(today), today);
+    let scope = Scope {
+        touched: touched(&records, snapshot),
+        by_person: records
+            .projects
+            .iter()
+            .filter(|project| project.bill_by.as_deref() == Some("People"))
+            .map(|project| project.id)
+            .collect(),
+        approvals: records.company.approval_feature,
+        snapshot,
+        today,
+        months,
+        weeks,
+        windows,
+    };
+    let (months, weeks, windows) = (
+        scope.months.clone(),
+        scope.weeks.clone(),
+        scope.windows.clone(),
+    );
+    let reports =
+        tokio::task::spawn_blocking(move || reader.reports(&months, &weeks, &windows)).await??;
+
+    let rounding = infer_rounding(
+        &records
+            .entries
+            .iter()
+            .filter(|entry| !entry.is_running)
+            .filter_map(|entry| {
+                let minutes = u32::try_from(minutes(&entry.hours)?).ok()?;
+                let rounded = u32::try_from(minutes_of(entry.rounded_hours.as_ref())?).ok()?;
+                Some((minutes, rounded))
+            })
+            .collect::<Vec<_>>(),
+    );
+
+    let (session, _) = crate::importers::harvest::open_session(pool, org_id, cfg)
+        .await
+        .map_err(anyhow::Error::from)?;
     let result = async {
-        let reader = harvest::Reader::new(
-            http,
-            connection.access_token.clone(),
-            connection.account_id.clone(),
-            stopped,
-        );
-        let (mut reader, records) = tokio::task::spawn_blocking(move || {
-            let mut reader = reader;
-            let records = reader.records();
-            (reader, records)
-        })
-        .await?;
-        let records = records?;
-
-        let earliest = records.entries.iter().map(|entry| entry.spent_date).min();
-        let last_compared = store::last_compared(pool, org_id).await?;
-        let months = months_to_compare(
-            today,
-            earliest,
-            &last_compared,
-            payload.months == ParityMonths::All,
-        );
-        let week_start = records
-            .company
-            .week_start_day
-            .as_deref()
-            .and_then(|day| day.parse::<chrono::Weekday>().ok())
-            .unwrap_or(chrono::Weekday::Mon);
-        let weeks = weeks_to_compare(today, week_start, PREVIOUS_WEEKS);
-        let windows = harvest::windows(earliest.unwrap_or(today), today);
-        let scope = Scope {
-            stale_days: stale_days(&records, snapshot),
-            by_person: records
-                .projects
-                .iter()
-                .filter(|project| project.bill_by.as_deref() == Some("People"))
-                .map(|project| project.id)
-                .collect(),
-            approvals: records.company.approval_feature,
-            snapshot,
-            today,
-            months,
-            weeks,
-            windows,
-        };
-        let (months, weeks, windows) = (
-            scope.months.clone(),
-            scope.weeks.clone(),
-            scope.windows.clone(),
-        );
-        let reports =
-            tokio::task::spawn_blocking(move || reader.reports(&months, &weeks, &windows))
-                .await??;
-
-        let rounding = infer_rounding(
-            &records
-                .entries
-                .iter()
-                .filter(|entry| !entry.is_running)
-                .filter_map(|entry| {
-                    let minutes = u32::try_from(minutes(&entry.hours)?).ok()?;
-                    let rounded = u32::try_from(minutes_of(entry.rounded_hours.as_ref())?).ok()?;
-                    Some((minutes, rounded))
-                })
-                .collect::<Vec<_>>(),
+        // An import that committed while Harvest was read changed what
+        // Horae's data stands for: this run's snapshot no longer holds.
+        let current = self::snapshot(pool, org_id).await?;
+        anyhow::ensure!(
+            current.map(|current| current.import_job_id) == Some(snapshot.import_job_id),
+            "a Harvest import finished during the parity run; run it again"
         );
         horae_side(
             pool,
             org_id,
             payload,
-            &scope,
+            scope,
             &records,
             &reports,
             rounding,
@@ -491,11 +610,31 @@ fn minutes_of(hours: Option<&serde_json::Number>) -> Option<i64> {
     minutes(hours?)
 }
 
-/// Every day a record changed after the snapshot touches: an entry's own
-/// day (an entry created after it too), and every day with an entry of a
-/// project, client, task or person changed after it (moving a project to
-/// another client moves only the project).
-fn stale_days(records: &harvest::Records, snapshot: Snapshot) -> BTreeSet<NaiveDate> {
+/// A Harvest entry's report groups, by [`DIMENSIONS`]: its project's client
+/// (or the entry's own when the project is unknown), project, task, person.
+fn entry_groups(entry: &ApiTimeEntry, records: &harvest::Records) -> [String; 4] {
+    let client = records
+        .projects
+        .iter()
+        .find(|project| project.id == entry.project.id)
+        .map(|project| project.client.id)
+        .or(entry.client.as_ref().map(|client| client.id))
+        .map_or_else(String::new, |id| id.to_string());
+    [
+        client,
+        entry.project.id.to_string(),
+        entry.task.id.to_string(),
+        entry.user.id.to_string(),
+    ]
+}
+
+/// Harvest's side of what changed after the snapshot: every group of an
+/// entry in flight, and the client groups of a changed project's entries
+/// (moving a project to another client moves only the project, research
+/// R-2 P5). Horae's side (where an entry was before) is added by the records
+/// layer. A changed person, client or task re-rates nothing on its own: an
+/// entry Harvest re-rates moves its own `updated_at` (P3).
+fn touched(records: &harvest::Records, snapshot: Snapshot) -> Touched {
     let after = |at: Option<DateTime<Utc>>| at.is_some_and(|at| at > snapshot.at);
     let projects: BTreeSet<i64> = records
         .projects
@@ -503,41 +642,19 @@ fn stale_days(records: &harvest::Records, snapshot: Snapshot) -> BTreeSet<NaiveD
         .filter(|project| after(project.updated_at))
         .map(|project| project.id)
         .collect();
-    let clients: BTreeSet<i64> = records
-        .clients
-        .iter()
-        .filter(|client| after(client.updated_at))
-        .map(|client| client.id)
-        .collect();
-    let tasks: BTreeSet<i64> = records
-        .tasks
-        .iter()
-        .filter(|task| after(task.updated_at))
-        .map(|task| task.id)
-        .collect();
-    let users: BTreeSet<i64> = records
-        .users
-        .iter()
-        .filter(|user| after(user.updated_at))
-        .map(|user| user.id)
-        .collect();
-    records
-        .entries
-        .iter()
-        .filter(|entry| {
-            entry.is_running
-                || after(entry.updated_at)
-                || after(entry.created_at)
-                || projects.contains(&entry.project.id)
-                || tasks.contains(&entry.task.id)
-                || users.contains(&entry.user.id)
-                || entry
-                    .client
-                    .as_ref()
-                    .is_some_and(|client| clients.contains(&client.id))
-        })
-        .map(|entry| entry.spent_date)
-        .collect()
+    let mut touched = Touched::default();
+    for entry in &records.entries {
+        let groups = entry_groups(entry, records);
+        if entry.is_running || after(entry.updated_at) || after(entry.created_at) {
+            touched.entry(entry.spent_date, &groups);
+        } else if projects.contains(&entry.project.id) {
+            touched.add("client", groups[0].clone(), entry.spent_date);
+            if let Some(client) = &entry.client {
+                touched.add("client", client.id.to_string(), entry.spent_date);
+            }
+        }
+    }
+    touched
 }
 
 #[expect(
@@ -548,7 +665,7 @@ async fn horae_side(
     pool: &PgPool,
     org_id: Uuid,
     payload: Payload,
-    scope: &Scope,
+    mut scope: Scope,
     records: &harvest::Records,
     reports: &harvest::Reports,
     rounding: HarvestRounding,
@@ -599,23 +716,16 @@ async fn horae_side(
         }
     }
 
-    let deleted = records::compare(
+    let lines = records::compare(
         &mut tx,
         org_id,
-        scope,
+        &mut scope,
         records,
         &provenance,
         &mut comparison,
     )
     .await?;
-    let scope = &Scope {
-        stale_days: scope.stale_days.union(&deleted).copied().collect(),
-        by_person: scope.by_person.clone(),
-        months: scope.months.clone(),
-        weeks: scope.weeks.clone(),
-        windows: scope.windows.clone(),
-        ..*scope
-    };
+    let scope = &scope;
     totals::compare(
         &mut tx,
         &actor,
@@ -623,6 +733,7 @@ async fn horae_side(
         records,
         reports,
         &provenance,
+        &lines,
         &mut comparison,
     )
     .await?;
@@ -636,6 +747,7 @@ async fn horae_side(
     )
     .await?;
     tx.rollback().await?;
+    comparison.summarize();
 
     Ok((
         comparison,

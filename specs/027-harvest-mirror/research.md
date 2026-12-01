@@ -72,8 +72,9 @@ fixture project archived for the probe and reactivated):
 - P4: changing a task's default rate moves only the task; projects keep the rate they copied.
 - P5: moving a project to another client moves only the project. The entries' `updated_at` does not
   change, but reading an entry returns the new client. Harvest refuses the move when the project
-  has invoices ("Client does not match linked invoices"). Parity therefore marks as stale every
-  aggregate whose period has entries of a project changed after the snapshot.
+  has invoices ("Client does not match linked invoices"). Parity therefore marks as stale the
+  client aggregates (Harvest's and Horae's client) of the entries of a project changed after the
+  snapshot.
 - P7: changing a user assignment's `hourly_rate` on a project billed by task moved nothing
   observable.
 - P8: marking an invoice sent and recording a payment both move the invoice's `updated_at`, and
@@ -219,8 +220,10 @@ not guarded.
 - Layer 3 reads invoices from the same lists as layer 1.
 - Horae's side of layer 2 uses `ops::reports::time` and the uninvoiced view under the mirror
   administrator's actor, so the comparison runs the same code users see.
-- Each finding has a fingerprint (hash of layer, entity, ids or aggregate key, class and the values).
-  A finding is unexplained when its fingerprint was also in the previous completed run (FR-032).
+- Each finding has a fingerprint (hash of layer, entity, ids or aggregate key, class and the
+  differing field names; values change between runs without making it a new finding). A finding is
+  unexplained when its fingerprint was also in the latest earlier completed run that compared its
+  month or week, or the previous run for everything compared every night (FR-032).
 - Equal pairs are only counted; storing them would write a row per record per night.
 - Fixed-fee projects: Harvest's report adds fixed-fee amounts only with `include_fixed_fee=true`.
   Horae's reports compute hourly amounts. The checker requests `include_fixed_fee=false` and

@@ -1,18 +1,36 @@
 //! Parity runs and findings in PostgreSQL: a run row from the start, its
-//! findings fingerprinted and confirmed against the previous completed run
-//! (FR-032), and retention (FR-033: runs a year, findings 90 days).
+//! findings fingerprinted and confirmed against the latest earlier run that
+//! compared the same scope (FR-032), and retention (FR-033: runs a year,
+//! findings 90 days).
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
-use chrono::NaiveDate;
-use horae_core::parity::{Class, FindingKey, fingerprint};
+use chrono::{DateTime, NaiveDate, Utc};
+use horae_core::parity::{Class, FindingKey, Layer, fingerprint};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{Comparison, RunMeta, Snapshot};
+use super::{Comparison, Finding, RunMeta, Snapshot};
 use crate::models::harvest_parity::{
     LayerCounts, NotImportedField, ParityFinding, ParityRunSummary,
 };
+
+/// Ends runs whose job is no longer active (cancelled, its lease lost, the
+/// process restarted): the run's own code never got to store an outcome.
+pub(super) async fn close_abandoned(pool: &PgPool) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"UPDATE harvest_parity_runs r
+              SET status = 'failed', finished_at = now(),
+                  error = COALESCE((SELECT j.last_error FROM horae_jobs j WHERE j.id = r.job_id),
+                                   'the parity job ended before the run finished')
+            WHERE r.status = 'running'
+              AND NOT EXISTS (SELECT 1 FROM horae_jobs j
+                               WHERE j.id = r.job_id AND j.status IN ('queued', 'running'))"#
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
 
 pub(super) async fn start(
     pool: &PgPool,
@@ -20,6 +38,7 @@ pub(super) async fn start(
     job_id: Uuid,
     snapshot: Snapshot,
 ) -> sqlx::Result<Uuid> {
+    close_abandoned(pool).await?;
     let id = Uuid::now_v7();
     sqlx::query!(
         r#"INSERT INTO harvest_parity_runs (id, org_id, job_id, snapshot_at, import_job_id, watermarks)
@@ -55,12 +74,13 @@ pub(super) async fn fail(
 }
 
 /// When each month was last compared by a finished run, for the rotation.
+/// Timestamps, so an on-demand run after the nightly one does not tie.
 pub(super) async fn last_compared(
     pool: &PgPool,
     org_id: Uuid,
-) -> sqlx::Result<BTreeMap<NaiveDate, NaiveDate>> {
+) -> sqlx::Result<BTreeMap<NaiveDate, DateTime<Utc>>> {
     let rows = sqlx::query!(
-        r#"SELECT m.month AS "month!: NaiveDate", max(r.started_at)::date AS "at!: NaiveDate"
+        r#"SELECT m.month AS "month!: NaiveDate", max(r.started_at) AS "at!: DateTime<Utc>"
              FROM harvest_parity_runs r, unnest(r.months) AS m(month)
             WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')
             GROUP BY m.month"#,
@@ -71,6 +91,102 @@ pub(super) async fn last_compared(
     Ok(rows.into_iter().map(|row| (row.month, row.at)).collect())
 }
 
+/// What a finding was compared over: a month or a week of the totals
+/// layer, which rotate, or the whole of what every run compares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Covered {
+    Month(NaiveDate),
+    Week(NaiveDate),
+    Always,
+}
+
+fn covered(finding: &Finding) -> Covered {
+    let date = |name: &str, suffix: &str| {
+        finding
+            .aggregate_key
+            .as_ref()?
+            .get(name)?
+            .as_str()
+            .and_then(|text| NaiveDate::parse_from_str(&format!("{text}{suffix}"), "%Y-%m-%d").ok())
+    };
+    if finding.layer != Layer::Totals {
+        return Covered::Always;
+    }
+    if let Some(month) = date("month", "-01") {
+        Covered::Month(month)
+    } else if let Some(week) = date("week", "") {
+        Covered::Week(week)
+    } else {
+        Covered::Always
+    }
+}
+
+/// An earlier completed run and the months and weeks it compared.
+struct Earlier {
+    id: Uuid,
+    months: Vec<NaiveDate>,
+    weeks: Vec<NaiveDate>,
+}
+
+impl Earlier {
+    fn covers(&self, scope: Covered) -> bool {
+        match scope {
+            Covered::Month(month) => self.months.contains(&month),
+            Covered::Week(week) => self.weeks.contains(&week),
+            Covered::Always => true,
+        }
+    }
+}
+
+/// For each scope this run's findings have, the latest earlier completed
+/// run that compared it: a finding is confirmed when that run had it too,
+/// even when older months are compared only every few nights.
+async fn previous(
+    tx: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+    findings: &[Finding],
+) -> sqlx::Result<(HashMap<Covered, Uuid>, HashMap<(Uuid, Vec<u8>), Uuid>)> {
+    let earlier: Vec<Earlier> = sqlx::query!(
+        r#"SELECT id, months AS "months: Vec<NaiveDate>", weeks AS "weeks: Vec<NaiveDate>"
+             FROM harvest_parity_runs
+            WHERE org_id = $1 AND id <> $2 AND status IN ('succeeded', 'partial')
+            ORDER BY started_at DESC, id DESC"#,
+        org_id,
+        run_id,
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|row| Earlier {
+        id: row.id,
+        months: row.months,
+        weeks: row.weeks,
+    })
+    .collect();
+    let scopes: HashSet<Covered> = findings.iter().map(covered).collect();
+    let runs: HashMap<Covered, Uuid> = scopes
+        .into_iter()
+        .filter_map(|scope| {
+            let run = earlier.iter().find(|run| run.covers(scope))?;
+            Some((scope, run.id))
+        })
+        .collect();
+    let ids: Vec<Uuid> = runs.values().copied().collect::<HashSet<_>>().into_iter().collect();
+    let seen = sqlx::query!(
+        r#"SELECT run_id, fingerprint, first_seen_run_id
+             FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)"#,
+        org_id,
+        &ids,
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|row| ((row.run_id, row.fingerprint), row.first_seen_run_id))
+    .collect();
+    Ok((runs, seen))
+}
+
 pub(super) async fn finish(
     pool: &PgPool,
     org_id: Uuid,
@@ -79,21 +195,7 @@ pub(super) async fn finish(
     meta: &RunMeta,
 ) -> anyhow::Result<()> {
     let mut tx = pool.begin().await?;
-    // The previous completed run's fingerprints, and where each was first seen.
-    let previous: HashMap<Vec<u8>, Uuid> = sqlx::query!(
-        r#"SELECT f.fingerprint, f.first_seen_run_id
-             FROM harvest_parity_findings f
-            WHERE f.run_id = (SELECT id FROM harvest_parity_runs
-                               WHERE org_id = $1 AND id <> $2 AND status IN ('succeeded', 'partial')
-                               ORDER BY started_at DESC, id DESC LIMIT 1)"#,
-        org_id,
-        run_id,
-    )
-    .fetch_all(&mut *tx)
-    .await?
-    .into_iter()
-    .map(|row| (row.fingerprint, row.first_seen_run_id))
-    .collect();
+    let (runs, earlier) = previous(&mut tx, org_id, run_id, &comparison.findings).await?;
 
     let mut ids = Vec::new();
     let mut layers = Vec::new();
@@ -104,6 +206,7 @@ pub(super) async fn finish(
     let mut classes = Vec::new();
     let mut rules = Vec::new();
     let mut fields = Vec::new();
+    let mut bounds = Vec::new();
     let mut fingerprints = Vec::new();
     let mut confirmed = Vec::new();
     let mut first_seen = Vec::new();
@@ -120,7 +223,10 @@ pub(super) async fn finish(
             fields: &finding.fields,
         })
         .to_vec();
-        let seen = previous.get(&print).copied();
+        let seen = runs
+            .get(&covered(finding))
+            .and_then(|run| earlier.get(&(*run, print.clone())))
+            .copied();
         if finding.class != Class::Known {
             if seen.is_some() {
                 unexplained += 1;
@@ -137,6 +243,7 @@ pub(super) async fn finish(
         classes.push(finding.class.as_str().to_owned());
         rules.push(finding.rule.map(|rule| rule.as_str().to_owned()));
         fields.push(serde_json::to_value(&finding.fields)?);
+        bounds.push(finding.bound.clone());
         fingerprints.push(print);
         confirmed.push(seen.is_some());
         first_seen.push(seen.unwrap_or(run_id));
@@ -148,14 +255,14 @@ pub(super) async fn finish(
         sqlx::query!(
             r#"INSERT INTO harvest_parity_findings
                     (id, org_id, run_id, layer, entity, harvest_id, horae_id, aggregate_key,
-                     class, rule, fields, fingerprint, confirmed, first_seen_run_id)
+                     class, rule, fields, fingerprint, confirmed, first_seen_run_id, bound)
                SELECT f.id, $1, $2, f.layer, f.entity, f.harvest_id, f.horae_id, f.aggregate_key,
-                      f.class, f.rule, f.fields, f.fingerprint, f.confirmed, f.first_seen
+                      f.class, f.rule, f.fields, f.fingerprint, f.confirmed, f.first_seen, f.bound
                  FROM unnest($3::uuid[], $4::text[], $5::text[], $6::bigint[], $7::uuid[],
                              $8::jsonb[], $9::text[], $10::text[], $11::jsonb[], $12::bytea[],
-                             $13::bool[], $14::uuid[])
+                             $13::bool[], $14::uuid[], $15::jsonb[])
                    AS f(id, layer, entity, harvest_id, horae_id, aggregate_key, class, rule,
-                        fields, fingerprint, confirmed, first_seen)"#,
+                        fields, fingerprint, confirmed, first_seen, bound)"#,
             org_id,
             run_id,
             &ids[start..end],
@@ -170,6 +277,7 @@ pub(super) async fn finish(
             &fingerprints[start..end],
             &confirmed[start..end],
             &first_seen[start..end],
+            &bounds[start..end] as &[Option<serde_json::Value>],
         )
         .execute(&mut *tx)
         .await?;
@@ -184,8 +292,8 @@ pub(super) async fn finish(
         .not_imported
         .iter()
         .map(
-            |((entity, field), (records, changes_amount))| NotImportedField {
-                entity: entity.clone(),
+            |((_, entity, field), (records, changes_amount))| NotImportedField {
+                entity: (*entity).to_owned(),
                 field: field.clone(),
                 records: *records,
                 changes_amount: *changes_amount,
@@ -229,8 +337,10 @@ pub(super) async fn report(
     Ok(serde_json::to_value(summary)?)
 }
 
-/// Findings 90 days after their run, runs after a year.
+/// Abandoned runs end, findings go 90 days after their run, runs after a
+/// year.
 pub(super) async fn retain(pool: &PgPool) -> anyhow::Result<()> {
+    close_abandoned(pool).await?;
     sqlx::query!(
         r#"DELETE FROM harvest_parity_findings f USING harvest_parity_runs r
             WHERE f.run_id = r.id AND r.started_at < now() - interval '90 days'"#
@@ -243,7 +353,9 @@ pub(super) async fn retain(pool: &PgPool) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Runs, newest first: one by id, or a page before `before`.
+/// Runs, newest first: one by id, or a page before `before`. A run still
+/// marked running whose job is no longer active reads as failed, so the
+/// panel does not wait on it before the cleanup closes it.
 pub async fn runs<'e>(
     exec: impl sqlx::PgExecutor<'e>,
     org_id: Uuid,
@@ -252,17 +364,24 @@ pub async fn runs<'e>(
     limit: i64,
 ) -> anyhow::Result<Vec<ParityRunSummary>> {
     let rows = sqlx::query!(
-        r#"SELECT id, job_id, started_at AS "started_at: chrono::DateTime<chrono::Utc>",
-                  finished_at AS "finished_at: chrono::DateTime<chrono::Utc>", status,
-                  snapshot_at AS "snapshot_at: chrono::DateTime<chrono::Utc>",
-                  months AS "months: Vec<NaiveDate>", weeks AS "weeks: Vec<NaiveDate>",
-                  harvest_rounding, horae_rounding, counts, not_imported, expenses_excluded,
-                  pending, unexplained, error
-             FROM harvest_parity_runs
-            WHERE org_id = $1 AND ($2::uuid IS NULL OR id = $2)
-              AND ($3::uuid IS NULL OR (started_at, id) < (
+        r#"SELECT r.id, r.job_id, r.started_at AS "started_at: chrono::DateTime<chrono::Utc>",
+                  r.finished_at AS "finished_at: chrono::DateTime<chrono::Utc>",
+                  CASE WHEN abandoned THEN 'failed' ELSE r.status END AS "status!",
+                  r.snapshot_at AS "snapshot_at: chrono::DateTime<chrono::Utc>",
+                  r.months AS "months: Vec<NaiveDate>", r.weeks AS "weeks: Vec<NaiveDate>",
+                  r.harvest_rounding, r.horae_rounding, r.counts, r.not_imported,
+                  r.expenses_excluded, r.pending, r.unexplained,
+                  CASE WHEN abandoned
+                    THEN COALESCE(job.last_error, 'the parity job ended before the run finished')
+                    ELSE r.error END AS error
+             FROM harvest_parity_runs r
+             LEFT JOIN horae_jobs job ON job.id = r.job_id
+             CROSS JOIN LATERAL (SELECT r.status = 'running'
+                  AND (job.id IS NULL OR job.status NOT IN ('queued', 'running')) AS abandoned) a
+            WHERE r.org_id = $1 AND ($2::uuid IS NULL OR r.id = $2)
+              AND ($3::uuid IS NULL OR (r.started_at, r.id) < (
                   SELECT started_at, id FROM harvest_parity_runs WHERE id = $3 AND org_id = $1))
-            ORDER BY started_at DESC, id DESC
+            ORDER BY r.started_at DESC, r.id DESC
             LIMIT $4"#,
         org_id,
         id,
@@ -303,7 +422,7 @@ pub async fn findings<'e>(
 ) -> anyhow::Result<Vec<ParityFinding>> {
     let rows = sqlx::query!(
         r#"SELECT id, layer, entity, harvest_id, horae_id, aggregate_key, class, rule, fields,
-                  confirmed, first_seen_run_id
+                  bound, confirmed, first_seen_run_id
              FROM harvest_parity_findings
             WHERE org_id = $1 AND run_id = $2
             ORDER BY layer, entity, id"#,
@@ -324,6 +443,7 @@ pub async fn findings<'e>(
                 class: row.class,
                 rule: row.rule,
                 fields: serde_json::from_value(row.fields)?,
+                bound: row.bound,
                 confirmed: row.confirmed,
                 first_seen_run_id: row.first_seen_run_id,
             })

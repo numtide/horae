@@ -13,7 +13,7 @@ assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Fixtures
 const firstRun = '019956ed-0000-7000-8000-0000000000c1';
 const secondRun = '019956ed-0000-7000-8000-0000000000c2';
 const jobId = '019956ed-0000-7000-8000-0000000000d2';
-const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, known: { not_imported: 3, rounding: 2 } });
+const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, known: { not_imported: 3, rounding: 2, in_flight: 4, stale: 3 } });
 const summary = (id, status, unexplained) => ({
   id, job_id: id === secondRun ? jobId : id, started_at: id === secondRun ? '2026-12-01T09:00:00Z' : '2026-11-30T02:30:00Z',
   finished_at: status === 'running' ? null : '2026-12-01T09:02:00Z', status,
@@ -92,10 +92,13 @@ const job = status => ({
       await expect(panel.getByTestId('parity-pending')).toHaveText('1 difference seen for the first time');
       const table = panel.getByRole('table', { name: 'Results by layer' });
       await expect(table.getByRole('row')).toHaveCount(4);
-      // Equal, missing, only in Horae, different, explained.
+      // Equal, missing, only in Horae, different, explained, not compared
+      // yet: in flight and stale are not explanations.
+      await expect(table.getByRole('columnheader', { name: 'Not compared yet' })).toBeVisible();
       const records = table.getByRole('row', { name: /Records/ }).getByRole('cell');
       await expect(records.nth(3)).toHaveText('2');
       await expect(records.nth(4)).toHaveText('5');
+      await expect(records.nth(5)).toHaveText('7');
       await expect(panel.getByText('Time rounding: Harvest up 15, Horae off.')).toBeVisible();
       await expect(panel.getByTestId('parity-not-imported')).toContainText('project fixed_fee: 1 record');
       await expect(panel.getByTestId('parity-not-imported').getByText('changes amounts')).toHaveCount(1);

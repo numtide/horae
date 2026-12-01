@@ -1,8 +1,9 @@
 //! Harvest's side of a parity run, read on a blocking thread with the
 //! importer's HTTP client.
 
-use std::sync::Arc;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
@@ -52,8 +53,46 @@ pub(super) struct Reader {
     pub access: String,
     pub account: String,
     pub stopped: Arc<AtomicBool>,
-    /// When each report request was sent, to keep under the Reports API limit.
-    report_clock: (Instant, Vec<Duration>),
+}
+
+/// When each report page was requested, per Harvest account, since the
+/// process started: shared by every run, so an on-demand run right after
+/// the nightly one still keeps under the Reports API limit.
+// shortcut: one process's clock; adopt the mirror's shared limiter (#496) once it lands.
+static REPORT_PAGES: LazyLock<(Instant, Mutex<HashMap<String, Vec<Duration>>>)> =
+    LazyLock::new(|| (Instant::now(), Mutex::new(HashMap::new())));
+
+/// Waits until a report page may be requested for `account`, then records
+/// it.
+fn pace(account: &str, stopped: &AtomicBool) -> anyhow::Result<()> {
+    let (origin, pages) = &*REPORT_PAGES;
+    loop {
+        let wait = {
+            let mut pages = pages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let sent = pages.entry(account.to_owned()).or_default();
+            let now = origin.elapsed();
+            sent.retain(|at| now.saturating_sub(*at) < horae_core::parity::REPORT_WINDOW);
+            let wait = report_wait(sent, now);
+            if wait.is_zero() {
+                sent.push(now);
+                return Ok(());
+            }
+            wait
+        };
+        anyhow::ensure!(!stopped.load(Ordering::Relaxed), "parity run stopped");
+        std::thread::sleep(wait.min(Duration::from_millis(200)));
+    }
+}
+
+/// Forgets `account`'s report pages, so a test can run many nights
+/// without waiting out the real window.
+#[cfg(test)]
+pub(super) fn forget_report_pages(account: &str) {
+    let (_, pages) = &*REPORT_PAGES;
+    pages
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(account);
 }
 
 impl Reader {
@@ -63,16 +102,23 @@ impl Reader {
             access,
             account,
             stopped,
-            report_clock: (Instant::now(), Vec::new()),
         }
     }
 
+    /// Every page of a collection; a report's pages are paced, each one
+    /// counted against the Reports API limit.
     fn list<T: serde::de::DeserializeOwned>(
         &mut self,
         collection: &str,
         filters: &[(&str, String)],
+        report: bool,
     ) -> anyhow::Result<Vec<T>> {
         let stopped = self.stopped.clone();
+        let paced = self.stopped.clone();
+        let account = self.account.clone();
+        if report {
+            pace(&account, &paced)?;
+        }
         let mut all = Vec::new();
         self.http.list(
             &self.access,
@@ -81,7 +127,12 @@ impl Reader {
             filters,
             move || stopped.load(Ordering::Relaxed),
             |records| {
+                // A full page may have a next one: wait for its slot.
+                let full = records.len() >= horae_harvest::http::MAX_PAGE_RECORDS;
                 all.extend(records);
+                if report && full {
+                    pace(&account, &paced)?;
+                }
                 Ok(())
             },
         )?;
@@ -94,39 +145,29 @@ impl Reader {
             stopped.load(Ordering::Relaxed)
         })?;
         let invoices = if company.invoice_feature {
-            self.list("invoices", &[])?
+            self.list("invoices", &[], false)?
         } else {
             Vec::new()
         };
         Ok(Records {
-            users: self.list("users", &[])?,
-            clients: self.list("clients", &[])?,
-            projects: self.list("projects", &[])?,
-            tasks: self.list("tasks", &[])?,
-            task_assignments: self.list("task_assignments", &[])?,
-            user_assignments: self.list("user_assignments", &[])?,
-            entries: self.list("time_entries", &[])?,
+            users: self.list("users", &[], false)?,
+            clients: self.list("clients", &[], false)?,
+            projects: self.list("projects", &[], false)?,
+            tasks: self.list("tasks", &[], false)?,
+            task_assignments: self.list("task_assignments", &[], false)?,
+            user_assignments: self.list("user_assignments", &[], false)?,
+            entries: self.list("time_entries", &[], false)?,
             invoices,
             company,
         })
     }
 
-    /// One report request, waiting first if the window is full.
     fn report<T: serde::de::DeserializeOwned>(
         &mut self,
         collection: &str,
         filters: &[(&str, String)],
     ) -> anyhow::Result<Vec<T>> {
-        let (origin, sent) = &self.report_clock;
-        let wait = report_wait(sent, origin.elapsed());
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            anyhow::ensure!(!self.stopped.load(Ordering::Relaxed), "parity run stopped");
-            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(200)));
-        }
-        let now = self.report_clock.0.elapsed();
-        self.report_clock.1.push(now);
-        self.list(collection, filters)
+        self.list(collection, filters, true)
     }
 
     pub fn reports(

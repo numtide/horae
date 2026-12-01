@@ -118,6 +118,7 @@ mirror.
 - [X] T066 [US5] CSV route `GET /api/import/harvest/parity/{id}/findings.csv` in `crates/api/src/harvest_parity.rs`, with tests for columns, quoting and administrator-only access
 - [X] T067 [US5] CLI `horae parity run|runs|schedule`, `horae jobs findings`, and `jobs report` on parity jobs (contracts/cli.md)
 - [X] T068 [US5] Parity panel in the Harvest section, without the mirror: latest run, counts, field gaps, expenses left out, history, download links, days since the last unexplained difference
+- [X] T068a [US5] Review follow-up (spec.md, Clarifications, review of PR 7): the reviewer's planted cases as tests first (`parity/tests/planted.rs`), then stale per aggregate, confirmation per compared scope with value-free fingerprints, exact rounding slack from each aggregate's entries and a real sum-of-lines check, the by-person share taken out of amounts, withheld amounts as differences, per-field and per-entity summaries, abandoned runs read as failed, Harvest read without the import lock, report pages paced across runs, and "not compared yet" on the panel
 
 ## Phase 8: PR 8, alerts and rehearsal (US5)
 

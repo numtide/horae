@@ -112,6 +112,28 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
   inputs kept in the finding. An entry's minutes match its hours within half a minute.
 - Harvest's draft invoices, which the importer leaves out, are known `unsupported`.
 
+Review of PR 7, same day: an independent review planted seven differences that came out clean. The
+maintainer approved these corrections, which supersede the bullets above where they differ:
+
+- Stale is per aggregate, not per day: only the aggregates a changed record belongs to (before and
+  after the change), and for the uninvoiced layer only the client it touches. A changed person,
+  client or task makes nothing stale; a project changed after the snapshot makes its entries'
+  clients stale. A record deleted in Harvest makes nothing stale.
+- A finding is confirmed against the latest earlier run that compared its scope (the month or week
+  of a totals finding), so months compared in rotation can be confirmed. The fingerprint leaves the
+  values out, so a difference whose value moves between runs still confirms.
+- The rounding rule allows only what converting and rounding the aggregate's own entries produced,
+  computed exactly from those entries, plus half the last printed digit; Horae's amount must also
+  equal the sum of its own lines, checked from its entries. A whole missing entry is never rounding.
+- Projects billed by person: their share is taken out of an aggregate's amount on both sides, and
+  the aggregate is `unsupported` only when the rest agrees.
+- A report amount one side withholds is a difference. Records that differ only in fields the
+  importer does not carry are counted, with one finding per field. Horae records without
+  provenance are counted per entity (`created_in_horae`), not listed one by one.
+- The panel shows in flight and stale as not compared yet, apart from the explained ones. A run
+  whose job ended without it reads as failed. Harvest is read without the import's lock, and report
+  pages are paced on a clock shared by all runs.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Background work keeps behaving the same after the queue moves (Priority: P1)
@@ -223,7 +245,7 @@ Every night, and whenever an administrator asks, Horae compares itself with Harv
 each record, the report totals by month, and each invoice. The result is stored with its counts per
 class and a downloadable CSV of every difference. Differences that a known rule explains, such as
 invoice rounding, are classified apart. A difference that appears in two consecutive runs and no rule
-explains raises an alert.
+explains raises an alert (two consecutive runs that compared it, FR-032).
 
 **Why this priority**: it is the evidence the company needs before switching, and the reason to run
 the mirror at all.
@@ -506,16 +528,18 @@ schedule across a daylight-saving change.
   import has completed. It compares against a snapshot time: with the mirror off, the start of the
   last committed import, which the run records so its age shows; with the mirror on, the last
   finished pass's watermarks. A record changed or created in Harvest after the snapshot MUST be
-  counted as in flight and not compared, and an aggregate over a period such a record touches MUST
-  be counted as stale.
+  counted as in flight and not compared, and an aggregate that record belongs to, before or after
+  the change, MUST be counted as stale. No other aggregate of the same period may be.
 - **FR-028**: Layer 1, records: for people, clients, projects, tasks, assignments, time entries and
   invoices, the job MUST list each entity from Harvest and from Horae, normalize both with the
   importer's conversions, pair them by Harvest id, and classify each pair as equal, missing in Horae,
   extra in Horae or different. A different pair MUST name each differing field with both values.
   Time entries compare date, person, project, task, minutes, billable, rate, notes, invoiced state
   and invoice, and their approval when the account uses approvals. Fields the importer does not
-  carry yet are compared too, one known `not_imported` finding per field, and each run lists them
-  with the records they affect and whether they can change an amount.
+  carry yet are compared too: a record that differs only in them is known (`not_imported`), each
+  such field is stored once per run with the records it affects, and the run lists them with
+  whether they can change an amount. Horae records without Harvest provenance are counted per
+  entity (`created_in_horae`).
 - **FR-029**: Layer 2, totals: for each month in range, the job MUST compare Harvest's time reports
   by client, project, task and person with the same aggregations computed by the operations behind
   Horae's reports (hours, billable hours and billable amount per currency); hours and billable hours
@@ -530,17 +554,23 @@ schedule across a daylight-saving change.
   entries.
 - **FR-031**: Differences that a known rule explains MUST be classified as known divergences with the
   rule's name, not as failures:
-  - rounding: an invoice or report amount whose difference from Harvest is at most the number of
-    lines (or entries) times half a minor unit, and whose Horae value equals the sum of Horae's
-    rounded lines (spec 026, FR-023); report hours that differ by at most half a minute per entry
-    plus half the report's last digit;
-  - unsupported: what Horae does not model (projects billed by person, Harvest's draft invoices);
+  - rounding: an invoice amount whose difference from Harvest is at most the number of lines times
+    half a minor unit, and whose Horae value equals the sum of Horae's rounded lines (spec 026,
+    FR-023); a report amount or hours total whose difference is no larger than what converting and
+    rounding the aggregate's own Harvest entries produced, plus half the report's last digit, and,
+    for amounts, whose Horae value equals the sum of its own lines;
+  - unsupported: what Horae does not model (the share of projects billed by person, when the rest
+    of the aggregate agrees; Harvest's draft invoices);
   - not imported: a field the importer does not carry yet (FR-028);
+  - created in Horae: a Horae record without Harvest provenance (FR-028);
   - deletion pending: a record gone from Harvest since the last reconciliation (mirror only);
   - in flight: a record changed after the snapshot (FR-027);
-  - stale: an aggregate over a period an in-flight or deleted record touches (FR-027).
+  - stale: an aggregate an in-flight record belongs to (FR-027).
+  A report amount one side withholds MUST be a difference, not a skipped comparison.
 - **FR-032**: A difference MUST count as unexplained only when the same finding (same layer, entity,
-  ids, class and values) appears in two consecutive runs. A first sighting MUST be shown as pending.
+  ids or aggregate, class and differing fields, whatever their values) appears in two consecutive
+  runs that compared it: for a month or week compared in rotation, the latest earlier run that
+  compared that month or week. A first sighting MUST be shown as pending.
 - **FR-033**: Each run MUST be stored with its date, the watermarks it compared, its counts per class
   and per layer, and a detail of every finding that is not equal, downloadable as CSV. Runs and their
   counts MUST be kept for at least a year; their detail for at least 90 days.

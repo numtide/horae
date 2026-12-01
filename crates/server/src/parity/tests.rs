@@ -47,6 +47,8 @@ struct World {
     expenses: Vec<(i64, i64)>,
     /// A billable amount Harvest's project report gets wrong by a cent.
     off_by_a_cent: Option<i64>,
+    /// Reports without amounts, as for a user who cannot see rates.
+    hide_amounts: bool,
 }
 
 fn today() -> NaiveDate {
@@ -213,12 +215,16 @@ impl World {
                     "tasks" => "task_id",
                     _ => "user_id",
                 };
-                json!({
+                let mut row = json!({
                     key: id, "currency": "USD",
                     "total_hours": num(&minutes_as_hours(total, 2)),
                     "billable_hours": num(&minutes_as_hours(billable, 2)),
                     "billable_amount": num(&money_text(amount)),
-                })
+                });
+                if self.hide_amounts {
+                    row["billable_amount"] = Value::Null;
+                }
+                row
             })
             .collect()
     }
@@ -330,7 +336,8 @@ impl Harness {
             org,
             org,
             KEY,
-            "test-account",
+            // Its own account per test: report pacing is shared per account.
+            &org.to_string(),
             "access",
             "refresh",
             None,
@@ -376,6 +383,7 @@ impl Harness {
     }
 
     async fn run(&self, months: ParityMonths) -> (ParityRunSummary, Vec<ParityFinding>) {
+        super::harvest::forget_report_pages(&self.org.to_string());
         let run_id = run(
             &self.pool,
             &config(),
@@ -543,8 +551,12 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
 
     let missing = find(&findings, "time_entry", |f| f.harvest_id == Some(16));
     assert_eq!(class(missing), ("missing_in_horae", None));
-    let extra = find(&findings, "time_entry", |f| f.horae_id == Some(extra));
-    assert_eq!(class(extra), ("extra_in_horae", None));
+    // An entry created in Horae is counted, not listed.
+    assert!(!findings.iter().any(|f| f.horae_id == Some(extra)));
+    let created = find(&findings, "time_entry", |f| {
+        f.rule.as_deref() == Some("created_in_horae")
+    });
+    assert_eq!(field(created, "records"), ("", "1"));
     let minutes = find(&findings, "time_entry", |f| f.harvest_id == Some(11));
     assert_eq!(class(minutes), ("different", None));
     assert_eq!(field(minutes, "minutes"), ("90", "75"));
@@ -562,10 +574,10 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
     });
     assert_eq!(class(report), ("different", None));
     assert_eq!(field(report, "billable_amount"), ("100.01", "100.00"));
-    assert_eq!(
-        report.aggregate_key.as_ref().unwrap()["billable_entries"],
-        1
-    );
+    // The rounding rule's inputs are kept beside the key, not in it.
+    assert_eq!(report.bound.as_ref().unwrap()["billable_entries"], 1);
+    assert_eq!(report.bound.as_ref().unwrap()["expected_amount"], "100.00");
+    assert!(report.aggregate_key.as_ref().unwrap().get("entries").is_none());
     let rounding = find(&findings, "invoice", |f| f.harvest_id == Some(901));
     assert_eq!(class(rounding), ("known", Some("rounding")));
     assert_eq!(field(rounding, "total"), ("100.01", "100.00"));
@@ -582,10 +594,14 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
     assert_eq!(class(deleted), ("extra_in_horae", None));
     let draft = find(&findings, "invoice", |f| f.harvest_id == Some(902));
     assert_eq!(class(draft), ("known", Some("unsupported")));
+    // One finding per field the importer does not carry, not one per record.
     let budget = find(&findings, "project", |f| {
-        f.harvest_id == Some(2) && f.fields.iter().any(|field| field.field == "budget")
+        f.aggregate_key
+            .as_ref()
+            .is_some_and(|key| key["field"] == "budget")
     });
     assert_eq!(class(budget), ("known", Some("not_imported")));
+    assert_eq!(field(budget, "records"), ("1", ""));
     assert!(
         summary
             .not_imported
@@ -648,6 +664,47 @@ async fn a_difference_is_unexplained_only_when_seen_twice(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_amount_harvest_withholds_is_a_difference(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    harness.world().hide_amounts = true;
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let report = find(&findings, "report_project", |f| {
+        f.aggregate_key
+            .as_ref()
+            .is_some_and(|key| key["project"] == 8)
+    });
+    assert_eq!(class(report), ("different", None));
+    assert_eq!(field(report, "billable_amount"), ("", "100.00"));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_run_whose_job_ended_reads_as_failed_and_is_closed(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let run = sqlx::query_scalar!(
+        "INSERT INTO harvest_parity_runs (id, org_id, job_id) VALUES ($1, $2, $3) RETURNING id",
+        Uuid::now_v7(),
+        harness.org,
+        Uuid::now_v7(),
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .unwrap();
+    // The panel sees it ended before any cleanup ran.
+    let shown = store::runs(&harness.pool, harness.org, Some(run), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(shown.status, "failed");
+    assert!(shown.error.is_some());
+    store::close_abandoned(&harness.pool).await.unwrap();
+    let stored = sqlx::query_scalar!("SELECT status FROM harvest_parity_runs WHERE id = $1", run)
+        .fetch_one(&harness.pool)
+        .await
+        .unwrap();
+    assert_eq!(stored, "failed");
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn the_report_layer_stays_under_the_reports_limit(pool: PgPool) {
     let mut world = World::new();
     world
@@ -706,3 +763,5 @@ async fn a_rounding_mismatch_is_one_configuration_finding(pool: PgPool) {
     .unwrap();
     assert_eq!(round, 0);
 }
+
+mod planted;
