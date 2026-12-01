@@ -128,18 +128,9 @@ impl horae_jobs::Handler for Sweep {
     }
 
     /// A sweep's run is worth keeping only when it failed: the succeeded ones,
-    /// one a minute, go after a day.
-    fn cleanup<'a>(&'a self, pool: &'a PgPool) -> BoxFuture<'a, anyhow::Result<()>> {
-        Box::pin(async move {
-            sqlx::query!(
-                "DELETE FROM horae_jobs
-                  WHERE kind = $1 AND status = 'succeeded' AND finished_at < now() - interval '1 day'",
-                self.kind,
-            )
-            .execute(pool)
-            .await?;
-            Ok(())
-        })
+    /// one a minute, go after an hour.
+    fn keep_succeeded(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(3600)
     }
 }
 

@@ -1075,6 +1075,7 @@ mod tests {
         .await
         .unwrap();
         assert!(claim(&pool, "reaper-test").await.unwrap().is_none());
+        end_abandoned(&pool).await;
         for id in ids {
             let job = status(&pool, org_id, id).await.unwrap().unwrap();
             assert_eq!(job.status, "cancelled");
@@ -1408,6 +1409,7 @@ mod tests {
         .await
         .unwrap();
         assert!(claim(&pool, "recovery").await.unwrap().is_none());
+        end_abandoned(&pool).await;
         let cancelled = status(&pool, org_id, id).await.unwrap().unwrap();
         assert_eq!(cancelled.status, "cancelled");
         assert!(cancelled.finished_at.is_some());
@@ -1637,6 +1639,7 @@ mod tests {
             claim(&pool, "replacement").await.unwrap().unwrap().id,
             next_id
         );
+        end_abandoned(&pool).await;
         let failed = status(&pool, org_id, id).await.unwrap().unwrap();
         assert_eq!(failed.status, "failed");
         assert!(failed.finished_at.is_some());
@@ -1857,6 +1860,12 @@ mod tests {
             pool,
             std::sync::Arc::new(crate::plugin::PluginRegistry::empty()),
         )
+    }
+
+    /// The import worker's once-a-minute cleanup, which ends the jobs whose
+    /// last attempt lost its worker.
+    async fn end_abandoned(pool: &sqlx::PgPool) {
+        registry(&state(pool.clone())).cleanup(pool).await.unwrap();
     }
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -2092,6 +2101,7 @@ mod tests {
         .await
         .unwrap();
         assert!(claim(&pool, "recovery").await.unwrap().is_none());
+        end_abandoned(&pool).await;
         let interrupted = status(&pool, org_id, id).await.unwrap().unwrap();
         assert_eq!(interrupted.status, "failed");
         assert_eq!(interrupted.report, failed.report);

@@ -860,4 +860,69 @@ mod tests {
         sqlx::raw_sql(&steps[0].sql).execute(&pool).await.unwrap();
         assert_eq!(fee().await, Some(10000));
     }
+
+    /// `job_last_attempt` carries each job's highest recorded attempt, so
+    /// the next claim counts on from it, also after a manual retry reset
+    /// `attempts`.
+    #[sqlx::test(migrations = false)]
+    async fn job_last_attempt_is_backfilled_from_recorded_attempts(pool: sqlx::PgPool) {
+        let at = super::MIGRATOR
+            .iter()
+            .position(|migration| migration.description == "job last attempt")
+            .expect("the job_last_attempt migration");
+        let (before, added) = super::MIGRATOR.migrations.split_at(at);
+        for migration in before {
+            sqlx::raw_sql(&migration.sql).execute(&pool).await.unwrap();
+        }
+        let org_id = uuid::Uuid::now_v7();
+        sqlx::query!(
+            "INSERT INTO organizations (id, name) VALUES ($1, 'Jobs')",
+            org_id
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let job = |attempts: i32, recorded: i32| {
+            let pool = pool.clone();
+            async move {
+                let id = uuid::Uuid::now_v7();
+                sqlx::query!(
+                    "INSERT INTO horae_jobs (id, org_id, kind, payload, idempotency_key, max_attempts, attempts)
+                     VALUES ($1, $2, 'import', '{}', $3, 5, $4)",
+                    id,
+                    org_id,
+                    id.to_string(),
+                    attempts,
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+                for attempt in 1..=recorded {
+                    sqlx::query!(
+                        "INSERT INTO horae_job_attempts (id, org_id, job_id, attempt, worker_id, started_at, finished_at, outcome)
+                         VALUES ($1, $2, $3, $4, 'w', now(), now(), 'retrying')",
+                        uuid::Uuid::now_v7(),
+                        org_id,
+                        id,
+                        attempt,
+                    )
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+                id
+            }
+        };
+        let fresh = job(0, 0).await;
+        let retrying = job(2, 2).await;
+        let retried = job(0, 3).await;
+        sqlx::raw_sql(&added[0].sql).execute(&pool).await.unwrap();
+        for (id, expected) in [(fresh, 0), (retrying, 2), (retried, 3)] {
+            let last = sqlx::query_scalar!("SELECT last_attempt FROM horae_jobs WHERE id = $1", id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(last, expected, "{id}");
+        }
+    }
 }
