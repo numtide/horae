@@ -84,6 +84,7 @@ pub(super) fn Listing(
     let flags = Flags {
         can_edit: page.can_edit,
         can_read_rates: page.can_read_rates,
+        can_add_to_projects: page.can_add_to_projects,
     };
     let groups: Vec<(bool, Vec<TaskCatalogEntry>)> = [true, false]
         .into_iter()
@@ -157,6 +158,7 @@ fn shows(task: &TaskCatalogEntry, status: Status, needle: &str) -> bool {
 struct Flags {
     can_edit: bool,
     can_read_rates: bool,
+    can_add_to_projects: bool,
 }
 
 /// The table frame and a header with only the task's name and billable
@@ -308,7 +310,7 @@ fn TaskRow(
                 td { class: "text-mono text-sm whitespace-nowrap", {rate_label(tr, task.default_rate_cents)} }
             }
             if flags.can_edit {
-                td { class: "text-right", actions::TaskActions { task: task.clone(), on_row } }
+                td { class: "text-right", actions::TaskActions { task: task.clone(), can_add_to_projects: flags.can_add_to_projects, on_row } }
             }
         }
     }

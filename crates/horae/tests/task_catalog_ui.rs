@@ -214,6 +214,7 @@ fn catalog(edit: bool, rates: bool) -> TaskCatalogPage {
         can_edit: edit,
         can_read_rates: rates,
         can_edit_rates: edit && rates,
+        can_add_to_projects: edit,
         tasks: vec![entry(
             "A private task",
             false,
@@ -724,6 +725,23 @@ async fn the_editor_offers_add_to_all_only_when_creating() {
     let mut ui = Harness::loaded(&probe, page);
     ui.click(&format!("task-edit-{id}"));
     assert!(ui.html().contains("Edit task") && !ui.html().contains("task-add-all\""));
+}
+
+/// Someone who edits tasks but not every project is not offered either way
+/// to add a task to all projects.
+#[tokio::test]
+async fn add_to_all_is_hidden_without_project_writing() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.can_add_to_projects = false;
+    let id = page.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, page);
+    let html = ui.html();
+    assert!(html.contains(&format!("id=\"task-edit-{id}\"")));
+    assert!(!html.contains(&format!("id=\"task-add-all-{id}\"")));
+    ui.click("tasks-new");
+    let html = ui.html();
+    assert!(html.contains("id=\"task-name\"") && !html.contains("id=\"task-add-all\""));
 }
 
 #[tokio::test]

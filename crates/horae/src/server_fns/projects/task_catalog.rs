@@ -180,10 +180,11 @@ mod tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     #[serial_test::serial]
     async fn built_in_profiles_open_the_catalog_by_their_grants(pool: PgPool) {
-        for (profile, allowed, edits_rates) in [
-            (BuiltInProfile::Administrator, true, true),
-            (BuiltInProfile::ExecutiveManager, true, false),
-            (BuiltInProfile::Member, false, false),
+        for (profile, allowed, edits_rates, adds_to_projects) in [
+            (BuiltInProfile::Administrator, true, true, true),
+            (BuiltInProfile::ExecutiveManager, true, false, true),
+            (BuiltInProfile::ProjectManager, true, false, false),
+            (BuiltInProfile::Member, false, false, false),
         ] {
             let ids = seed(&pool, profile).await;
             let requester = PermissionRequester {
@@ -210,8 +211,9 @@ mod tests {
                 [ids.task_id],
                 "{profile:?}"
             );
-            assert!(page.can_edit && page.can_read_rates, "{profile:?}");
+            assert!(page.can_edit, "{profile:?}");
             assert_eq!(page.can_edit_rates, edits_rates, "{profile:?}");
+            assert_eq!(page.can_add_to_projects, adds_to_projects, "{profile:?}");
         }
     }
 

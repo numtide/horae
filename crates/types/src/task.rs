@@ -3,6 +3,10 @@ use uuid::Uuid;
 
 use super::permission_editor::PermissionRequester;
 
+/// Why "add to all projects" was refused to someone who edits tasks: it also
+/// writes every active project, which needs `ProjectWriteAll`.
+pub const PROJECT_WRITE_REQUIRED: &str = "project_write_required";
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TaskCatalogEntry {
@@ -29,6 +33,8 @@ pub struct TaskCatalogPage {
     pub can_edit: bool,
     pub can_read_rates: bool,
     pub can_edit_rates: bool,
+    /// Adding a task to every project also writes those projects.
+    pub can_add_to_projects: bool,
     pub tasks: Vec<TaskCatalogEntry>,
 }
 

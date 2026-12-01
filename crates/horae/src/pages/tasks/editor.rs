@@ -13,6 +13,7 @@ pub(super) struct Selection {
     pub task: Option<TaskCatalogEntry>,
     pub requester: PermissionRequester,
     pub can_edit_rates: bool,
+    pub can_add_to_projects: bool,
 }
 
 /// The dialog that creates or edits a task.
@@ -71,6 +72,7 @@ fn TaskForm(
     let task_id = task.as_ref().map(|task| task.id);
     let requester = selection.requester;
     let can_edit_rates = selection.can_edit_rates;
+    let can_add_to_projects = selection.can_add_to_projects;
     let toggle_billable = use_callback(move |_: MouseEvent| billable.set(!billable()));
     let toggle_common = use_callback(move |_: MouseEvent| common.set(!common()));
     let toggle_add_all = use_callback(move |_: MouseEvent| add_all.set(!add_all()));
@@ -112,7 +114,7 @@ fn TaskForm(
         busy.set(true);
         error.set(None);
         let (edited_name, edited_billable, edited_common) = (name(), billable(), common());
-        let add_to_all = task_id.is_none() && add_all();
+        let add_to_all = task_id.is_none() && can_add_to_projects && add_all();
         spawn(async move {
             let saved = match task_id {
                 Some(id) => {
@@ -190,7 +192,7 @@ fn TaskForm(
                         Checkbox { id: "task-common", hint_id: "task-common-hint".to_string(), label: tr.tasks_common_label(), checked: common(), disabled: busy(), onclick: toggle_common }
                         p { id: "task-common-hint", class: "form-hint", {tr.tasks_common_hint()} }
                     }
-                    if task_id.is_none() {
+                    if task_id.is_none() && can_add_to_projects {
                         div {
                             Checkbox { id: "task-add-all", hint_id: "task-add-all-hint".to_string(), label: tr.tasks_add_all_label(), checked: add_all(), disabled: busy(), onclick: toggle_add_all }
                             p { id: "task-add-all-hint", class: "form-hint", {tr.tasks_add_all_hint()} }

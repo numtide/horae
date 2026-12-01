@@ -141,6 +141,7 @@ pub async fn page(
     let can_edit = actor.has(Permission::TaskWriteAll);
     let can_read_rates = actor.has(Permission::BillableRateReadAll);
     let can_edit_rates = can_edit && actor.has(Permission::BillableRateWriteAll);
+    let can_add_to_projects = can_edit && actor.has(Permission::ProjectWriteAll);
     let tasks = sqlx::query_as!(
         TaskCatalogEntry,
         r#"SELECT t.id,t.name,t.billable_default,t.is_default,t.active,
@@ -160,6 +161,7 @@ pub async fn page(
         can_edit,
         can_read_rates,
         can_edit_rates,
+        can_add_to_projects,
         tasks,
     })
 }

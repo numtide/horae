@@ -25,7 +25,11 @@ pub(super) enum Pending {
 /// One active task's "Actions" menu. Delete stays in the menu for a task
 /// with time, disabled, and says why.
 #[component]
-pub(super) fn TaskActions(task: TaskCatalogEntry, on_row: Callback<RowAction>) -> Element {
+pub(super) fn TaskActions(
+    task: TaskCatalogEntry,
+    can_add_to_projects: bool,
+    on_row: Callback<RowAction>,
+) -> Element {
     let tr = crate::i18n::use_tr();
     let id = task.id;
     let has_time = task.has_time;
@@ -43,7 +47,9 @@ pub(super) fn TaskActions(task: TaskCatalogEntry, on_row: Callback<RowAction>) -
     rsx! {
         RowActions { id: "task-actions-{id}", name,
             MenuItem { id: "task-edit-{id}", onclick: edit, {tr.action_edit()} }
-            MenuItem { id: "task-add-all-{id}", onclick: add_all, {tr.tasks_add_all()} }
+            if can_add_to_projects {
+                MenuItem { id: "task-add-all-{id}", onclick: add_all, {tr.tasks_add_all()} }
+            }
             MenuDivider {}
             MenuItem { id: "task-archive-{id}", onclick: archive, {tr.action_archive()} }
             MenuItem { id: "task-delete-{id}", danger: !has_time, disabled: has_time, onclick: delete,

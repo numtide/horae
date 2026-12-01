@@ -163,6 +163,7 @@ mod tests {
             can_edit: false,
             can_read_rates,
             can_edit_rates: false,
+            can_add_to_projects: false,
             tasks: vec![task("Design", true), task("Old", false)],
         }
     }

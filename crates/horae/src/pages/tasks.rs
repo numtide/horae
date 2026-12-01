@@ -126,6 +126,7 @@ pub fn TaskCatalog() -> Element {
                         task: Some(task),
                         requester: page.requester,
                         can_edit_rates: page.can_edit_rates,
+                        can_add_to_projects: page.can_add_to_projects,
                     }));
                 }
             }
@@ -166,6 +167,7 @@ pub fn TaskCatalog() -> Element {
                 task: None,
                 requester: page.requester,
                 can_edit_rates: page.can_edit_rates,
+                can_add_to_projects: page.can_add_to_projects,
             }));
         }
     });

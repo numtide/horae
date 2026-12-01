@@ -492,3 +492,46 @@ async fn add_to_all_projects_refuses_an_archived_task(pool: PgPool) {
     .unwrap();
     assert_eq!(links, 0);
 }
+
+/// Adding to all projects writes every project: a Project Manager edits tasks
+/// but not every project, so is refused with the named reason and nothing is
+/// linked; an administrator may.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn add_to_all_projects_needs_project_writing(pool: PgPool) {
+    for (profile, allowed) in [
+        (BuiltInProfile::ProjectManager, false),
+        (BuiltInProfile::Administrator, true),
+    ] {
+        let ids = seed(&pool, profile).await;
+        let task = add_task(&pool, &ids, "Design", None).await;
+        let expected = requester(&ids);
+
+        let (result, _) = run(&pool, &ids, async |tx, actor| {
+            add_to_all_projects(tx, actor, expected, task).await
+        })
+        .await;
+
+        let links = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM project_tasks WHERE task_id = $1"#,
+            task
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if allowed {
+            assert!(result.is_ok(), "{profile:?}: {result:?}");
+            assert!(links > 0, "{profile:?}");
+        } else {
+            let refusal = result.unwrap_err();
+            assert!(
+                matches!(refusal.kind(), OpError::Forbidden(_)),
+                "{refusal:?}"
+            );
+            assert_eq!(
+                refusal.detail().and_then(|detail| detail.reason),
+                Some(PROJECT_WRITE_REQUIRED)
+            );
+            assert_eq!(links, 0);
+        }
+    }
+}

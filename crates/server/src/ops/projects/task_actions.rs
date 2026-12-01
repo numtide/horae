@@ -3,19 +3,23 @@
 //! ([`add_to_all_projects`]) and, for a selection, archiving the tasks with
 //! time and deleting the others as confirmed ([`archive_or_delete`]).
 //!
-//! Each needs `TaskWriteAll`, as the other task writes do, is bound to the
+//! Each needs `TaskWriteAll`, as the other task writes do (adding to all
+//! projects also needs `ProjectWriteAll`, since it writes them), is bound to the
 //! requester the catalog was loaded for, and leaves an `audit_log` row per
 //! task. Run them in `ops::begin_gated` with the `AccessChange` gate: they
 //! change which tasks people can track, as [`super::task_writes::set_active`]
 //! does.
 
+use horae_core::permissions::catalog::Permission;
 use uuid::Uuid;
 
 use super::task_writes;
 use crate::models::permission_editor::PermissionRequester;
-use crate::models::task::{TaskLinksAdded, TaskRemoval};
+use crate::models::task::{PROJECT_WRITE_REQUIRED, TaskLinksAdded, TaskRemoval};
 use crate::ops::{Actor, Done, OpError, Tx};
 
+const PROJECTS_REQUIRED: &str =
+    "Adding a task to every project needs permission to edit all projects.";
 const HAS_TIME: &str = "This task has tracked time. Archive it instead.";
 const ARCHIVED: &str = "Restore this task before adding it to projects.";
 const TIME_ADDED: &str =
@@ -56,6 +60,9 @@ pub async fn add_to_all_projects(
     task_id: Uuid,
 ) -> Result<Done<TaskLinksAdded>, OpError> {
     task_writes::authorize_write(actor, expected)?;
+    if !actor.has(Permission::ProjectWriteAll) {
+        return Err(OpError::forbidden(PROJECTS_REQUIRED).with_reason(PROJECT_WRITE_REQUIRED));
+    }
     let org_id = actor.org_id();
     // Link writes invalidate each project's editor through its row: take the
     // projects before the task, in id order, as archiving does.
