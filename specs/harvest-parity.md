@@ -125,6 +125,47 @@ This orders planning, not implementation authorization:
 
 ## Iteration log
 
+### 2026-12-01 — The task catalog, observed for the Tasks PR
+
+- With the user's authorization for this check, two disposable tasks were created in the test
+  (evidence) account, added to its projects, archived, restored and deleted. One existing fixture
+  project, the one kept for spec 016, was switched to bill by task rate and switched back. No
+  production account was used. Afterwards neither task was among the active or archived tasks or on
+  any project, and the project billed as before. No ids or account data are recorded here.
+- List: two groups, common tasks (added to every new project) and the rest, each with a select-all
+  box. Columns: default billable rate, default cost rate, default assigned people. A search filters
+  by task name.
+- Create and edit happen in place: a form above the list to create, the row itself to edit. The
+  form has the name, both default rates, the default people, billable by default, common task, and
+  on create only an option to add the task to every existing project. Saving a rate change asks
+  nothing.
+- A default rate is copied when the task is added to a project. Changing the task's default later
+  leaves projects that already have the task at their copied rate: added at 10, raised to 20, the
+  project still billed 10.
+- Default assigned people: a dialog with a search and one box per person. It can be everyone, some
+  people or nobody, and the column shows that. It applies when the task is added to a project, only
+  to people on that project, and leaves projects that already have the task alone.
+- Add to all projects (row menu, and the create option) asks for confirmation and runs in the
+  background: the task appeared on the projects shortly after.
+- Archive asks for confirmation: tracked time stays, the task becomes inactive on every project.
+  Archived tasks have their own page, a plain list with a Restore button per row that restores at
+  once, without confirmation and without a bulk restore. Restoring does not reactivate the task on
+  its projects.
+- Delete is disabled for a task with tracked time. Deleting one without time removes it from its
+  projects too.
+- Selecting rows shows one header action that archives the selected tasks with tracked time and
+  deletes the others, after a confirmation that says so. A separate two-step wizard (pick active
+  tasks, review, confirm) also archives tasks, and the account-wide bulk actions list adds tasks to
+  projects, removes them, sets them billable per project and archives them; it has no task
+  reactivation.
+- Export opens a dialog that offers CSV or Excel.
+- Consequences for Horae: the Tasks PR takes the list with search, editing, the select-and-archive
+  or delete action, add to all projects with a confirmation, delete without time, the archived list
+  with Restore per row, and CSV/Excel export. Default assigned people (including nobody) and the
+  default cost rate need server work and go in their own PR. Horae already matches the rate rule:
+  since spec 026 the template is applied when a task joins a project, and the project keeps its own
+  rate.
+
 ### 2026-11-23 — Billing moves a time entry's version (025 T002)
 
 - With the user's authorization for this check, a disposable invoice and a disposable time entry
