@@ -159,7 +159,7 @@ Status:
 | `ProjectTaskPicker` | `project_task_picker.rs` | Menus and pickers | in use (`TimerWidget`); renders native `<select>`s until PR-5 |
 | `FilterBar`, `SearchField` | `filter_bar.rs` | Menus and pickers | in use (People, the audit log); the other lists move to it in PR-5 |
 | `PeriodNav` | `period_nav.rs` | Menus and pickers | in use (Timesheet, People); Approvals moves to it in PR-6 |
-| `PeoplePicker` | — | Menus and pickers | planned in the Tasks PR |
+| `PeoplePicker` | — | Menus and pickers | planned in the PR for a task's default assignees |
 | `FormCard` | `form.rs` | Forms | in use (2) |
 | `FormGroup` | `form.rs` | Forms | in use (47; 6 hand-written `form-group`) |
 | `Input` | `form.rs` | Forms | in use (51; 9 hand-written `form-input`) |
@@ -169,7 +169,7 @@ Status:
 | `Radio` | `controls.rs` | Forms | kept, not yet used (0 calls, 6 native radios in New Project) |
 | `Toggle` | `controls.rs` | Forms | kept, not yet used (0 calls) |
 | `Segmented` | `controls.rs` | Forms | underused (2 calls, 5 hand-written groups) |
-| `DataTable` | `table.rs` | Data display | in use (21; Clients, Client detail, Tasks and Projects still frame their tables by hand) |
+| `DataTable` | `table.rs` | Data display | in use (Clients, Client detail and Projects still frame their tables by hand) |
 | `TableSkeleton`, `TableMessage` | `table.rs` | Data display | in use (Plugins) |
 | `NameCell` | `table.rs` | Data display | in use (Client detail) |
 | `Badge` | `badge.rs` | Data display | in use (15; 14 hand-written `badge` spans) |
@@ -177,14 +177,14 @@ Status:
 | `MetricCard` | `card.rs` | Data display | in use (the Invoices summary) |
 | `Avatar` | `avatar.rs` | Data display | in use (3, plus the sidebar) |
 | `Chip` | `avatar.rs` | Data display | kept, not yet used (0 calls; New Project's tag chips are hand-written) |
-| `BulkBar` | `table.rs` | Data display | kept, not yet used (the gallery; Tasks and Projects adopt it) |
+| `BulkBar` | `table.rs` | Data display | in use (Tasks; Projects adopts it) |
 | `Toast`, `ToastContainer` | `toast.rs` | Feedback | in use (3 pages, each with its own container); one container in `AppLayout` and the new look in PR-9 |
 | `NoTrackingHint` | `no_tracking.rs` | Feedback | in use (Timesheet, `TimerWidget`) |
 | `EmptyState`, `ErrorState`, `LoadError`, `Loading`, `Skeleton` | `screen_state.rs` | Feedback | in use (`Skeleton` in the Invoices screens, People and the audit log) |
 | `Modal`, `ModalHeader`, `ModalBody`, `ModalActions` | `modal.rs` | Overlays | in use (10 dialogs) |
 | `ConfirmDialog` | `confirm_dialog.rs` | Overlays | in use (10) |
 | `LeaveDialog` | `leave_dialog.rs` | Overlays | in use (`App`: the editor navigation guard) |
-| `ExportDialog` | — | Overlays | planned in the Tasks PR |
+| `ExportDialog` | `export_dialog.rs` | Overlays | in use (Tasks) |
 | `use_session`, `use_week_start` | `session.rs` | Helpers | in use |
 | `use_running_timer` | `timer_widget.rs` | Helpers | in use |
 | `today`, `UtcOffset` | `today.rs` | Helpers | in use |
@@ -223,7 +223,7 @@ Status:
 - `DatePicker` (`date_picker.rs`) is the month calendar panel. It highlights a day or, with `week`, the whole week, and emits the picked date. It draws only the panel: the caller supplies the trigger and the popover, as `DateField` and the Timesheet pager do. Props: `selected: NaiveDate`, `week`, `first_day`, `onpick`. See [Formats](#formats).
 - `DateField` (`date_field.rs`) is a form's date field: a trigger showing the date in the app's format (`01 Sep 2026`) that opens `DatePicker` in a popover, with a clear button. Its value is an ISO date or empty. New Project's dates and a new invoice's custom period use it; PR-6 moves the remaining `Input { kind: "date" }` fields to it. Props: `id`, `label`, `placeholder`, `value`, `error_id`, `onchange`.
 - `ProjectTaskPicker` (`project_task_picker.rs`) is the pair of project and task fields for new time. It offers only the projects and tasks the server says the person can track, and clears a selection that falls out of that list. Use it wherever new time is entered; the timer uses it today. Props: `project` and `task` (`Signal<String>`), `projects` and `tasks` (resources), `disabled` (keeps an existing entry's names read-only). It still renders native `<select>`s, which PR-5 replaces.
-- `PeoplePicker`: planned in the Tasks PR, for choosing several people (a task's default assignees). Its API is decided in that PR.
+- `PeoplePicker`: planned in the PR for a task's default assignees, for choosing several people. Its API is decided in that PR.
 - `FilterBar` and `SearchField` (`filter_bar.rs`) are the bar of filters and search below the header. People and the audit log use them; PR-5 moves the other lists to them. Props of `FilterBar`: `filters`, `search` (optional, drawn on the right); of `SearchField`: `id`, `label`, `query`. `PeriodNav` (`period_nav.rs`) is the week pager, with a date picker and "This week", used by the Timesheet and People; Approvals moves to it in PR-6. Props: `id`, `week_start`, `day`, `today`, `day_paged`, `on_step`, `on_pick`. See [Selects, filters and search](#selects-filters-and-search-srccomponentsselect_fieldrs-menurs).
 
 #### Forms
@@ -264,7 +264,7 @@ Status:
   - When the buttons depend on state that only a component inside the dialog holds (a form that loads, a multi-step editor), that component renders `ModalActions` with the same three props. `Modal` draws those instead of its own while it is mounted. Mount one at a time and pass handlers made with `use_callback`.
   - Never write the `.modal-*` classes, a `dialog` element, a title of your own or footer buttons, and never ask through the browser's `confirm`, `alert` or `prompt`: `tests/dialog_anatomy.rs` fails if a file outside `modal.rs` does. See [Dialogs](#dialogs-srccomponentsmodalrs) and [Accessibility](#accessibility).
 - `ConfirmDialog` (`confirm_dialog.rs`) confirms one destructive, irreversible or otherwise significant action, on top of `Modal`, which draws its footer. `children` is the body: what will happen, and the error of a failed try; it is the dialog's description (`{id}-body`, `aria-describedby`). Its buttons are `{id}-confirm` and `{id}-cancel`; the content renders only while it is open, and the Danger tone opens with Cancel focused. It may open over another dialog (deleting a time entry from its editor). Props: `id`, `labelledby`, `open`, `title`, `confirm_label`, `cancel_label` (default "Cancel"), `tone` (a `ConfirmTone`: Danger, the default, with Danger solid; Neutral with Primary), `busy`, `confirm_disabled` (holds confirm while what it confirms is not ready, such as a preview still loading), `confirm_word` (the word to type before confirm enables), `focus_fallback`, `on_confirm`, `on_dismiss`, `children`. No screen uses `confirm_word` yet; it stays, as part of the prototype's component, for the most serious actions. See [Dialogs](#dialogs-srccomponentsmodalrs) and [Destructive actions](#destructive-actions).
-- `ExportDialog`: planned in the Tasks PR, the dialog a list's "Export" action opens. Its API is decided in that PR.
+- `ExportDialog`: the dialog a list's "Export" action opens. Two rows of choices, which records (`scopes`, the first chosen at first, named by `scope_label`) and the format (CSV or Excel), and a primary action that is a link to the file, built by the screen's `href` callback from the scope and the format. Projects still draws its own export dialog.
 
 #### Helpers
 
@@ -326,9 +326,9 @@ The variants:
 
 States live inside the frame, under the real header, so the page does not jump: `TableSkeleton` rows while the table loads for the first time, and one `TableMessage` row spanning every column, holding an inset `EmptyState`, `ErrorState` or `LoadError`, for empty, no match and error. The full-page `EmptyState` is only for a screen whose whole purpose is the list and that has never had a record (Plugins with none installed). *Pending code:* only Plugins, Invoices, Uninvoiced and API tokens put their states in the frame so far.
 
-A record's actions (edit, archive, permissions, rates…) go in one «⋮» menu per row (`RowActions`), a 32px icon button in the last column, the same way on every table, rather than as loose buttons that wrap at narrow widths. One exception: Approvals keeps "Approve" and "Reopen" inline in each row, as Secondary `btn-sm` buttons, because approving row by row is the screen's job and a menu would add a click to every approval. The menu shows only the actions the viewer may take on that row; when none remain, the row has no menu. Its trigger is named after the record ("Actions for Acme Corp"), and while an action chosen from it is still running the trigger is `aria-busy` and dimmed, since the closed menu cannot say so. Actions on several selected rows go in the `BulkBar`, never in the page header. Inline row buttons are named after their row the same way ("Approve Ana's week", "Edit Acme Website Redesign, Design"). A row whose only action is opening its record has no menu and no "View" button: the record's link in the first column covers the whole row (`tr.row-link`), as Invoices does; Uninvoiced does the same with the new invoice for its client. Any other link in the row (Uninvoiced's last invoice) sits above it and opens its own record. See [Layout](#layout) for column widths and mobile behaviour.
+A record's actions (edit, archive, permissions, rates…) go in one «⋮» menu per row (`RowActions`), a 32px icon button in the last column, the same way on every table, rather than as loose buttons that wrap at narrow widths. One exception: Approvals keeps "Approve" and "Reopen" inline in each row, as Secondary `btn-sm` buttons, because approving row by row is the screen's job and a menu would add a click to every approval. Archived tasks keep "Restore" inline the same way, as their list's only action. The menu shows only the actions the viewer may take on that row; when none remain, the row has no menu. Its trigger is named after the record ("Actions for Acme Corp"), and while an action chosen from it is still running the trigger is `aria-busy` and dimmed, since the closed menu cannot say so. Actions on several selected rows go in the `BulkBar`, never in the page header. Inline row buttons are named after their row the same way ("Approve Ana's week", "Edit Acme Website Redesign, Design"). A row whose only action is opening its record has no menu and no "View" button: the record's link in the first column covers the whole row (`tr.row-link`), as Invoices does; Uninvoiced does the same with the new invoice for its client. Any other link in the row (Uninvoiced's last invoice) sits above it and opens its own record. See [Layout](#layout) for column widths and mobile behaviour.
 
-**Catalogues load whole; histories load more.** Clients, Projects, Tasks and People load every record at once and narrow it with the `FilterBar` and its search, so finding a record never means paging through 25 at a time. Only histories (the audit log, Harvest import runs, the detailed report) page, with a single "Load more" at the end of the list that appears only when there is more. Never Previous/Next, and never a pager under an empty state or an error. Today Tasks pages by 25 with Previous/Next. *Pending code:* the Tasks PR for Tasks, and PR-C for the scoped detailed report.
+**Catalogues load whole; histories load more.** Clients, Projects, Tasks and People load every record at once and narrow it with the `FilterBar` and its search, so finding a record never means paging through 25 at a time. Only histories (the audit log, Harvest import runs, the detailed report) page, with a single "Load more" at the end of the list that appears only when there is more. Never Previous/Next, and never a pager under an empty state or an error. *Pending code:* PR-C for the scoped detailed report.
 
 ### Forms (`src/components/form.rs`)
 
@@ -568,7 +568,7 @@ handoff panels to components/tokens and records the persistence, authorization a
 requirements. The [task checklist](specs/011-new-project-screen/tasks.md) tracks remaining
 acceptance work; this page is not evidence that every final gate has passed.
 
-The subsections below record the redesign of four screens decided on 2026-11-20, plus where plugins live. People, My settings, Workspace settings and the audit log are built; Tasks names the PR in the inventory that builds it, and keeps its current behaviour until then.
+The subsections below record the redesign of four screens decided on 2026-11-20, plus where plugins live. People, My settings, Workspace settings, the audit log and Tasks are built; Tasks still lacks its default assignees and default cost rate.
 
 ### People
 
@@ -584,15 +584,16 @@ People is a main screen at `/people`, like the Timesheet, outside the admin shel
 
 ### Tasks
 
-*Pending code (the Tasks PR, after PR-5).*
-
-- **Editing** happens in a dialog, not in the row.
-- **Bulk selection** shows a `BulkBar` at the bottom of the screen.
-- **Columns** include "Assigned by default".
-- **Whole list with search**: no Previous/Next and no "Refresh tasks" (see [Data Tables](#data-tables-srccomponentstablers)).
-- **Default assignees** are chosen with `PeoplePicker`; exports go through `ExportDialog`.
+- **Whole list with search**: every task loads at once; a status `Menu` (Active tasks, Archived tasks, each with its count) and a search by name in the `FilterBar` narrow it. No Previous/Next and no "Refresh tasks" (see [Data Tables](#data-tables-srccomponentstablers)).
+- **Groups**: the active list has two striped tables, common tasks (added to every new project) and the others, each with a select-all box in its header. Columns: the task, billable by default, the default rate (only for people who read rates) and the ⋮ menu.
+- **Editing** happens in a dialog, not in the row, for New task and Edit. New task can also add the task to every existing project.
+- **Row menu**: Edit, Add to all projects…, a divider, Archive, Delete…. Add to all projects asks first and says it covers the active projects; a project that already has the task keeps its settings. Archive asks first, since it carries the task out of every project and its toast has no Undo yet. Delete… is for a task without tracked time; for a task with time it stays in the menu, disabled, with the reason under it.
+- **Bulk selection** shows a `BulkBar` at the bottom of the screen with one action, "Archive or delete…": the confirmation says that tasks with time are archived and the others deleted, and how many of each.
+- **Archived list**: a plain table with a "Restore" button per row, which restores at once (it only brings the task back to the catalog; each project restores it separately).
+- **Export** opens the `ExportDialog`: active or archived tasks, CSV or Excel.
 - **Radius** 16px, like every panel (see [Border Radius](#border-radius)).
-- **Reloads** keep the list on screen, as part of the Tasks PR (see Loading in [Screen States](#screen-states)).
+- **Reloads** keep the list on screen, dimmed and `aria-busy`, so the search, the status and the selection survive them (see Loading in [Screen States](#screen-states)).
+- *Pending code (its own PR):* an "Assigned by default" column with `PeoplePicker` for default assignees, and the default cost rate. Both need server work.
 
 ### My settings
 
@@ -679,7 +680,7 @@ Every new or changed screen and data-bearing component covers these states befor
   - Nothing that depends on the data shows before it: no pager, no "Refresh", no totals as "—", no filters without their options.
   - A reload (a filter, a new week, a refresh after a mutation) keeps the old data on screen, dimmed and `aria-busy`, until the new data replaces it. It never swaps the table back to a loading line, and the dimming makes clear that what is shown is not yet the new answer (the Timesheet's previous week under the new dates).
   - No cascades: a screen asks for what it needs at once instead of in waves (the Timesheet waits on three today, Projects for client on three, Reports on two). Data every screen needs, such as the week start, travels with the session.
-  - *Pending code:* only the session is rendered on the server; screens still load their own data on the client. Clients, Tasks and Reports unmount their table on reload, because they check `state() != Ready`; PR-C fixes that screen by screen, unless a screen's own PR (the Tasks PR) has already done it (see the inventory).
+  - *Pending code:* only the session is rendered on the server; screens still load their own data on the client. Clients and Reports unmount their table on reload, because they check `state() != Ready`; PR-C fixes that screen by screen (Tasks keeps its list since the Tasks PR).
 - **Error**: `.alert.alert-danger` for form errors and for a failed action on a page that otherwise loaded, inline `text-danger` for field errors, `ErrorState` (with "Try again") for a region or screen that failed to load, and `.banner-danger` for an error that needs an action inside a page. Form fields keep the values the user entered after a failed submit.
 - **Success**: a toast (see [Toast](#toast-srccomponentstoastrs)); never a silent save.
 - **No permission**: non-disclosing (spec 015). Name the role that can grant access ("Ask an administrator of this workspace", as `NoAccess` does) without revealing the resource, its owner or other people's permissions; out-of-scope direct links behave as not found. Hide actions the user can never take in this context; disable, with the reason, actions that are only temporarily unavailable.
@@ -694,7 +695,7 @@ Every new or changed screen and data-bearing component covers these states befor
 - All data mutations go through `#[server]` functions — never direct fetch calls
 - Optimistic UI where appropriate; rollback on error
 - Loading states shown inline, not full-page spinners, the same way on every screen (see Loading in [Screen States](#screen-states))
-- **No refresh buttons.** A list refreshes by itself after the mutations made on its screen and when the browser tab regains focus (one `visibilitychange` listener in `AppLayout` that the screens' resources follow). No screen shows "Refresh", and no copy tells the user to refresh. A refresh keeps the old data on screen while it runs, so the table never blinks. Today these remain: "Refresh tasks", "Refresh details" and "Refresh access" in Projects, and "Refresh report", "Refresh breakdown" and "Refresh access" in the scoped Reports. *Pending code:* the Tasks PR removes "Refresh tasks"; PR-C adds the `visibilitychange` listener and removes the rest.
+- **No refresh buttons.** A list refreshes by itself after the mutations made on its screen and when the browser tab regains focus (one `visibilitychange` listener in `AppLayout` that the screens' resources follow). No screen shows "Refresh", and no copy tells the user to refresh. A refresh keeps the old data on screen while it runs, so the table never blinks. Today these remain: "Refresh details" and "Refresh access" in Projects, and "Refresh report", "Refresh breakdown" and "Refresh access" in the scoped Reports. *Pending code:* PR-C adds the `visibilitychange` listener and removes them.
 - **Catalogues load whole**, with search; only histories use "Load more" (see [Data Tables](#data-tables-srccomponentstablers)).
 - **`Toggle` for what applies at once, `Checkbox` for what a form saves** (see the [catalog](#forms)).
 - **Dialogs.** `Modal` draws every footer: the primary action first and on the left, then the secondary, then Cancel, the buttons sharing the width. Every confirmation goes through `ConfirmDialog`, and no dialog is made by hand (see [Dialogs](#dialogs-srccomponentsmodalrs)).

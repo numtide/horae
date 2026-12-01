@@ -593,6 +593,8 @@ h1, h2, h3, h4, h5, h6 {
 .menu-item.selected { background: var(--color-pine); color: var(--color-on-pine); }
 .menu-item.disabled { color: var(--color-text-muted); cursor: not-allowed; }
 .menu-item.disabled:hover { background: none; }
+/* Why a disabled item is disabled, under its label. */
+.menu-item-hint { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .menu-divider { height: 1px; background: var(--color-border); margin: var(--space-1) 0; }
 /* Menu component: trigger anchor + popover positioning. */
 .menu-anchor { position: relative; display: inline-block; }

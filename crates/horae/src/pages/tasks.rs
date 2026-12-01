@@ -1,71 +1,29 @@
+//! The task catalog (`DESIGN.md`, *Tasks*): every task at once, narrowed by
+//! status and search on screen; editing in a dialog; per-row actions; and,
+//! for selected tasks, one action that archives those with time and deletes
+//! the others.
+
+use std::collections::BTreeSet;
+
 use dioxus::prelude::*;
 use horae_core::money::RateTemplate;
+use uuid::Uuid;
 
-use crate::i18n::Tr;
-
-use crate::components::badge::Badge;
-use crate::components::filter_bar::FilterBar;
-use crate::components::menu::{Menu, MenuItem};
+use crate::components::button::{Button, ButtonVariant};
+use crate::components::export_dialog::ExportDialog;
 use crate::components::page_header::PageHeader;
-use crate::components::screen_state::{
-    EmptyState, ErrorState, LOAD_FAILED, Loading, NoAccess, is_refusal, load_pinned,
-};
+use crate::components::screen_state::{NoAccess, is_refusal, load_pinned};
+use crate::i18n::Tr;
 use crate::models::permission_editor::PermissionRequester;
-use crate::models::task::{TaskActivity, TaskCatalogPage, TaskCursor};
+use crate::models::task::{TaskCatalogEntry, TaskCatalogPage};
 use crate::server_fns;
 
-#[path = "tasks/activity.rs"]
-mod activity;
+#[path = "tasks/actions.rs"]
+mod actions;
 #[path = "tasks/editor.rs"]
 mod editor;
-
-/// (common, heading id, heading, explanation), in the server's listing order.
-const TASK_GROUPS: [(bool, &str, &str, &str); 2] = [
-    (
-        true,
-        "tasks-common",
-        "Common tasks",
-        "Active common tasks are added to every new project.",
-    ),
-    (
-        false,
-        "tasks-other",
-        "Other tasks",
-        "Added to a project from its task list.",
-    ),
-];
-
-/// One status in the Tasks filter menu.
-#[component]
-fn ActivityOption(
-    choice: TaskActivity,
-    current: TaskActivity,
-    on_pick: Callback<TaskActivity>,
-) -> Element {
-    let tr = crate::i18n::use_tr();
-    let pick = use_callback(move |_: MouseEvent| on_pick.call(choice));
-    rsx! {
-        MenuItem { id: "tasks-activity-{activity_value(choice)}", selected: current == choice, onclick: pick,
-            {activity_label(tr, choice)}
-        }
-    }
-}
-
-fn activity_value(activity: TaskActivity) -> &'static str {
-    match activity {
-        TaskActivity::Active => "active",
-        TaskActivity::Archived => "archived",
-        TaskActivity::All => "all",
-    }
-}
-
-fn activity_label(tr: Tr, activity: TaskActivity) -> String {
-    match activity {
-        TaskActivity::Active => tr.tasks_filter_active(),
-        TaskActivity::Archived => tr.tasks_filter_archived(),
-        TaskActivity::All => tr.tasks_filter_all(),
-    }
-}
+#[path = "tasks/list.rs"]
+mod list;
 
 const FORBIDDEN: u16 = 403;
 const UNAUTHORIZED: u16 = 401;
@@ -73,213 +31,193 @@ const UNAUTHORIZED: u16 = 401;
 const BAD_REQUEST: u16 = 400;
 const CONFLICT: u16 = 409;
 
+/// Which half of the catalog the list shows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Status {
+    Active,
+    Archived,
+}
+
+type Catalog = Resource<Result<TaskCatalogPage, ServerFnError>>;
+
+/// How a mutation ended, as the screen reports it.
+enum Outcome {
+    Done(String),
+    /// The session or the person's task permissions changed.
+    Denied,
+    /// The server refused the input; its message says why.
+    Refused(String),
+    /// No answer arrived: the change may or may not have been applied.
+    Unconfirmed,
+}
+
+fn outcome<T>(result: Result<T, ServerFnError>, done: impl FnOnce(T) -> String) -> Outcome {
+    match result {
+        Ok(value) => Outcome::Done(done(value)),
+        Err(ServerFnError::ServerError {
+            code: UNAUTHORIZED | FORBIDDEN,
+            ..
+        }) => Outcome::Denied,
+        Err(ServerFnError::ServerError {
+            code: BAD_REQUEST | CONFLICT,
+            message,
+            ..
+        }) => Outcome::Refused(message),
+        Err(_) => Outcome::Unconfirmed,
+    }
+}
+
 #[component]
 pub fn TaskCatalog() -> Element {
     let tr = crate::i18n::use_tr();
-    let mut activity = use_signal(|| TaskActivity::Active);
-    let mut cursors = use_signal(|| vec![None::<TaskCursor>]);
+    let status = use_signal(|| Status::Active);
+    let query = use_signal(String::new);
+    let mut selected = use_signal(BTreeSet::<Uuid>::new);
     let mut requester = use_signal(|| None::<PermissionRequester>);
-    let mut selected = use_signal(|| None);
+    let mut editing = use_signal(|| None::<editor::Selection>);
+    let mut pending = use_signal(|| None::<actions::Pending>);
     let mut notice = use_signal(|| None::<String>);
-    let mut catalog = use_resource(move || {
-        let filter = activity();
-        let cursor = cursors.read().last().cloned().flatten();
+    let mut restoring = use_signal(|| None::<Uuid>);
+    let mut export_open = use_signal(|| false);
+    let mut catalog: Catalog = use_resource(move || async move {
         let pinned = *requester.peek();
-        async move {
-            let (result, changed) = load_pinned(
-                pinned,
-                |pin| server_fns::load_task_catalog(filter, cursor.clone(), pin),
-                |page: &TaskCatalogPage| page.requester,
-            )
-            .await;
-            if changed {
-                // The editor and its notice belong to the old account.
-                selected.set(None);
-                notice.set(None);
-            }
-            if let Ok(page) = &result
-                && *requester.peek() != Some(page.requester)
-            {
-                requester.set(Some(page.requester));
-            }
-            ((filter, cursor), result)
-        }
-    });
-    let retry = use_callback(move |_| {
-        selected.set(None);
-        notice.set(None);
-        catalog.restart();
-    });
-    let pick_activity = use_callback(move |choice: TaskActivity| {
-        if *activity.peek() == choice {
-            return;
-        }
-        selected.set(None);
-        notice.set(None);
-        cursors.set(vec![None]);
-        activity.set(choice);
-    });
-    let key = (activity(), cursors.read().last().cloned().flatten());
-    let response = catalog.read();
-    let current = response
-        .as_ref()
-        .filter(|(requested, _)| *requested == key)
-        .filter(|_| catalog.state()() == UseResourceState::Ready)
-        .map(|(_, result)| result);
-    let pending = current.is_none();
-    // The latest answer for this filter, even while a retry is pending: a
-    // failure stays on screen, disabled, instead of becoming a loading line.
-    let failed = response
-        .as_ref()
-        .filter(|(requested, _)| *requested == key)
-        .and_then(|(_, result)| result.as_ref().err());
-    let next = current
-        .and_then(|result| result.as_ref().ok())
-        .and_then(|page| page.next_after.clone());
-    let mut changing = use_signal(|| None::<activity::ActivityTarget>);
-    // The page the menus act on: who asks, and whether they may edit rates.
-    let context = current
-        .and_then(|result| result.as_ref().ok())
-        .map(|page| (page.requester, page.can_edit_rates));
-    let requester_now = context.map(|(requester, _)| requester);
-    let on_edit = use_callback(move |task: crate::models::task::TaskCatalogEntry| {
-        if let Some((requester, can_edit_rates)) = context {
+        let (result, changed) = load_pinned(
+            pinned,
+            server_fns::load_task_catalog,
+            |page: &TaskCatalogPage| page.requester,
+        )
+        .await;
+        if changed {
+            // What was open belongs to the account that was signed in before.
+            editing.set(None);
+            pending.set(None);
+            selected.write().clear();
             notice.set(None);
-            selected.set(Some(editor::Selection {
-                task: Some(task),
-                requester,
-                can_edit_rates,
-            }));
         }
+        if let Ok(page) = &result
+            && *requester.peek() != Some(page.requester)
+        {
+            requester.set(Some(page.requester));
+        }
+        result
     });
-    let activity_changed = use_callback(move |message: String| {
+    let on_done = use_callback(move |message: String| {
         notice.set(Some(message));
+        selected.write().clear();
         catalog.restart();
     });
-    let activity_denied = use_callback(move |()| {
-        selected.set(None);
+    let on_denied = use_callback(move |()| {
+        editing.set(None);
+        pending.set(None);
         notice.set(Some(tr.tasks_access_changed()));
         catalog.restart();
     });
-    let on_activity = use_callback(move |task: crate::models::task::TaskCatalogEntry| {
-        if let Some(requester) = requester_now {
-            notice.set(None);
-            changing.set(Some(activity::ActivityTarget { task, requester }));
+    let on_row = use_callback(move |action: actions::RowAction| {
+        notice.set(None);
+        match action {
+            actions::RowAction::Edit(task) => {
+                if let Some(Ok(page)) = &*catalog.peek() {
+                    editing.set(Some(editor::Selection {
+                        task: Some(task),
+                        requester: page.requester,
+                        can_edit_rates: page.can_edit_rates,
+                    }));
+                }
+            }
+            actions::RowAction::Archive(task) => pending.set(Some(actions::Pending::Archive(task))),
+            actions::RowAction::AddAll(task) => pending.set(Some(actions::Pending::AddAll(task))),
+            actions::RowAction::Delete(task) => pending.set(Some(actions::Pending::Delete(task))),
         }
     });
-    // Without access the screen keeps only its header and the state.
-    let refused = failed.is_some_and(is_refusal);
+    let on_bulk = use_callback(move |tasks: Vec<TaskCatalogEntry>| {
+        notice.set(None);
+        pending.set(Some(actions::Pending::Bulk(tasks)));
+    });
+    // Restoring applies at once: it only brings the task back to the catalog.
+    let on_restore = use_callback(move |task: TaskCatalogEntry| {
+        let Some(who) = *requester.peek() else {
+            return;
+        };
+        if restoring.peek().is_some() {
+            return;
+        }
+        restoring.set(Some(task.id));
+        notice.set(None);
+        spawn(async move {
+            let result = server_fns::set_task_active(task.id.to_string(), true, who).await;
+            restoring.set(None);
+            match outcome(result, |_| tr.tasks_restored_notice()) {
+                Outcome::Done(message) => on_done.call(message),
+                Outcome::Denied => on_denied.call(()),
+                Outcome::Refused(message) => notice.set(Some(message)),
+                Outcome::Unconfirmed => on_done.call(tr.tasks_action_failed()),
+            }
+        });
+    });
+    let open_new = use_callback(move |_: MouseEvent| {
+        if let Some(Ok(page)) = &*catalog.peek() {
+            notice.set(None);
+            editing.set(Some(editor::Selection {
+                task: None,
+                requester: page.requester,
+                can_edit_rates: page.can_edit_rates,
+            }));
+        }
+    });
+    let open_export = use_callback(move |_: MouseEvent| export_open.set(true));
+    let close_export = use_callback(move |()| export_open.set(false));
+    let export_href = use_callback(move |(scope, format): (String, String)| {
+        let pin = (*requester.peek())
+            .map(|who| {
+                format!(
+                    "&expected_org_id={}&expected_user_id={}",
+                    who.org_id, who.user_id
+                )
+            })
+            .unwrap_or_default();
+        format!("/api/tasks/export/{format}?status={scope}{pin}")
+    });
+    let on_saved = use_callback(move |message: String| {
+        editing.set(None);
+        on_done.call(message);
+    });
+
+    let response = catalog.read();
+    let refused = matches!(&*response, Some(Err(error)) if is_refusal(error));
+    let can_edit = matches!(&*response, Some(Ok(page)) if page.can_edit);
+    let loaded = matches!(&*response, Some(Ok(_)));
+    drop(response);
 
     rsx! {
         section { aria_labelledby: "tasks-title", class: "min-w-0",
-            PageHeader { title: "Tasks", title_id: "tasks-title",
-                actions: rsx! { if !refused {
-                    if let Some(Ok(page)) = current && page.can_edit {
-                        button { id: "tasks-new", r#type: "button", class: "btn btn-primary",
-                            onclick: {
-                                let selection = editor::Selection { task: None, requester: page.requester,
-                                    can_edit_rates: page.can_edit_rates };
-                                move |_| { notice.set(None); selected.set(Some(selection.clone())); }
-                            }, "New task"
-                        }
+            PageHeader { title: tr.tasks_title(), title_id: "tasks-title",
+                actions: rsx! {
+                    if can_edit {
+                        Button { id: "tasks-new", label: tr.tasks_new(), onclick: open_new }
                     }
-                    button { id: "tasks-refresh", r#type: "button", class: "btn btn-secondary", disabled: pending,
-                        onclick: move |_| { selected.set(None); notice.set(None); catalog.restart(); }, "Refresh tasks"
+                    if loaded {
+                        Button { id: "tasks-export", variant: ButtonVariant::Secondary, label: tr.tasks_export(), onclick: open_export }
                     }
-                } },
-            }
-            if !refused {
-                FilterBar {
-                    filters: rsx! {
-                        Menu { id: "tasks-activity", label: activity_label(tr, activity()), trigger_class: "text-sm px-4", disabled: pending,
-                            for choice in [TaskActivity::Active, TaskActivity::Archived, TaskActivity::All] {
-                                ActivityOption { key: "{choice:?}", choice, current: activity(), on_pick: pick_activity }
-                            }
-                        }
-                    },
-                }
-            }
-            if let Some(message) = notice() { p { class: "text-sm text-secondary mb-3", role: "status", "{message}" } }
-            if let Some(error) = failed {
-                if refused {
-                    NoAccess {}
-                } else if is_unauthorized(error) {
-                    ErrorState { title: tr.tasks_load_failed(), body: tr.common_session_ended() }
-                } else {
-                    ErrorState {
-                        title: tr.tasks_load_failed(),
-                        body: LOAD_FAILED,
-                        onretry: retry,
-                        retry_disabled: pending,
-                        focus_on_recovery: "tasks-title",
-                    }
-                }
-            } else if pending {
-                Loading { label: "Loading tasks…" }
-            } else if let Some(Ok(page)) = current {
-                if !page.can_edit { p { class: "text-sm text-secondary mb-3", "You have read-only access to tasks." } }
-                if page.can_read_rates { p { id: "tasks-rate-hint", class: "text-sm text-secondary mb-3", {tr.tasks_rate_template_hint()} } }
-                if page.tasks.is_empty() {
-                    EmptyState { icon: "tasks", title: "No tasks match this filter", body: "Try another filter." }
-                } else {
-                    // The server lists common tasks first, so a page holds the end of
-                    // one group and the start of the other at most.
-                    for (common, group_id, title, hint) in TASK_GROUPS {
-                        if page.tasks.iter().any(|task| task.is_default == common) {
-                    section { aria_labelledby: group_id, class: "mb-6",
-                    h2 { id: group_id, class: "card-title mb-1", {title} }
-                    p { class: "text-sm text-secondary mb-3", {hint} }
-                    div { class: "table-container rounded-xl bg-secondary",
-                        table { class: "name-table", aria_label: title,
-                            thead { tr {
-                                th { scope: "col", "Task" }
-                                th { scope: "col", "Billable by default" }
-                                if page.can_read_rates { th { scope: "col", {tr.tasks_rate_label()} } }
-                                th { scope: "col", "Status" }
-                                if page.can_edit { th { scope: "col", class: "text-right", "Actions" } }
-                            } }
-                            tbody { for task in page.tasks.iter().filter(|task| task.is_default == common) {
-                                tr { key: "{task.id}",
-                                    td { "{task.name}" }
-                                    td { if task.billable_default { "Yes" } else { "No" } }
-                                    if page.can_read_rates { td { class: "text-mono text-sm whitespace-nowrap", {rate_label(tr, task.default_rate_cents)} } }
-                                    td {
-                                        if task.active {
-                                            Badge { variant: "success", {tr.tasks_status_active()} }
-                                        } else {
-                                            Badge { variant: "neutral", {tr.tasks_status_archived()} }
-                                        }
-                                    }
-                                    if page.can_edit { td { class: "text-right",
-                                        activity::TaskActions { task: task.clone(), on_edit, on_activity }
-                                    } }
-                                }
-                            } }
-                        }
-                    }
-                    }
-                        }
-                    }
-                }
-            }
-            if !refused { nav { class: "flex flex-wrap gap-3 mt-4", aria_label: "Task pages",
-                button { id: "tasks-previous", r#type: "button", class: "btn btn-secondary btn-sm", disabled: pending || cursors.read().len() <= 1,
-                    onclick: move |_| { selected.set(None); if cursors.read().len() > 1 { cursors.write().pop(); } }, "Previous"
-                }
-                button { id: "tasks-next", r#type: "button", class: "btn btn-secondary btn-sm", disabled: pending || next.is_none(),
-                    onclick: move |_| { selected.set(None); if let Some(cursor) = next.clone() { cursors.write().push(Some(cursor)); } }, "Next"
-                }
-            } }
-            editor::TaskEditor { selected,
-                on_saved: move |message| {
-                    let created = selected.peek().as_ref().is_some_and(|selection| selection.task.is_none());
-                    notice.set(Some(message)); selected.set(None);
-                    if created { activity.set(TaskActivity::Active); cursors.set(vec![None]); }
-                    catalog.restart();
                 },
-                on_denied: move |_| { notice.set(Some("Your session or task permissions changed. The editor was closed; check your access before retrying.".into())); selected.set(None); catalog.restart(); }
             }
-            activity::ActivityDialog { target: changing, on_changed: activity_changed, on_denied: activity_denied }
+            if let Some(message) = notice() {
+                p { class: "text-sm text-secondary mb-3", role: "status", "{message}" }
+            }
+            if refused {
+                NoAccess {}
+            } else {
+                list::Listing { catalog, status, query, selected, restoring, on_row, on_restore, on_bulk }
+            }
+            editor::TaskEditor { selected: editing, on_saved, on_denied }
+            actions::ActionDialog { pending, requester, on_done, on_denied }
+            ExportDialog { id: "tasks-export-dialog", title_id: "tasks-export-title", title: tr.tasks_export_title(),
+                open: export_open(), scope_label: tr.tasks_export_scope(),
+                scopes: vec![
+                    ("active".to_string(), tr.tasks_status_active()),
+                    ("archived".to_string(), tr.tasks_status_archived()),
+                ],
+                href: export_href, on_dismiss: close_export,
+            }
         }
     }
 }
@@ -290,14 +228,4 @@ fn rate_label(tr: Tr, cents: Option<i64>) -> String {
         Some(template) => tr.tasks_rate_per_hour(template.format()),
         None => tr.tasks_rate_none(),
     }
-}
-
-fn is_unauthorized(error: &ServerFnError) -> bool {
-    matches!(
-        error,
-        ServerFnError::ServerError {
-            code: UNAUTHORIZED,
-            ..
-        }
-    )
 }

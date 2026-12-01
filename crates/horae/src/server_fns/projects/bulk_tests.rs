@@ -557,7 +557,6 @@ async fn status_changes_return_the_rate_and_money_budget_only_to_their_readers(p
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 #[serial_test::serial]
 async fn stale_requester_is_refused_by_project_operations(pool: PgPool) {
-    use crate::models::task::TaskActivity;
     let ids = seed(&pool, BuiltInProfile::Administrator).await;
     let (org_id, user_id) = (ids.org_id, ids.user_id);
     let stale = Some(PermissionRequester {
@@ -579,7 +578,7 @@ async fn stale_requester_is_refused_by_project_operations(pool: PgPool) {
         crate::server_fns::budget_tests::progress_for_viewer(&pool, org_id, user_id, date, stale)
             .await
             .map(drop),
-        task_catalog::fetch_task_catalog(&pool, viewer, TaskActivity::All, None, stale)
+        task_catalog::fetch_task_catalog(&pool, viewer, stale)
             .await
             .map(drop),
         set_projects_status(&pool, &recorder, org_id, user_id, &targets, false, stale)
