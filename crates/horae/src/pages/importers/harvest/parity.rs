@@ -244,7 +244,7 @@ fn LatestRun(run: ParityRunSummary) -> Element {
                     ul { class: "text-sm m-0", "data-testid": "parity-not-imported",
                         for field in run.not_imported.iter() {
                             li { key: "{field.entity}-{field.field}",
-                                {tr.harvest_parity_not_imported_row(field.entity.clone(), field.field.clone(), field.records)}
+                                {tr.harvest_parity_not_imported_row(field.records, field.entity.clone(), field.field.clone())}
                                 if field.changes_amount {
                                     {" "}
                                     span { class: "badge badge-warning", {tr.harvest_parity_changes_amount()} }
@@ -255,7 +255,7 @@ fn LatestRun(run: ParityRunSummary) -> Element {
                 }
                 for expense in run.expenses_excluded.iter() {
                     p { key: "{expense.from}-{expense.currency}", class: "text-sm text-secondary m-0",
-                        {tr.harvest_parity_expenses(expense.from.to_string(), expense.to.to_string(), horae_core::money::format_cents(expense.cents, &expense.currency))}
+                        {tr.harvest_parity_expenses(horae_core::money::format_cents(expense.cents, &expense.currency), expense.from.to_string(), expense.to.to_string())}
                     }
                 }
             }
