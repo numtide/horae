@@ -4,16 +4,16 @@
 //! An entry whose project, task, client or person has no provenance yet is
 //! deferred, not created from the entry's embedded names as an import would:
 //! Harvest created that parent after the pass read its step, and the next
-//! pass reads both, so the deferral holds the watermark (T030). Once the
+//! pass reads both, so the step's mark stays before the entry (T030). Once the
 //! parent's step has read past the entry, the parent failed or was removed
 //! in Horae and the entry is an error instead (`super::count`).
 //!
 //! A running timer is counted and left alone without holding anything:
 //! stopping it changes its hours in Harvest, which moves it past the mark.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use horae_core::importers::harvest::types::{EntityType, ImportMode, SourceKind};
 use uuid::Uuid;
 
@@ -44,6 +44,10 @@ impl Pass<'_> {
             let parents = parents(&mut tx, self.org_id, &page)
                 .await
                 .map_err(anyhow::Error::from)?;
+            let versions: HashMap<i64, DateTime<Utc>> = page
+                .iter()
+                .filter_map(|entry| Some((entry.id, entry.updated_at?)))
+                .collect();
             let mut ready = Vec::with_capacity(page.len());
             for entry in page {
                 if entry.is_running {
@@ -56,6 +60,7 @@ impl Pass<'_> {
                     count(
                         &mut self.report,
                         &mut counts,
+                        &mut self.floor,
                         seen,
                         Ok(Applied::Deferred(parent, id)),
                         || format!("time_entry {}", entry.id),
@@ -86,17 +91,19 @@ impl Pass<'_> {
             fold(
                 &mut self.report,
                 &mut counts,
+                &mut self.floor,
                 &imported,
                 EntityType::TimeEntry,
+                |id| versions.get(&id).copied(),
             );
         }
         self.harvest.finish(fetch).await?;
         let paged_through = self.harvest.short.is_none();
         self.finish_step(counts, started).await?;
-        if let Some(mark) = read.invoice_mark
+        if let Some((mark, held)) = read.invoice_mark
             && paged_through
         {
-            self.save_mark(MirrorEntity::Invoice, mark).await?;
+            self.save_mark(MirrorEntity::Invoice, mark, held).await?;
         }
         Ok(())
     }

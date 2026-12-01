@@ -80,8 +80,8 @@ pub enum PassScope {
 }
 
 /// One entity's step in a pass. `deferred` records wait for a parent Harvest
-/// created after the pass read that parent's step: they hold the watermark
-/// back without being errors. `running` timers are left for the pass after
+/// created after the pass read that parent's step: the watermark stays
+/// before them, as before an error, without their being errors. `running` timers are left for the pass after
 /// they stop, which moves them in Harvest, so they hold nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorEntityCounts {
@@ -115,8 +115,8 @@ impl MirrorEntityCounts {
 pub struct MirrorWatermark {
     pub entity: MirrorEntity,
     pub at: DateTime<Utc>,
-    /// In the status: how old the mark is, and whether the last pass held
-    /// it back (errors, deferrals, a short read or clock skew).
+    /// How old the mark is (status only), and whether the step stored it
+    /// before a failed or deferred record, or kept the old one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub age_secs: Option<i64>,
     #[serde(default)]

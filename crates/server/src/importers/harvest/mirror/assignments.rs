@@ -63,9 +63,14 @@ impl Pass<'_> {
                     marks: &self.marks,
                     updated_at: assignment.updated_at,
                 };
-                count(&mut self.report, &mut counts, seen, result, || {
-                    format!("task_assignment {}", assignment.id)
-                });
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("task_assignment {}", assignment.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -97,9 +102,14 @@ impl Pass<'_> {
                     marks: &self.marks,
                     updated_at: assignment.updated_at,
                 };
-                count(&mut self.report, &mut counts, seen, result, || {
-                    format!("user_assignment {}", assignment.id)
-                });
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("user_assignment {}", assignment.id),
+                );
             }
             // Membership is who may see a project: every change is audited,
             // with the batch that made it.

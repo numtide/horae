@@ -196,6 +196,14 @@ fn counts(report: &MirrorPassReport, entity: MirrorEntity) -> MirrorEntityCounts
     *report.counts(entity).unwrap()
 }
 
+async fn stored_mark(pool: &PgPool, org: &Org, entity: &str) -> DateTime<Utc> {
+    marks(pool, org).await[entity]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
 async fn marks(pool: &PgPool, org: &Org) -> Value {
     sqlx::query_scalar!(
         "SELECT synced_watermark FROM harvest_credentials WHERE org_id = $1",
@@ -364,7 +372,8 @@ async fn an_entry_on_a_project_created_during_the_pass_waits_for_the_next(pool: 
         (entries.deferred, entries.errored, entries.created),
         (1, 0, 0)
     );
-    assert_eq!(marks(&pool, &org).await["time_entry"], mark);
+    // The mark stays before the deferred entry.
+    assert!(stored_mark(&pool, &org, "time_entry").await < now.parse::<DateTime<Utc>>().unwrap());
 
     {
         let mut harvest = harvest.lock().unwrap();
@@ -425,17 +434,30 @@ async fn a_stopped_pass_resumes_from_the_stored_watermarks(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn a_step_with_record_errors_keeps_its_watermark(pool: PgPool) {
+async fn a_step_with_record_errors_stores_its_mark_just_before_the_oldest(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
-    let mark = marks(&pool, &org).await["person"].clone();
-    harvest.lock().unwrap().put("users", json!({"id":5,"first_name":"No","last_name":"Email","is_active":true,"updated_at":at(Utc::now())}));
+    // Newer than the imported records, older than any step's start.
+    let failing = Utc::now() - Duration::minutes(30);
+    let failing = at(failing).parse::<DateTime<Utc>>().unwrap();
+    harvest.lock().unwrap().put("users", json!({"id":5,"first_name":"No","last_name":"Email","is_active":true,"updated_at":at(failing)}));
+    let report = pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(counts(&report, MirrorEntity::Person).errored, 1);
+    assert_eq!(report.errors[0].location, "person 5");
+    assert_eq!(
+        stored_mark(&pool, &org, "person").await,
+        failing - Duration::seconds(1)
+    );
+    let person = report
+        .watermarks
+        .iter()
+        .find(|mark| mark.entity == MirrorEntity::Person)
+        .unwrap();
+    assert!(person.held);
+    // The failing record is read, and fails, on every pass.
     let report = pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert_eq!(counts(&report, MirrorEntity::Person).errored, 1);
-    assert_eq!(report.errors[0].location, "person 5");
-    assert_eq!(marks(&pool, &org).await["person"], mark);
-    assert_ne!(marks(&pool, &org).await["client"], Value::Null);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -712,19 +734,33 @@ async fn forget_invoice_mark(pool: &PgPool, org: &Org) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn an_errored_invoice_keeps_the_invoice_mark_back(pool: PgPool) {
+async fn a_failing_invoice_is_read_again_without_full_entry_reads(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
     forget_invoice_mark(&pool, &org).await;
-    // Client 999 is not in Horae: the invoice errors.
+    // Newer than the imported records, older than any step's start.
+    let failing = Utc::now() - Duration::minutes(30);
+    let failing = at(failing).parse::<DateTime<Utc>>().unwrap();
+    // Client 999 is not in Horae: the invoice errors on every pass.
     harvest.lock().unwrap().put("invoices", json!({"id":51,"client":{"id":999},"number":"1002","amount":10.0,"due_amount":10.0,
-        "currency":"USD","state":"open","issue_date":"2026-11-03","updated_at":at(Utc::now()),
+        "currency":"USD","state":"open","issue_date":"2026-11-03","updated_at":at(failing),
         "line_items":[{"id":2,"kind":"Service","description":"X","quantity":1,"unit_price":10,"amount":10.0,"project":{"id":2}}]}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(counts(&report, MirrorEntity::Invoice).errored, 1);
+    // Without an invoice mark the entries were read in full (entry 10 is
+    // unchanged), and the mark is stored just before the failing invoice.
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).skipped, 1);
+    assert_eq!(
+        stored_mark(&pool, &org, "invoice").await,
+        failing - Duration::seconds(1)
+    );
     for _ in 0..2 {
         let report = pass(&pool, &org, &server, PassScope::Incremental)
             .await
             .unwrap();
         assert_eq!(counts(&report, MirrorEntity::Invoice).errored, 1);
-        assert!(marks(&pool, &org).await.get("invoice").is_none());
+        assert_eq!(counts(&report, MirrorEntity::TimeEntry).skipped, 0);
     }
 }
 
@@ -748,22 +784,28 @@ async fn a_running_timer_is_counted_and_holds_nothing(pool: PgPool) {
 async fn a_full_entry_read_stores_the_invoice_mark_whatever_its_record_errors(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
     forget_invoice_mark(&pool, &org).await;
-    let mark = marks(&pool, &org).await["time_entry"].clone();
-    // Negative hours: an error of the entry, which holds the entry mark.
-    harvest.lock().unwrap().put("time_entries", json!({"id":12,"spent_date":"2026-11-03","hours":-1,"billable":true,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"updated_at":at(Utc::now())}));
+    // Newer than the imported records, older than any step's start.
+    let failing = Utc::now() - Duration::minutes(30);
+    let failing = at(failing).parse::<DateTime<Utc>>().unwrap();
+    // Negative hours: an error of the entry, read only by the full read.
+    harvest.lock().unwrap().put("time_entries", json!({"id":12,"spent_date":"2026-11-03","hours":-1,"billable":true,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"updated_at":at(failing)}));
     let report = pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert_eq!(counts(&report, MirrorEntity::TimeEntry).errored, 1);
-    let stored = marks(&pool, &org).await;
-    assert!(stored.get("invoice").is_some());
-    assert_eq!(stored["time_entry"], mark);
+    assert!(marks(&pool, &org).await.get("invoice").is_some());
+    // The entry mark moves back to just before the failing entry.
+    assert_eq!(
+        stored_mark(&pool, &org, "time_entry").await,
+        failing - Duration::seconds(1)
+    );
     // The next pass reads entries from the entry mark, not in full: the
-    // unchanged entry 10 is not read again.
+    // failing entry again, but not the unchanged entry 10.
     let report = pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
-    assert_eq!(counts(&report, MirrorEntity::TimeEntry).skipped, 0);
+    let entries = counts(&report, MirrorEntity::TimeEntry);
+    assert_eq!((entries.errored, entries.skipped), (1, 0));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

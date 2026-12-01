@@ -32,9 +32,14 @@ impl Pass<'_> {
                     marks: &self.marks,
                     updated_at: user.updated_at,
                 };
-                count(&mut self.report, &mut counts, seen, result, || {
-                    format!("person {}", user.id)
-                });
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("person {}", user.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -64,9 +69,14 @@ impl Pass<'_> {
                     marks: &self.marks,
                     updated_at: source.updated_at,
                 };
-                count(&mut self.report, &mut counts, seen, result, || {
-                    format!("client {}", source.id)
-                });
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("client {}", source.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -97,9 +107,14 @@ impl Pass<'_> {
                     marks: &self.marks,
                     updated_at: source.updated_at,
                 };
-                count(&mut self.report, &mut counts, seen, result, || {
-                    format!("project {}", source.id)
-                });
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("project {}", source.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -127,9 +142,14 @@ impl Pass<'_> {
                     marks: &self.marks,
                     updated_at: source.updated_at,
                 };
-                count(&mut self.report, &mut counts, seen, result, || {
-                    format!("task {}", source.id)
-                });
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("task {}", source.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }

@@ -312,15 +312,20 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         }),
         None => None,
     };
-    // A step the last pass ran without storing its mark held it back; the
-    // report says why (errors, deferrals, a short read).
+    // A step the last pass ran held its mark when it stored none (a short
+    // read) or stored it before a failed or deferred record; the report says
+    // which.
     let held = |entity| {
         last_pass
             .as_ref()
             .and_then(|pass| pass.report.as_ref())
             .is_some_and(|report| {
                 report.counts(entity).is_some()
-                    && !report.watermarks.iter().any(|mark| mark.entity == entity)
+                    && report
+                        .watermarks
+                        .iter()
+                        .find(|mark| mark.entity == entity)
+                        .is_none_or(|mark| mark.held)
             })
     };
     let now = Utc::now();

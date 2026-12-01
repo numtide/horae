@@ -88,7 +88,8 @@ cut_over: Option<{ at, by, parity_run_id }>
 PR 4 returns the fields it can fill (`crates/types/src/harvest_mirror.rs`): `state`, `pause_reason`,
 `interval_secs`, `authority`, `enabled_at`, `last_pass` (with the pass report, below),
 `last_success_at`, `lag_secs`, `watermarks` (each with `age_secs` and `held`, true when the last pass
-ran the step without storing its mark; the pass report says why), `recent_errors`, `next_pass_at`,
+ran the step and stored its mark before a failed or deferred record, or kept the old one after a
+short read; the pass report says why), `recent_errors`, `next_pass_at`,
 `rate_limit_wait_until`, `clock_skew_secs` and `differences: [{ kind: member | manager | email | active, person_id, person_name, project_id, project_name, harvest_value, horae_value, seen_at }]`. The
 reconcile, parity and cutover fields arrive with their PRs. `rate_limit_wait_until` and
 `clock_skew_secs` come from the server's limiter for the connected account
