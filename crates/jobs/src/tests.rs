@@ -306,10 +306,110 @@ async fn an_exhausted_job_of_a_kind_without_a_handler_is_not_failed(pool: sqlx::
         .execute(&pool)
         .await
         .unwrap();
-    claim_registered(&pool, &registry(), "worker")
+    registry().cleanup(&pool).await.unwrap();
+    assert_eq!(row(&pool, id).await.status, "queued");
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn cleanup_ends_an_exhausted_job_whose_worker_died(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let id = insert_job(&pool, org_id, "echo", serde_json::json!({}), 1).await;
+    let registry = registry();
+    claim_registered(&pool, &registry, "dead-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query!(
+        "UPDATE horae_jobs SET lease_until = now() - interval '1 second' WHERE id = $1",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The claim leaves it to the cleanup, so an empty poll stays one statement.
+    assert!(
+        claim_registered(&pool, &registry, "worker")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(row(&pool, id).await.status, "running");
+    registry.cleanup(&pool).await.unwrap();
+    let ended = row(&pool, id).await;
+    assert_eq!(ended.status, "failed");
+    assert_eq!(
+        ended.last_error.as_deref(),
+        Some("Job attempt limit reached after interruption")
+    );
+    let outcomes: Vec<_> = attempts(&pool, id)
+        .await
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
+    assert_eq!(outcomes, [Some("interrupted".to_owned())]);
+}
+
+/// Keeps its succeeded runs for an hour.
+struct Brief;
+
+impl Handler for Brief {
+    fn kind(&self) -> &'static str {
+        "brief"
+    }
+
+    fn policy(&self) -> RetryPolicy {
+        RetryPolicy::default()
+    }
+
+    fn keep_succeeded(&self) -> Duration {
+        Duration::from_secs(3600)
+    }
+
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a JobContext,
+        _payload: serde_json::Value,
+    ) -> BoxFuture<'a, Result<Completed, JobError>> {
+        Box::pin(async {
+            Ok(Completed {
+                report: serde_json::json!({}),
+                processed_count: 0,
+            })
+        })
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn a_kind_keeps_its_succeeded_jobs_for_its_own_retention(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let finished = |kind: &'static str, status: &'static str, age: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = insert_job(&pool, org_id, kind, serde_json::json!({}), 1).await;
+            sqlx::query!(
+                "UPDATE horae_jobs SET status = $2, finished_at = now() - $3::interval WHERE id = $1",
+                id,
+                status,
+                age as _,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let expired = finished("brief", "succeeded", "61 minutes").await;
+    let recent = finished("brief", "succeeded", "59 minutes").await;
+    let failed = finished("brief", "failed", "2 days").await;
+    let other = finished("echo", "succeeded", "2 days").await;
+    let mut registry = registry();
+    registry.register(Brief);
+    registry.cleanup(&pool).await.unwrap();
+    let left = sqlx::query_scalar!("SELECT id FROM horae_jobs ORDER BY id")
+        .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(row(&pool, id).await.status, "queued");
+    assert_eq!(left, [recent, failed, other], "{expired} expired");
 }
 
 #[sqlx::test(migrator = "crate::MIGRATOR")]

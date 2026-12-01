@@ -5,12 +5,13 @@ use sqlx::PgPool;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::{Completed, Handler, Interrupted, JobContext, JobError, POLL, Registry, RetryPolicy};
+use crate::{
+    CLEANUP_EVERY, Completed, Handler, Interrupted, JobContext, JobError, POLL, Registry,
+    RetryPolicy,
+};
 
 /// `horae_job_attempts.error` holds at most this many bytes.
 const ATTEMPT_ERROR_BYTES: usize = 4096;
-
-const CLEANUP_EVERY: Duration = Duration::from_secs(60);
 
 pub struct Worker {
     stop: watch::Sender<bool>,
@@ -70,7 +71,8 @@ pub async fn run_worker(pool: &PgPool, registry: &Registry, mut stop: watch::Rec
     if let Err(error) = warn_unknown_kinds(pool, registry).await {
         tracing::warn!(%error, "durable job kinds could not be listed");
     }
-    // Retention scans the jobs table, so it runs once a minute, not before every claim.
+    // Retention and the end of exhausted jobs scan the jobs table, so they run
+    // once a minute, not before every claim.
     let mut cleaned: Option<std::time::Instant> = None;
     while !*stop.borrow() && stop.has_changed().is_ok() {
         if cleaned.is_none_or(|at| at.elapsed() >= CLEANUP_EVERY) {
@@ -145,16 +147,11 @@ pub async fn claim(pool: &PgPool, worker_id: &str) -> anyhow::Result<Option<Clai
     claim_kinds(pool, worker_id, None, &[]).await
 }
 
-/// `kinds` limits the claim to those kinds (all when `None`), and
-/// `stale_secs[i]` is the stale limit of `kinds[i]`.
-async fn claim_kinds(
-    pool: &PgPool,
-    worker_id: &str,
-    kinds: Option<&[String]>,
-    stale_secs: &[i32],
-) -> anyhow::Result<Option<ClaimedJob>> {
-    // An attempt whose worker died before finishing ends as `interrupted`,
-    // whether its job ends here or is claimed again below.
+/// Ends the jobs of `kinds` that have no attempt left or
+/// are being cancelled, once nobody holds their lease: their last worker died.
+/// That attempt ends as `interrupted`. The claim never takes such a job, so
+/// running this once a minute only delays when it shows as ended.
+pub(crate) async fn end_exhausted(pool: &PgPool, kinds: &[String]) -> anyhow::Result<()> {
     sqlx::query!(
         r#"WITH ended AS (
              UPDATE horae_jobs
@@ -165,7 +162,7 @@ async fn claim_kinds(
                         ELSE COALESCE(last_error, 'Job attempt limit reached after interruption') END
               WHERE (attempts >= max_attempts OR cancellation_requested)
                 AND (status = 'queued' OR (status = 'running' AND lease_until < now()))
-                AND ($1::text[] IS NULL OR kind = ANY($1))
+                AND kind = ANY($1)
           RETURNING id
            )
            UPDATE horae_job_attempts a SET outcome = 'interrupted'
@@ -174,8 +171,19 @@ async fn claim_kinds(
     )
     .execute(pool)
     .await?;
+    Ok(())
+}
+
+/// `kinds` limits the claim to those kinds (all when `None`), and
+/// `stale_secs[i]` is the stale limit of `kinds[i]`.
+async fn claim_kinds(
+    pool: &PgPool,
+    worker_id: &str,
+    kinds: Option<&[String]>,
+    stale_secs: &[i32],
+) -> anyhow::Result<Option<ClaimedJob>> {
     let claim_token = Uuid::now_v7();
-    let mut tx = pool.begin().await?;
+    // One statement, so an empty poll is one round trip and no transaction.
     let row = sqlx::query!(
         r#"WITH candidate AS (
              SELECT id,
@@ -189,47 +197,50 @@ async fn claim_kinds(
               ORDER BY priority DESC, available_at, created_at
               FOR UPDATE SKIP LOCKED
               LIMIT 1
+           ),
+           claimed AS (
+             UPDATE horae_jobs j
+                SET status = 'running', attempts = j.attempts + 1,
+                    stale_after_secs = candidate.stale, heartbeat_at = now(),
+                    lease_until = now() + candidate.stale * interval '1 second',
+                    worker_id = $1, claim_token = $2,
+                    started_at = COALESCE(j.started_at, now()), updated_at = now()
+               FROM candidate
+              WHERE j.id = candidate.id
+          RETURNING j.id, j.org_id, j.kind, j.payload, j.attempts, j.stale_after_secs
+           ),
+           -- A reclaimed job's previous attempt lost its worker.
+           interrupted AS (
+             UPDATE horae_job_attempts a SET outcome = 'interrupted'
+               FROM claimed WHERE a.job_id = claimed.id AND a.outcome IS NULL
+          RETURNING a.id
+           ),
+           opened AS (
+             -- Numbered across manual retries, which restart the job's attempt
+             -- budget. The filter reads `interrupted` to close the previous
+             -- attempt first: `horae_job_attempts_open_idx` allows one open.
+             INSERT INTO horae_job_attempts (id, org_id, job_id, attempt, worker_id, started_at)
+             SELECT $5, claimed.org_id, claimed.id,
+                    (SELECT COALESCE(max(attempt), 0) + 1 FROM horae_job_attempts
+                      WHERE job_id = claimed.id),
+                    $1, now()
+               FROM claimed
+              WHERE (SELECT count(*) FROM interrupted) >= 0
            )
-           UPDATE horae_jobs j
-              SET status = 'running', attempts = j.attempts + 1,
-                  stale_after_secs = candidate.stale, heartbeat_at = now(),
-                  lease_until = now() + candidate.stale * interval '1 second',
-                  worker_id = $1, claim_token = $2,
-                  started_at = COALESCE(j.started_at, now()), updated_at = now()
-             FROM candidate
-            WHERE j.id = candidate.id
-        RETURNING j.id, j.org_id, j.kind, j.payload, j.attempts, j.stale_after_secs"#,
+           SELECT id AS "id!", org_id AS "org_id!", kind AS "kind!", payload AS "payload!",
+                  attempts AS "attempts!", stale_after_secs AS "stale_after_secs!"
+             FROM claimed"#,
         worker_id,
         claim_token,
         kinds,
         stale_secs,
+        Uuid::now_v7(),
     )
-    .fetch_optional(&mut *tx)
+    .fetch_optional(pool)
     .await?;
     let Some(row) = row else {
-        tx.commit().await?;
         return Ok(None);
     };
-    // A reclaimed job's previous attempt lost its worker.
-    sqlx::query!(
-        "UPDATE horae_job_attempts SET outcome = 'interrupted' WHERE job_id = $1 AND outcome IS NULL",
-        row.id,
-    )
-    .execute(&mut *tx)
-    .await?;
-    // Numbered across manual retries, which restart the job's attempt budget.
-    sqlx::query!(
-        r#"INSERT INTO horae_job_attempts (id, org_id, job_id, attempt, worker_id, started_at)
-           SELECT $1, $2, $3, COALESCE(max(attempt), 0) + 1, $4, now()
-             FROM horae_job_attempts WHERE job_id = $3"#,
-        Uuid::now_v7(),
-        row.org_id,
-        row.id,
-        worker_id,
-    )
-    .execute(&mut *tx)
-    .await?;
-    tx.commit().await?;
     Ok(Some(ClaimedJob {
         id: row.id,
         org_id: row.org_id,

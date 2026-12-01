@@ -35,6 +35,11 @@ pub use worker::{Worker, claim_registered, run_claimed, spawn};
 const HEARTBEAT: Duration = Duration::from_secs(15);
 /// How often idle workers and consumers look for work.
 pub const POLL: Duration = Duration::from_secs(2);
+/// How often retention runs and stale exhausted jobs are ended.
+const CLEANUP_EVERY: Duration = Duration::from_secs(60);
+/// How long finished jobs are kept, unless their kind keeps succeeded ones
+/// for less ([`Handler::keep_succeeded`]).
+const RETENTION: Duration = Duration::from_secs(30 * 24 * 3600);
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -117,8 +122,15 @@ pub trait Handler: Send + Sync + 'static {
         payload: serde_json::Value,
     ) -> BoxFuture<'a, Result<Completed, JobError>>;
 
+    /// How long a succeeded job of this kind is kept. Failed and cancelled
+    /// jobs are kept 30 days, and so are succeeded ones of a kind that asks
+    /// for longer.
+    fn keep_succeeded(&self) -> Duration {
+        RETENTION
+    }
+
     /// Retention of what the kind keeps beside its jobs, run by the worker
-    /// before it deletes expired jobs.
+    /// once a minute.
     fn cleanup<'a>(&'a self, _pool: &'a sqlx::PgPool) -> BoxFuture<'a, anyhow::Result<()>> {
         Box::pin(async { Ok(()) })
     }
@@ -159,11 +171,35 @@ impl Registry {
             .unzip()
     }
 
-    async fn cleanup(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
+    /// The worker's once-a-minute upkeep of the registry's kinds: each
+    /// handler's own cleanup, the end of exhausted jobs whose last attempt
+    /// lost its worker, and the removal of succeeded jobs kept for less than
+    /// 30 days. Removal after 30 days, for every kind, is [`cleanup`]'s.
+    pub async fn cleanup(&self, pool: &sqlx::PgPool) -> anyhow::Result<()> {
         for handler in self.handlers.values() {
             handler.cleanup(pool).await?;
         }
-        cleanup(pool).await
+        let (kinds, _) = self.claimable();
+        worker::end_exhausted(pool, &kinds).await?;
+        let (short, secs): (Vec<String>, Vec<i32>) = self
+            .handlers
+            .iter()
+            .filter(|(_, handler)| handler.keep_succeeded() < RETENTION)
+            // Under 30 days, so it fits.
+            .map(|(kind, handler)| (kind.to_string(), handler.keep_succeeded().as_secs() as i32))
+            .unzip();
+        if !short.is_empty() {
+            sqlx::query!(
+                r#"DELETE FROM horae_jobs j USING unnest($1::text[], $2::int[]) AS k(kind, secs)
+                    WHERE j.kind = k.kind AND j.status = 'succeeded'
+                      AND j.finished_at < now() - k.secs * interval '1 second'"#,
+                &short,
+                &secs,
+            )
+            .execute(pool)
+            .await?;
+        }
+        Ok(())
     }
 }
 
@@ -351,7 +387,7 @@ pub async fn cancel<'e, E: sqlx::PgExecutor<'e>>(
 }
 
 /// Deletes finished jobs after 30 days, and closes attempts their job
-/// outlived.
+/// outlived. The scheduler's leader runs it once a minute, for every kind.
 pub async fn cleanup(pool: &sqlx::PgPool) -> anyhow::Result<()> {
     // A worker without attempt records (an older binary during a rolling
     // upgrade) can finish a job whose open attempt another worker began.

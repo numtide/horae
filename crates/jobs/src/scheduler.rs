@@ -17,7 +17,7 @@ use tokio::sync::watch;
 use uuid::Uuid;
 
 use crate::{
-    BoxFuture, Enqueue, EnqueueError, Enqueued, Worker,
+    BoxFuture, CLEANUP_EVERY, Enqueue, EnqueueError, Enqueued, Worker,
     schedule::{Cadence, next_due},
 };
 
@@ -67,11 +67,19 @@ pub(crate) fn spawn_ticking(
     let task = tokio::spawn(async move {
         let mut lock: Option<PgConnection> = None;
         let mut leads = false;
+        let mut cleaned: Option<std::time::Instant> = None;
         while !*stopped.borrow() && stopped.has_changed().is_ok() {
             leads = lead(&pool, &mut lock, leads).await;
             leading.send_replace(leads);
             if leads && let Err(error) = fire_due(&pool, zones.as_ref(), Utc::now()).await {
                 tracing::warn!(%error, "job scheduler tick failed");
+            }
+            // Retention of every kind, by one instance rather than every worker.
+            if leads && cleaned.is_none_or(|at| at.elapsed() >= CLEANUP_EVERY) {
+                cleaned = Some(std::time::Instant::now());
+                if let Err(error) = crate::cleanup(&pool).await {
+                    tracing::warn!(%error, "durable job cleanup failed");
+                }
             }
             tokio::select! {
                 _ = stopped.changed() => break,
