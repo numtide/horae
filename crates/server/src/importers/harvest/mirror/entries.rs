@@ -4,12 +4,16 @@
 //! An entry whose project, task, client or person has no provenance yet is
 //! deferred, not created from the entry's embedded names as an import would:
 //! Harvest created that parent after the pass read its step, and the next
-//! pass reads both. A running timer is deferred too. Either holds the
-//! watermark back, so the entry is read again (T030).
+//! pass reads both, so the deferral holds the watermark (T030). Once the
+//! parent's step has read past the entry, the parent failed or was removed
+//! in Horae and the entry is an error instead (`super::count`).
+//!
+//! A running timer is counted and left alone without holding anything:
+//! stopping it changes its hours in Harvest, which moves it past the mark.
 
 use std::collections::HashSet;
 
-use chrono::{DateTime, Utc};
+use chrono::Utc;
 use horae_core::importers::harvest::types::{EntityType, ImportMode, SourceKind};
 use uuid::Uuid;
 
@@ -19,20 +23,19 @@ use crate::models::harvest_mirror::{MirrorEntity, MirrorEntityCounts};
 use super::super::api_source::{ApiSource, ApiTimeEntry, ApiUser, HarvestData, RowLookup};
 use super::super::report::ImportReport;
 use super::super::resolve::OrgDefaults;
-use super::{MARGIN, Pass, fold};
+use super::{Applied, EntryRead, Pass, Seen, count, fold};
 
 impl Pass<'_> {
-    /// `invoice_mark` is set when the invoice step left its mark to this
-    /// step: every entry is then read, and the mark stored after them.
-    pub(super) async fn time_entries(
-        &mut self,
-        invoice_mark: Option<DateTime<Utc>>,
-    ) -> Result<(), ApiImportError> {
+    /// Reads every entry when the invoice step asks for it, and then stores
+    /// the invoice mark it left once the read has paged through every entry,
+    /// whatever its record errors: those stay behind the entry mark.
+    pub(super) async fn time_entries(&mut self, read: EntryRead) -> Result<(), ApiImportError> {
         let entity = MirrorEntity::TimeEntry;
         let started = Utc::now();
-        let since = match invoice_mark {
-            Some(_) => None,
-            None => self.since(entity),
+        let since = if read.in_full {
+            None
+        } else {
+            self.since(entity)
         };
         let mut counts = MirrorEntityCounts::new(entity);
         let mut fetch = self.harvest.fetch::<ApiTimeEntry>("time_entries", since)?;
@@ -41,10 +44,26 @@ impl Pass<'_> {
             let parents = parents(&mut tx, self.org_id, &page)
                 .await
                 .map_err(anyhow::Error::from)?;
-            let (ready, waiting): (Vec<ApiTimeEntry>, Vec<ApiTimeEntry>) = page
-                .into_iter()
-                .partition(|entry| !entry.is_running && parents.know(entry));
-            counts.deferred += waiting.len() as u64;
+            let mut ready = Vec::with_capacity(page.len());
+            for entry in page {
+                if entry.is_running {
+                    counts.running += 1;
+                } else if let Some((parent, id)) = parents.missing(&entry) {
+                    let seen = Seen {
+                        marks: &self.marks,
+                        updated_at: entry.updated_at,
+                    };
+                    count(
+                        &mut self.report,
+                        &mut counts,
+                        seen,
+                        Ok(Applied::Deferred(parent, id)),
+                        || format!("time_entry {}", entry.id),
+                    );
+                } else {
+                    ready.push(entry);
+                }
+            }
             let data = HarvestData {
                 users: parents.users,
                 ..HarvestData::default()
@@ -72,12 +91,12 @@ impl Pass<'_> {
             );
         }
         self.harvest.finish(fetch).await?;
-        let complete = counts.errored == 0 && counts.deferred == 0;
+        let paged_through = self.harvest.short.is_none();
         self.finish_step(counts, started).await?;
-        if let Some(mark) = invoice_mark
-            && complete
+        if let Some(mark) = read.invoice_mark
+            && paged_through
         {
-            self.save_mark(MirrorEntity::Invoice, mark - MARGIN).await?;
+            self.save_mark(MirrorEntity::Invoice, mark).await?;
         }
         Ok(())
     }
@@ -91,15 +110,20 @@ struct Parents {
 }
 
 impl Parents {
-    fn know(&self, entry: &ApiTimeEntry) -> bool {
-        let has = |kind: &str, id: i64| self.known.contains(&(kind.to_owned(), id));
-        has("project", entry.project.id)
-            && has("task", entry.task.id)
-            && has("person", entry.user.id)
-            && entry
-                .client
-                .as_ref()
-                .is_none_or(|client| has("client", client.id))
+    /// The first parent of `entry` Horae does not have.
+    fn missing(&self, entry: &ApiTimeEntry) -> Option<(MirrorEntity, i64)> {
+        let client = entry
+            .client
+            .as_ref()
+            .map(|client| (MirrorEntity::Client, client.id));
+        client
+            .into_iter()
+            .chain([
+                (MirrorEntity::Project, entry.project.id),
+                (MirrorEntity::Task, entry.task.id),
+                (MirrorEntity::Person, entry.user.id),
+            ])
+            .find(|(kind, id)| !self.known.contains(&(kind.as_str().to_owned(), *id)))
     }
 }
 

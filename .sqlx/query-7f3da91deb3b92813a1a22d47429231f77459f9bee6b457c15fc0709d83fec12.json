@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT harvest_value, horae_value FROM harvest_mirror_differences\n          WHERE org_id = $1 AND kind = 'member'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "harvest_value",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "horae_value",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "7f3da91deb3b92813a1a22d47429231f77459f9bee6b457c15fc0709d83fec12"
+}

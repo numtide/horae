@@ -15,6 +15,7 @@ fn client(cfg: &HarvestConfig) -> OAuthClient<'_> {
         client_id: &cfg.client_id,
         client_secret: &cfg.client_secret,
         redirect_url: &cfg.redirect_url,
+        id_host: &cfg.id_host,
     }
 }
 

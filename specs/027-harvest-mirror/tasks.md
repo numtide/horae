@@ -78,7 +78,7 @@ ______________________________________________________________________
 - [x] T040 [US2] `ops::harvest_mirror::{enable, pause, resume, run_pass, set_interval, status}` (contracts/mirror.md) with audit entries; enable checks a completed full import and spec 026's delivery 2 migration, creates the schedules and enqueues a first pass (the pass schedule only; delivery 2 is a migration every schema has, contracts/mirror.md)
 - [x] T041 [US2] Refuse manual imports and account switches while the mirror is on or paused (FR-018), in `start_harvest_*` and `account_switch`
 - [x] T042 [US2] `HORAE_HARVEST_MIRROR` in `config.rs`; register the mirror kinds only when set
-- [ ] T043 [US2] Regenerate `.sqlx/`; quickstart section 2 tests pass
+- [x] T043 [US2] Regenerate `.sqlx/`; quickstart section 2 tests pass
 
 ## Phase 5: PR 5, deletions reconciliation (US6)
 

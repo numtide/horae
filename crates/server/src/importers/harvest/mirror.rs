@@ -256,6 +256,7 @@ async fn in_session(
             http: Some(http),
             access: connection.access_token,
             account: connection.account_id,
+            short: None,
         },
         marks: connection.watermark,
         scope,
@@ -273,14 +274,22 @@ struct Harvest {
     http: Option<ApiHttp>,
     access: String,
     account: String,
+    /// Set when the last fetch received fewer records than Harvest said it
+    /// had: a page may have shifted under a deletion, so its step holds its
+    /// mark.
+    short: Option<String>,
 }
 
 /// One collection's pages, read on a blocking thread one page ahead of the
 /// step applying them.
 struct Fetch<T> {
     pages: mpsc::Receiver<Vec<T>>,
-    producer: tokio::task::JoinHandle<(ApiHttp, anyhow::Result<()>)>,
+    producer: tokio::task::JoinHandle<(ApiHttp, anyhow::Result<Option<String>>)>,
 }
+
+/// How far Harvest's clock may be from Horae's before marks stop moving: the
+/// margin covers less than its 5 minutes beyond it (research R-2).
+const MAX_SKEW_SECS: i64 = 120;
 
 impl Harvest {
     fn fetch<T: DeserializeOwned + Send + 'static>(
@@ -295,17 +304,27 @@ impl Harvest {
         let (send, pages) = mpsc::channel(1);
         let (access, account) = (self.access.clone(), self.account.clone());
         let producer = tokio::task::spawn_blocking(move || {
-            let result = http.pages::<T>(
-                &access,
-                &account,
-                collection,
-                since,
-                || send.is_closed(),
-                |page| {
-                    send.blocking_send(page)
-                        .map_err(|_| anyhow::anyhow!("Harvest mirror pass cancelled"))
-                },
-            );
+            let mut received = 0u64;
+            let result = http.cursor(collection, since).and_then(|mut cursor| {
+                http.pages_from::<T>(
+                    &access,
+                    &account,
+                    collection,
+                    &mut cursor,
+                    || send.is_closed(),
+                    |page, _| {
+                        received += page.len() as u64;
+                        send.blocking_send(page)
+                            .map_err(|_| anyhow::anyhow!("Harvest mirror pass cancelled"))
+                    },
+                )?;
+                Ok(cursor
+                    .total()
+                    .filter(|&total| received < total)
+                    .map(|total| {
+                        format!("received {received} of the {total} {collection} Harvest listed")
+                    }))
+            });
             (http, result)
         });
         Ok(Fetch { pages, producer })
@@ -319,7 +338,17 @@ impl Harvest {
             .await
             .map_err(|e| anyhow::anyhow!("Harvest HTTP task failed: {e}"))?;
         self.http = Some(http);
-        result
+        // A step may read twice (task assignments, then projects): keep the
+        // first shortfall for the step to report.
+        if let Some(short) = result? {
+            self.short.get_or_insert(short);
+        }
+        Ok(())
+    }
+
+    /// Harvest's clock minus ours, from the last response.
+    fn skew_secs(&self) -> Option<i64> {
+        self.http.as_ref()?.clock_skew_secs(&self.account)
     }
 
     /// Every page of a collection, for the small ones a step needs whole.
@@ -364,8 +393,8 @@ pub(super) enum Applied {
     Created,
     Updated,
     Skipped,
-    /// Waits for a parent this pass has not seen: read again next pass.
-    Deferred,
+    /// Waits for this parent, which Horae does not have: see [`count`].
+    Deferred(MirrorEntity, i64),
 }
 
 impl<'c> Pass<'c> {
@@ -376,8 +405,8 @@ impl<'c> Pass<'c> {
         self.tasks().await?;
         self.task_assignments().await?;
         self.user_assignments().await?;
-        let invoice_mark = self.invoices().await?;
-        self.time_entries(invoice_mark).await?;
+        let read = self.invoices().await?;
+        self.time_entries(read).await?;
         self.unsupported(MirrorEntity::Expense, "expenses").await?;
         self.unsupported(MirrorEntity::Estimate, "estimates")
             .await?;
@@ -399,12 +428,21 @@ impl<'c> Pass<'c> {
     }
 
     /// Ends a step: stores its counts and, when nothing held it back, its
-    /// watermark.
+    /// watermark. A short read holds it as an error does.
     async fn finish_step(
         &mut self,
-        counts: MirrorEntityCounts,
+        mut counts: MirrorEntityCounts,
         started: DateTime<Utc>,
     ) -> anyhow::Result<()> {
+        if let Some(reason) = self.harvest.short.take() {
+            counts.errored += 1;
+            error(
+                &mut self.report,
+                counts.entity,
+                counts.entity.as_str().into(),
+                reason,
+            );
+        }
         if counts.errored == 0 && counts.deferred == 0 {
             self.save_mark(counts.entity, started - MARGIN).await?;
         }
@@ -412,7 +450,22 @@ impl<'c> Pass<'c> {
         Ok(())
     }
 
+    /// Stores a watermark, unless Harvest's clock is too far from Horae's for
+    /// the margin to cover: then the pass fails and the marks stay.
     async fn save_mark(&mut self, entity: MirrorEntity, at: DateTime<Utc>) -> anyhow::Result<()> {
+        if let Some(skew) = self
+            .harvest
+            .skew_secs()
+            .filter(|skew| skew.abs() > MAX_SKEW_SECS)
+        {
+            anyhow::bail!(
+                "Harvest's clock is {skew} s from Horae's; watermarks stay where they are until \
+                 the two agree within {MAX_SKEW_SECS} s"
+            );
+        }
+        if let Some(marks) = self.marks.as_object_mut() {
+            marks.insert(entity.as_str().into(), at.to_rfc3339().into());
+        }
         sqlx::query!(
             "UPDATE harvest_credentials
                 SET synced_watermark = synced_watermark || jsonb_build_object($2::text, $3::text)
@@ -423,7 +476,12 @@ impl<'c> Pass<'c> {
         )
         .execute(&mut *self.conn)
         .await?;
-        self.report.watermarks.push(MirrorWatermark { entity, at });
+        self.report.watermarks.push(MirrorWatermark {
+            entity,
+            at,
+            age_secs: None,
+            held: false,
+        });
         Ok(())
     }
 
@@ -486,9 +544,10 @@ impl<'c> Pass<'c> {
     /// Without an invoice mark, the entries are read in full, as an import
     /// reads them (`api_source::entry_scan`): the invoice code drops the mark
     /// when an invoice voided in Horae comes back, and only a full read links
-    /// its time again. Returns the invoice step's start in that case, for the
-    /// entry step to store as the invoice mark once it has read everything.
-    async fn invoices(&mut self) -> Result<Option<DateTime<Utc>>, ApiImportError> {
+    /// its time again. The entry step then stores the invoice mark, once it
+    /// has paged through every entry, and only if no invoice errored: an
+    /// errored invoice must be read again.
+    async fn invoices(&mut self) -> Result<EntryRead, ApiImportError> {
         let entity = MirrorEntity::Invoice;
         let started = Utc::now();
         self.seed_cache().await?;
@@ -530,21 +589,54 @@ impl<'c> Pass<'c> {
         .fetch_one(&mut *self.conn)
         .await
         .map_err(anyhow::Error::from)?;
-        let entries_in_full = stored.get(entity.as_str()).is_none();
-        if entries_in_full && counts.errored == 0 {
-            // Stored by the entry step, once it has read every entry.
-            self.report.entities.push(counts);
-        } else {
+        if stored.get(entity.as_str()).is_some() {
             self.finish_step(counts, started).await?;
+            return Ok(EntryRead {
+                in_full: false,
+                invoice_mark: None,
+            });
         }
-        Ok(entries_in_full.then_some(started))
+        if let Some(reason) = self.harvest.short.take() {
+            counts.errored += 1;
+            error(&mut self.report, entity, entity.as_str().into(), reason);
+        }
+        let clean = counts.errored == 0 && counts.deferred == 0;
+        self.report.entities.push(counts);
+        Ok(EntryRead {
+            in_full: true,
+            invoice_mark: clean.then_some(started - MARGIN),
+        })
     }
 }
 
+/// How the entry step reads, as the invoice step leaves it.
+pub(super) struct EntryRead {
+    /// Every entry, whatever the entry mark.
+    in_full: bool,
+    /// Stored once that full read has paged through every entry.
+    invoice_mark: Option<DateTime<Utc>>,
+}
+
+/// What a record is checked against when it is counted.
+#[derive(Clone, Copy)]
+pub(super) struct Seen<'a> {
+    /// The watermarks as this pass has advanced them.
+    pub marks: &'a serde_json::Value,
+    /// The record's Harvest version.
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
 /// Counts one record's outcome; a failure is reported with `location`.
+///
+/// A record waiting for a parent Horae does not have is deferred while the
+/// parent may be newer than its step's mark: Harvest created it after the
+/// step read. Once the parent's mark is past the record, the parent should
+/// have been read before it, so it errored or was removed in Horae: the
+/// record is an error, shown as one, rather than a wait that never ends.
 fn count(
     report: &mut MirrorPassReport,
     counts: &mut MirrorEntityCounts,
+    seen: Seen<'_>,
     result: Result<Applied, super::resolve::RowFailure>,
     location: impl FnOnce() -> String,
 ) {
@@ -552,11 +644,36 @@ fn count(
         Ok(Applied::Created) => counts.created += 1,
         Ok(Applied::Updated) => counts.updated += 1,
         Ok(Applied::Skipped) => counts.skipped += 1,
-        Ok(Applied::Deferred) => counts.deferred += 1,
+        Ok(Applied::Deferred(parent, id)) => {
+            let missing = format!("{} {id} is not in Horae", parent.as_str());
+            let read_past = mark(seen.marks, parent)
+                .zip(seen.updated_at)
+                .is_some_and(|(mark, updated_at)| mark > updated_at);
+            if read_past {
+                counts.errored += 1;
+                let reason = format!("{missing}: it failed or was removed there");
+                error(report, counts.entity, location(), reason);
+            } else {
+                counts.deferred += 1;
+                defer(report, counts.entity, location(), format!("{missing} yet"));
+            }
+        }
         Err(failure) => {
             counts.errored += 1;
             error(report, counts.entity, location(), failure.reason);
         }
+    }
+}
+
+fn defer(report: &mut MirrorPassReport, entity: MirrorEntity, location: String, reason: String) {
+    if report.deferred.len() < MirrorPassReport::ERRORS_KEPT {
+        report.deferred.push(MirrorRecordError {
+            entity,
+            location,
+            reason,
+        });
+    } else {
+        report.omitted_deferred += 1;
     }
 }
 
