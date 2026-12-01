@@ -16,6 +16,7 @@ pub mod credentials;
 pub mod csv_source;
 pub mod ids;
 mod invoices;
+pub mod mirror;
 pub mod oauth;
 mod parents;
 pub mod provenance;

@@ -156,8 +156,12 @@ rotation) or `all`.
 
 ### Reports
 
-A pass's `report` is the importer's `ImportReport` with one summary per entity (created, updated,
-skipped, unsupported, errored) and the watermarks it advanced. A reconciliation's report counts
+A pass's `report` is a `MirrorPassReport` (`crates/types/src/harvest_mirror.rs`): `scope`, one entry
+per entity in pass order (created, updated, skipped, unsupported, deferred, errored), the watermarks
+it advanced, the first 50 record errors (`entity`, `location`, `reason`) and the count past them,
+and `idle` when the pass found the mirror off or paused and did nothing. `deferred` records wait
+for a parent the pass has not read yet, or are running timers; they hold the watermark back without
+being errors. A reconciliation's report counts
 removed, archived and kept records per entity. A parity job's report is the run's counts and its run
 id. All stay under the existing 16 KiB report budget; detail goes to the error chunks (pass,
 reconciliation) or to `harvest_parity_findings`.

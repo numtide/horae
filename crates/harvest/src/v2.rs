@@ -35,6 +35,44 @@ pub struct ApiProject {
     pub starts_on: Option<NaiveDate>,
     pub ends_on: Option<NaiveDate>,
     pub updated_at: Option<DateTime<Utc>>,
+    /// `Project`, `Tasks`, `People` or `none`: which rate bills the time.
+    #[serde(default)]
+    pub bill_by: Option<String>,
+    /// The project's rate, used when it bills by project.
+    #[serde(default)]
+    pub hourly_rate: Option<serde_json::Number>,
+}
+
+/// A task on a project (`/v2/task_assignments`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiTaskAssignment {
+    pub id: i64,
+    pub project: ApiRef,
+    pub task: ApiRef,
+    #[serde(default = "yes")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub billable: bool,
+    pub hourly_rate: Option<serde_json::Number>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// A person on a project (`/v2/user_assignments`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiUserAssignment {
+    pub id: i64,
+    pub project: ApiRef,
+    pub user: ApiRef,
+    #[serde(default = "yes")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub is_project_manager: bool,
+    #[serde(default = "yes")]
+    pub use_default_rates: bool,
+    pub hourly_rate: Option<serde_json::Number>,
+    /// Hours.
+    pub budget: Option<serde_json::Number>,
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -64,6 +102,8 @@ pub struct ApiUser {
     pub last_name: String,
     #[serde(default = "yes")]
     pub is_active: bool,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl ApiUser {

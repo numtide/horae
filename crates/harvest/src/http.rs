@@ -11,8 +11,11 @@ use url::Url;
 
 use crate::Error;
 
+pub mod limiter;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_server;
+
+use limiter::{Bucket, Limiters};
 
 const API_BASE: &str = "https://api.harvestapp.com/v2/";
 const PER_PAGE: usize = 100;
@@ -68,6 +71,7 @@ pub struct ApiHttp {
     base: Url,
     interval: Duration,
     last_request: Option<Instant>,
+    limiters: Limiters,
 }
 
 impl ApiHttp {
@@ -83,6 +87,7 @@ impl ApiHttp {
             base: Url::parse(API_BASE)?,
             interval: REQUEST_INTERVAL,
             last_request: None,
+            limiters: Limiters::shared(),
         })
     }
 
@@ -91,7 +96,18 @@ impl ApiHttp {
         assert_eq!(base.host_str(), Some("127.0.0.1"));
         let mut client = Self::new().unwrap();
         client.base = base;
+        // Tests run in parallel against their own servers; the process-wide
+        // limits would make them wait for each other.
+        client.limiters = Limiters::default();
         client
+    }
+
+    /// Shares `limiters` with other clients, as production clients share
+    /// [`Limiters::shared`].
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn with_limiters(mut self, limiters: Limiters) -> Self {
+        self.limiters = limiters;
+        self
     }
 
     pub fn pages<T: DeserializeOwned>(
@@ -118,7 +134,16 @@ impl ApiHttp {
         ensure!(
             matches!(
                 collection,
-                "clients" | "projects" | "tasks" | "users" | "invoices" | "time_entries"
+                "clients"
+                    | "projects"
+                    | "tasks"
+                    | "users"
+                    | "invoices"
+                    | "time_entries"
+                    | "task_assignments"
+                    | "user_assignments"
+                    | "expenses"
+                    | "estimates"
             ),
             "unsupported Harvest collection"
         );
@@ -209,11 +234,12 @@ impl ApiHttp {
         account: &str,
         cancelled: &impl Fn() -> bool,
     ) -> anyhow::Result<Vec<u8>> {
+        let limiter = self.limiters.account(account);
         for attempt in 1..=6 {
             if let Some(last) = self.last_request {
                 wait(self.interval.saturating_sub(last.elapsed()), cancelled)?;
             }
-            ensure!(!cancelled(), "Harvest import cancelled");
+            limiter.acquire(Bucket::of(url.path()), cancelled)?;
             self.last_request = Some(Instant::now());
             let response = self
                 .agent
@@ -225,6 +251,7 @@ impl ApiHttp {
                 .call();
             match response {
                 Ok(response) => {
+                    limiter.note_date(response.header("Date"));
                     ensure!(
                         response.status() == 200,
                         "unexpected Harvest response status"
@@ -249,7 +276,12 @@ impl ApiHttp {
                         )
                         .into());
                     }
-                    wait(delay, cancelled)?;
+                    if response.status() == 429 {
+                        // Every client of the account waits, not only this one.
+                        limiter.pause(delay);
+                    } else {
+                        wait(delay, cancelled)?;
+                    }
                 }
                 Err(ureq::Error::Status(401, _)) => {
                     return Err(Error::Unauthorized.into());
@@ -634,6 +666,79 @@ mod tests {
             );
             assert_eq!(server.requests.lock().unwrap().len(), 1);
         }
+    }
+
+    #[test]
+    fn a_429_pauses_the_account_for_retry_after_and_reports_the_wait() {
+        let mut count = 0;
+        let server = Server::start(move |_| {
+            count += 1;
+            if count == 1 {
+                Response {
+                    status: 429,
+                    headers: vec![("Retry-After", "3".into())],
+                    body: vec![],
+                }
+            } else {
+                Response::json(json!({"clients":[1], "links":{"next":null}}))
+            }
+        });
+        let limiters = Limiters::default();
+        let mut http = ApiHttp::local(server.base.clone()).with_limiters(limiters.clone());
+        let started = Instant::now();
+        let worker = std::thread::spawn(move || {
+            http.pages::<u64>("token", "account", "clients", None, || false, |_| Ok(()))
+        });
+        let limiter = limiters.account("account");
+        let reported = loop {
+            if let Some(until) = limiter.paused_until() {
+                break until;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(2),
+                "no wait reported"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let left = (reported - Utc::now()).num_milliseconds();
+        assert!((2_000..=3_000).contains(&left), "{left} ms");
+        worker.join().unwrap().unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(3));
+        assert_eq!(server.requests.lock().unwrap().len(), 2);
+        assert_eq!(limiter.paused_until(), None);
+    }
+
+    #[test]
+    fn every_request_takes_a_slot_of_its_account() {
+        let server =
+            Server::start(|_| Response::json(json!({"clients":[1], "links":{"next":null}})));
+        let limiters = Limiters::default();
+        let mut http = ApiHttp::local(server.base.clone()).with_limiters(limiters.clone());
+        http.interval = Duration::ZERO;
+        let blocked =
+            limiter::Limiter::new((1, Duration::from_secs(60)), (1, Duration::from_secs(60)));
+        blocked.acquire(Bucket::General, &|| false).unwrap();
+        // The account's only slot is taken: the request waits, and cancels.
+        let cancelled = std::cell::Cell::new(0);
+        limiters.insert("busy", std::sync::Arc::new(blocked));
+        let error = http
+            .pages::<u64>(
+                "token",
+                "busy",
+                "clients",
+                None,
+                || {
+                    cancelled.set(cancelled.get() + 1);
+                    cancelled.get() > 3
+                },
+                |_| Ok(()),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("cancelled"));
+        assert!(server.requests.lock().unwrap().is_empty());
+        http.pages::<u64>("token", "free", "clients", None, || false, |_| Ok(()))
+            .unwrap();
+        assert_eq!(server.requests.lock().unwrap().len(), 1);
     }
 
     #[test]

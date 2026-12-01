@@ -1,0 +1,408 @@
+//! Turning the Harvest mirror on, pausing, resuming and passes on demand, for
+//! administrators only (contracts/mirror.md). Each change writes the audit
+//! log. Passes themselves run as jobs under the authority of the
+//! administrator who turned the mirror on or resumed it (FR-017).
+
+use chrono::{DateTime, Utc};
+use uuid::Uuid;
+
+use super::{Actor, Done, OpError, Tx};
+use crate::importers::harvest::account_switch;
+use crate::importers::harvest::mirror::{self, differences, job};
+use crate::models::harvest_mirror::{
+    MirrorAuthority, MirrorDifference, MirrorEntity, MirrorJobError, MirrorLastPass, MirrorState,
+    MirrorStatus, MirrorWatermark, PassScope, PauseReason,
+};
+
+const SWITCHED_OFF: &str =
+    "The Harvest mirror is not enabled on this server (HORAE_HARVEST_MIRROR)";
+const NOT_CONNECTED: &str = "Connect Harvest before turning the mirror on";
+const NO_FULL_IMPORT: &str =
+    "Run a full Harvest import of the connected account before turning the mirror on";
+const IMPORT_RUNNING: &str = "Wait for the queued and running Harvest imports to finish";
+const ALREADY_ON: &str = "The Harvest mirror is already on";
+const PAUSED: &str = "The Harvest mirror is paused; resume it instead";
+const NOT_ON: &str = "The Harvest mirror is not on";
+const NOT_PAUSED: &str = "The Harvest mirror is not paused";
+const RECONNECT: &str = "Harvest refused the connection; reconnect Harvest before resuming";
+const INTERVAL: &str = "must be between 60 and 3600 seconds";
+
+/// 1 to 60 minutes (FR-011).
+fn interval(secs: u32) -> Result<u32, OpError> {
+    if (60..=3600).contains(&secs) {
+        Ok(secs)
+    } else {
+        Err(OpError::invalid("interval_secs", INTERVAL))
+    }
+}
+
+/// The mirror's state, locked for the change that reads it.
+async fn locked_state(
+    tx: &mut Tx,
+    org_id: Uuid,
+) -> Result<Option<(MirrorState, Option<String>)>, OpError> {
+    let row = sqlx::query!(
+        "SELECT state, pause_reason FROM harvest_mirrors WHERE org_id = $1 FOR UPDATE",
+        org_id
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    Ok(row.map(|row| (mirror::state_of(&row.state), row.pause_reason)))
+}
+
+/// Turns the mirror on: stores the actor as the passes' authority, schedules
+/// a pass every `interval_secs` and queues the first.
+pub async fn enable(
+    tx: &mut Tx,
+    actor: &Actor,
+    switch: bool,
+    interval_secs: u32,
+) -> Result<Done<MirrorStatus>, OpError> {
+    actor.require_administrator()?;
+    if !switch {
+        return Err(OpError::conflict(SWITCHED_OFF));
+    }
+    let interval_secs = interval(interval_secs)?;
+    let org_id = actor.org_id();
+    // Serializes with import requests, which take the same gate.
+    let generation = account_switch::gate(tx, org_id)
+        .await
+        .map_err(storage)?
+        .account_generation;
+    match locked_state(tx, org_id).await? {
+        Some((MirrorState::On, _)) => return Err(OpError::conflict(ALREADY_ON)),
+        Some((MirrorState::Paused, _)) => return Err(OpError::conflict(PAUSED)),
+        _ => {}
+    }
+    let checks = sqlx::query!(
+        r#"SELECT
+             EXISTS(SELECT 1 FROM harvest_credentials WHERE org_id = $1) AS "connected!",
+             EXISTS(SELECT 1 FROM horae_jobs
+                     WHERE org_id = $1 AND kind = 'harvest_api_import' AND status = 'succeeded'
+                       AND account_generation = $2
+                       AND payload -> 'payload' -> 'value' ->> 'sync' = 'Full'
+                       AND payload -> 'payload' -> 'value' ->> 'mode' = 'Commit') AS "imported!",
+             EXISTS(SELECT 1 FROM horae_jobs
+                     WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')
+                       AND status IN ('queued', 'running')) AS "importing!""#,
+        org_id,
+        generation,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !checks.connected {
+        return Err(OpError::conflict(NOT_CONNECTED));
+    }
+    if !checks.imported {
+        return Err(OpError::conflict(NO_FULL_IMPORT));
+    }
+    if checks.importing {
+        return Err(OpError::conflict(IMPORT_RUNNING));
+    }
+    // Spec 026's second delivery (task rate templates, migration 0013) is
+    // part of every schema this code runs against, so it needs no check.
+    sqlx::query!(
+        "INSERT INTO harvest_mirrors (id, org_id, state, interval_secs, authority_id, enabled_at)
+         VALUES ($1, $2, 'on', $3, $4, now())
+         ON CONFLICT (org_id) DO UPDATE
+            SET state = 'on', pause_reason = NULL, interval_secs = EXCLUDED.interval_secs,
+                authority_id = EXCLUDED.authority_id, enabled_at = now(), updated_at = now()",
+        Uuid::now_v7(),
+        org_id,
+        interval_secs as i32,
+        actor.id(),
+    )
+    .execute(&mut **tx)
+    .await?;
+    job::schedule_pass(tx, org_id, interval_secs)
+        .await
+        .map_err(internal)?;
+    horae_jobs::set_schedule_enabled(tx, org_id, job::PASS_KIND, true)
+        .await
+        .map_err(internal)?;
+    job::enqueue_pass(tx, org_id, PassScope::Incremental)
+        .await
+        .map_err(internal)?;
+    mirror::audit(
+        tx,
+        org_id,
+        Some(actor.id()),
+        "harvest_mirror.enabled",
+        serde_json::json!({ "interval_secs": interval_secs }),
+    )
+    .await?;
+    Ok(Done::new(read(tx, org_id).await?))
+}
+
+pub async fn pause(tx: &mut Tx, actor: &Actor) -> Result<Done<MirrorStatus>, OpError> {
+    actor.require_administrator()?;
+    let org_id = actor.org_id();
+    if !matches!(locked_state(tx, org_id).await?, Some((MirrorState::On, _))) {
+        return Err(OpError::conflict(NOT_ON));
+    }
+    mirror::pause_in(tx, org_id, PauseReason::Administrator, Some(actor.id()))
+        .await
+        .map_err(internal)?;
+    Ok(Done::new(read(tx, org_id).await?))
+}
+
+/// Turns a paused mirror back on under the actor's authority, and queues a
+/// pass. A mirror Harvest refused stays paused until the connection is
+/// renewed.
+pub async fn resume(tx: &mut Tx, actor: &Actor) -> Result<Done<MirrorStatus>, OpError> {
+    actor.require_administrator()?;
+    let org_id = actor.org_id();
+    let Some((MirrorState::Paused, reason)) = locked_state(tx, org_id).await? else {
+        return Err(OpError::conflict(NOT_PAUSED));
+    };
+    if reason.as_deref() == Some(mirror::reason_text(PauseReason::ConnectionRefused)) {
+        let renewed = sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM harvest_credentials c JOIN harvest_mirrors m USING (org_id)
+                WHERE c.org_id = $1 AND c.updated_at > m.updated_at) AS "renewed!""#,
+            org_id
+        )
+        .fetch_one(&mut **tx)
+        .await?;
+        if !renewed {
+            return Err(OpError::conflict(RECONNECT));
+        }
+    }
+    sqlx::query!(
+        "UPDATE harvest_mirrors SET state = 'on', pause_reason = NULL, authority_id = $2,
+                updated_at = now()
+          WHERE org_id = $1",
+        org_id,
+        actor.id(),
+    )
+    .execute(&mut **tx)
+    .await?;
+    horae_jobs::set_schedule_enabled(tx, org_id, job::PASS_KIND, true)
+        .await
+        .map_err(internal)?;
+    job::enqueue_pass(tx, org_id, PassScope::Incremental)
+        .await
+        .map_err(internal)?;
+    mirror::audit(
+        tx,
+        org_id,
+        Some(actor.id()),
+        "harvest_mirror.resumed",
+        serde_json::json!({}),
+    )
+    .await?;
+    Ok(Done::new(read(tx, org_id).await?))
+}
+
+/// Queues a pass now, or returns the pass already queued or running. A full
+/// pass reads every entity whatever its watermark (FR-018).
+pub async fn run_pass(tx: &mut Tx, actor: &Actor, scope: PassScope) -> Result<Done<Uuid>, OpError> {
+    actor.require_administrator()?;
+    let org_id = actor.org_id();
+    if !matches!(locked_state(tx, org_id).await?, Some((MirrorState::On, _))) {
+        return Err(OpError::conflict(NOT_ON));
+    }
+    let id = job::enqueue_pass(tx, org_id, scope)
+        .await
+        .map_err(internal)?;
+    mirror::audit(
+        tx,
+        org_id,
+        Some(actor.id()),
+        "harvest_mirror.pass_requested",
+        serde_json::json!({ "scope": scope, "job_id": id }),
+    )
+    .await?;
+    Ok(Done::new(id))
+}
+
+pub async fn set_interval(
+    tx: &mut Tx,
+    actor: &Actor,
+    interval_secs: u32,
+) -> Result<Done<MirrorStatus>, OpError> {
+    actor.require_administrator()?;
+    let interval_secs = interval(interval_secs)?;
+    let org_id = actor.org_id();
+    if !matches!(
+        locked_state(tx, org_id).await?,
+        Some((MirrorState::On | MirrorState::Paused, _))
+    ) {
+        return Err(OpError::conflict(NOT_ON));
+    }
+    sqlx::query!(
+        "UPDATE harvest_mirrors SET interval_secs = $2, updated_at = now() WHERE org_id = $1",
+        org_id,
+        interval_secs as i32,
+    )
+    .execute(&mut **tx)
+    .await?;
+    job::schedule_pass(tx, org_id, interval_secs)
+        .await
+        .map_err(internal)?;
+    mirror::audit(
+        tx,
+        org_id,
+        Some(actor.id()),
+        "harvest_mirror.interval_changed",
+        serde_json::json!({ "interval_secs": interval_secs }),
+    )
+    .await?;
+    Ok(Done::new(read(tx, org_id).await?))
+}
+
+pub async fn status(tx: &mut Tx, actor: &Actor) -> Result<MirrorStatus, OpError> {
+    actor.require_administrator()?;
+    read(tx, actor.org_id()).await
+}
+
+async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
+    let row = sqlx::query!(
+        r#"SELECT m.state, m.pause_reason, m.interval_secs, m.authority_id, u.name AS authority_name,
+                  m.enabled_at AS "enabled_at: DateTime<Utc>",
+                  m.last_success_at AS "last_success_at: DateTime<Utc>", m.last_pass_job_id,
+                  c.synced_watermark AS "watermarks?", c.harvest_account_id AS "account?",
+                  s.next_due_at AS "next_pass_at?: DateTime<Utc>"
+             FROM harvest_mirrors m
+             JOIN users u ON u.id = m.authority_id
+             LEFT JOIN harvest_credentials c ON c.org_id = m.org_id
+             LEFT JOIN horae_job_schedules s
+               ON s.org_id = m.org_id AND s.name = $2 AND s.enabled
+            WHERE m.org_id = $1"#,
+        org_id,
+        job::PASS_KIND,
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    let Some(row) = row else {
+        return Ok(MirrorStatus {
+            state: MirrorState::Off,
+            pause_reason: None,
+            interval_secs: 300,
+            authority: None,
+            enabled_at: None,
+            last_pass: None,
+            last_success_at: None,
+            lag_secs: None,
+            watermarks: Vec::new(),
+            recent_errors: Vec::new(),
+            next_pass_at: None,
+            rate_limit_wait_until: None,
+            clock_skew_secs: None,
+            differences: Vec::new(),
+        });
+    };
+    let watermarks: Vec<MirrorWatermark> = MirrorEntity::PASS_ORDER
+        .into_iter()
+        .filter_map(|entity| {
+            let at = row.watermarks.as_ref()?.get(entity.as_str())?.as_str()?;
+            let at = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
+            Some(MirrorWatermark { entity, at })
+        })
+        .collect();
+    let last_pass = match row.last_pass_job_id {
+        Some(id) => sqlx::query!(
+            r#"SELECT id, status, started_at AS "started_at: DateTime<Utc>",
+                      finished_at AS "finished_at: DateTime<Utc>", report
+                 FROM horae_jobs WHERE id = $1 AND org_id = $2"#,
+            id,
+            org_id
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .map(|job| MirrorLastPass {
+            job_id: job.id,
+            status: job.status,
+            started_at: job.started_at,
+            finished_at: job.finished_at,
+            report: job
+                .report
+                .and_then(|report| serde_json::from_value(report).ok()),
+        }),
+        None => None,
+    };
+    let recent_errors = sqlx::query!(
+        r#"SELECT id, COALESCE(finished_at, updated_at) AS "at!: DateTime<Utc>",
+                  last_error AS "message!"
+             FROM horae_jobs
+            WHERE org_id = $1 AND kind = $2 AND last_error IS NOT NULL
+            ORDER BY COALESCE(finished_at, updated_at) DESC LIMIT 10"#,
+        org_id,
+        job::PASS_KIND,
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|error| MirrorJobError {
+        job_id: error.id,
+        at: error.at,
+        message: error.message,
+    })
+    .collect();
+    let differences = sqlx::query!(
+        r#"SELECT d.kind, d.user_id, u.name AS person_name, d.project_id, p.name AS "project_name?",
+                  d.harvest_value, d.horae_value, d.seen_at AS "seen_at: DateTime<Utc>"
+             FROM harvest_mirror_differences d
+             JOIN users u ON u.id = d.user_id
+             LEFT JOIN projects p ON p.id = d.project_id
+            WHERE d.org_id = $1
+            ORDER BY d.kind, u.name, p.name"#,
+        org_id,
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|row| MirrorDifference {
+        kind: differences::kind_of(&row.kind),
+        person_id: row.user_id,
+        person_name: row.person_name,
+        project_id: row.project_id,
+        project_name: row.project_name,
+        harvest_value: row.harvest_value,
+        horae_value: row.horae_value,
+        seen_at: row.seen_at,
+    })
+    .collect();
+    let account = row.account.as_deref();
+    Ok(MirrorStatus {
+        state: mirror::state_of(&row.state),
+        pause_reason: row.pause_reason.as_deref().map(|reason| match reason {
+            "administrator" => PauseReason::Administrator,
+            "authority_lost" => PauseReason::AuthorityLost,
+            _ => PauseReason::ConnectionRefused,
+        }),
+        interval_secs: row.interval_secs,
+        authority: Some(MirrorAuthority {
+            id: row.authority_id,
+            name: row.authority_name,
+        }),
+        enabled_at: Some(row.enabled_at),
+        lag_secs: watermarks
+            .iter()
+            .map(|mark| mark.at)
+            .min()
+            .map(|oldest| (Utc::now() - oldest).num_seconds()),
+        watermarks,
+        last_pass,
+        last_success_at: row.last_success_at,
+        recent_errors,
+        next_pass_at: row.next_pass_at,
+        rate_limit_wait_until: account.and_then(horae_harvest::http::limiter::wait_until),
+        clock_skew_secs: account.and_then(horae_harvest::http::limiter::clock_skew_secs),
+        differences,
+    })
+}
+
+#[cfg(test)]
+mod tests;
+
+fn storage(error: anyhow::Error) -> OpError {
+    match error.downcast::<sqlx::Error>() {
+        Ok(error) => OpError::from(error),
+        Err(error) => internal(error),
+    }
+}
+
+fn internal(error: impl std::fmt::Display) -> OpError {
+    tracing::error!(%error, "Harvest mirror change failed");
+    OpError::Internal("Could not complete the request. Please retry.".into())
+}

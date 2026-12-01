@@ -24,6 +24,11 @@ pub struct AppConfig {
     /// `HORAE_HARVEST_API=1` mounts the Harvest-compatible API (`/harvest/v2`,
     /// `/v2`). Off by default; the importer's OAuth callback does not need it.
     pub harvest_api: bool,
+    /// `HORAE_HARVEST_MIRROR=1` registers the mirror's job kinds and lets
+    /// administrators turn the mirror on. Off by default; with it off, mirror
+    /// jobs stay queued and a mirror that is on keeps its records as they are.
+    #[serde(default)]
+    pub harvest_mirror: bool,
     /// Execution limits copied into newly enqueued jobs.
     pub job_policy: JobPolicy,
     /// Optional budget email transport; no process is started when absent.
@@ -545,6 +550,9 @@ impl AppConfig {
                 .unwrap_or(false),
             harvest: HarvestDeployment::from_env(),
             harvest_api: std::env::var("HORAE_HARVEST_API")
+                .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+                .unwrap_or(false),
+            harvest_mirror: std::env::var("HORAE_HARVEST_MIRROR")
                 .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
                 .unwrap_or(false),
             job_policy: JobPolicy::from_env()?,
