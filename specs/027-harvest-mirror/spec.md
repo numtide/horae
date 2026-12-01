@@ -128,6 +128,11 @@ own write path.
   the next parity run turns the replays since the previous run into findings, one per pattern
   (action, outcome, refusal code, names of the differing fields), with the pattern's first and last
   sighting, its count and a sample of records. The CSV lists every replay of the run.
+- The import creates people inactive until someone activates them. Inside a replay, and only
+  there, a person who was never activated is treated as active with their stored profile: they will
+  be active after the cutover, and being active is an account state, not one of the rules observed.
+  People deactivated in Horae or inactive in Harvest are skipped, and findings say when a person
+  was treated as active (FR-049).
 - An operations finding is confirmed the first time it appears, unless its pattern is a known class.
   The two-run rule exists because a snapshot comparison can catch data in flux; a replay is one
   deterministic observation of Horae's rules against a change Harvest accepted, and it cannot be
@@ -457,8 +462,10 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   does Horae.
 - A mirrored entry whose only change in Harvest is one the time operations do not edit (its approval,
   its invoice link, its rate): the replay is skipped and counted, since there is no edit to replay.
-- A replay of an entry whose person has no active Horae account: refused for the owner, like any
-  permission refusal, because someone else may have made the change in Harvest.
+- A replay of an entry whose person the import created and nobody has activated yet (every Harvest
+  person, until they are activated): the person is active inside the replay only, with their stored
+  profile, and the findings say so (FR-049). Someone deactivated in Horae, or inactive in Harvest,
+  is skipped with that reason.
 - A running timer or an entry whose parent the pass has not mirrored yet: deferred by the pass and
   not replayed until it is applied.
 
@@ -663,8 +670,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
 - **FR-044**: Each replay MUST end in one outcome: accepted and equal; accepted but stored
   differently, naming each differing field (project, task, date, minutes after Horae's
   normalization, billable, notes) with both values; refused, with the `OpError` kind and message; or
-  skipped, with the reason (the person has no Horae account; only fields the operation does not
-  edit changed).
+  skipped, with the reason (the person has no Horae account, was deactivated in Horae, or is
+  inactive in Harvest; only fields the operation does not edit changed).
 - **FR-045**: A refusal for permission (`Forbidden`, or a signed-out owner) MUST be classified as the
   known rule `owner_refused`, because Harvest does not say who made the change. A refusal by a Horae
   rule that Harvest does not have MUST be classified by a known rule named in the contract
@@ -680,6 +687,17 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   MUST list every replay of the run, one row per differing field.
 - **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs
   report` and the CSV, like the other layers.
+- **FR-049**: The import creates Harvest's people inactive in Horae, and they become active when
+  someone activates them. A replay MUST treat a person who has never been activated
+  (`users.activated_at` is null) and whom Harvest has active as active, with the permissions of
+  their stored profile, because the replay predicts how Horae will treat them after the cutover,
+  when they will be active. Being active is an account state, not one of the rules the replay
+  observes. This MUST happen only inside a replay context, by changing the person within the
+  replay's own transaction, never for a session or a pooled connection; a transaction after a
+  replay MUST still refuse the person. Someone deactivated in Horae, or inactive in Harvest, MUST
+  be skipped with that reason (counted, no finding). Every replay that treated its person as
+  active MUST record it, and its findings group apart and say so (decided with the maintainer,
+  2026-12-01).
 
 ### Key Entities
 

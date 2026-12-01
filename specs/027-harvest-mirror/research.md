@@ -284,6 +284,21 @@ Decisions:
   dropping or finishing it rolls back. It sets the transaction-local setting `horae.replay = 'on'`,
   and `ops::replaying(tx)` reads it. PR 6's read-only guard skips its refusal when `replaying` is
   true; it cannot leak past the transaction, and a transaction that has it can never commit.
+- People the import created are inactive in Horae until someone activates them (spec 015), and
+  `ops::time` refuses time for an inactive person whoever asks. Replaying as stored would refuse
+  nearly every change during validation, when almost nobody is activated. Decided with the
+  maintainer (2026-12-01): inside a replay, and only there, a person who has never been activated
+  (`users.activated_at` null) and whom Harvest has active is treated as active, with the
+  permissions their stored profile gives them. The replay predicts how Horae's rules will treat
+  them after the cutover, when they will be active; being active is an account state, not one of
+  the rules observed. `ops::begin_replay(pool, caller, ReplayAccount::TreatNeverActivatedAsActive)`
+  sets `active = true` on that person inside the replay's own transaction before loading the
+  actor, so `Actor::load` and `ops::time` run unchanged and the rollback undoes it; a session or a
+  pooled connection never sees it. Someone deactivated in Horae (`activated_at` set) or inactive in
+  Harvest (the mirror records Harvest's active flag in `harvest_mirror_differences` only where it
+  differs from Horae's, so a never-activated person is active in Harvest exactly when that
+  difference says `true`) is skipped with the reason. Each replay records `treated_as_active`, the
+  pattern includes it, and so findings of treated people group apart and say so.
 - No side effects. The time operations return their plugin events in `Done` and never write the
   audit log or the outbox; budget notifications are the adapter's work after a commit. A replay
   never commits, so its events are dropped with it, and its rows go with the rollback. The tests
@@ -304,7 +319,7 @@ Known classes, read from `ops::time::write` and its helpers:
 
 | Refusal or difference | Where | Class |
 | --- | --- | --- |
-| `Forbidden` (no time-write grant for the project, inactive owner) or `Unauthenticated` (the person's account is not active) | `authorize`, `eligible`, `ops::begin` | known `owner_refused`: Harvest does not say who changed the entry, and a manager or administrator may write time the owner cannot |
+| `Forbidden` (no time-write grant for the project) or `Unauthenticated` (the account is not active, which after the account rule above means it disappeared mid-pass) | `authorize`, `eligible`, `ops::begin_replay` | known `owner_refused`: Harvest does not say who changed the entry, and a manager or administrator may write time the owner cannot |
 | "Approval or billing coverage requires the approval editing integration" (an approval covers the day, or the entry is submitted, approved or invoiced) | `write` | known `approval_lock`: a Horae boundary Harvest does not have; Harvest lets approvers edit submitted time and unlocks approved or invoiced entries when the approval or the invoice goes |
 | "The selected person cannot currently track this project/task" (archived project, client or task, inactive task on the project, no assignment, restricted task) | `eligible` | unexplained: Harvest also refuses time on archived projects and for people not assigned, so a refusal here points at the mirror's mapping or at an ordering inside the pass, which needs looking at |
 | Daily limit ("Daily hours cannot exceed 240") | `ensure_daily_limit`, `normalize_start` | unexplained: the same rule as Harvest's |

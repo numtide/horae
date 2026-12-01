@@ -706,3 +706,147 @@ async fn a_rounding_mismatch_is_one_configuration_finding(pool: PgPool) {
     .unwrap();
     assert_eq!(round, 0);
 }
+
+/// A replay as a mirror pass stores it (research R-12).
+async fn stage(
+    pool: &PgPool,
+    org: Uuid,
+    harvest_id: i64,
+    outcome: &str,
+    rule: Option<horae_core::parity::Rule>,
+    code: Option<&str>,
+    fields: &[horae_core::parity::FieldDiff],
+) {
+    let pattern_fields: &[horae_core::parity::FieldDiff] =
+        if outcome == "refused" { &[] } else { fields };
+    let pattern = horae_core::parity::OperationPattern {
+        action: "update",
+        outcome,
+        rule,
+        code,
+        fields: pattern_fields,
+        treated_as_active: true,
+    }
+    .fingerprint();
+    sqlx::query!(
+        "INSERT INTO harvest_operation_replays
+           (id, org_id, action, outcome, rule, code, harvest_id, fields, pattern,
+            treated_as_active)
+         VALUES ($1, $2, 'update', $3, $4, $5, $6, $7, $8, true)",
+        Uuid::now_v7(),
+        org,
+        outcome,
+        rule.map(horae_core::parity::Rule::as_str),
+        code,
+        harvest_id,
+        serde_json::to_value(fields).unwrap(),
+        pattern.as_slice(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A parity run with nothing but the staged replays: no Harvest records.
+async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
+    let snapshot = Snapshot {
+        at: Utc::now(),
+        import_job_id: Uuid::now_v7(),
+    };
+    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot)
+        .await
+        .unwrap();
+    let meta = RunMeta {
+        months: Vec::new(),
+        weeks: Vec::new(),
+        harvest_rounding: "unknown".into(),
+        horae_rounding: "off".into(),
+    };
+    store::finish(pool, org, run_id, &Comparison::default(), &meta)
+        .await
+        .unwrap();
+    run_id
+}
+
+async fn bare_org(pool: &PgPool) -> Uuid {
+    let org = Uuid::now_v7();
+    sqlx::query!("INSERT INTO organizations (id, name) VALUES ($1, 'Replays')", org)
+        .execute(pool)
+        .await
+        .unwrap();
+    org
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
+    use horae_core::parity::{FieldDiff, Rule};
+    let org = bare_org(&pool).await;
+    let daily = "conflict: Daily hours cannot exceed 240.";
+    let refusal = [FieldDiff::new("outcome", "accepted", daily)];
+    for id in 1..=3 {
+        stage(&pool, org, id, "refused", None, Some(daily), &refusal).await;
+    }
+    let billable = [FieldDiff::new("billable", "true", "false")];
+    stage(&pool, org, 4, "different", None, None, &billable).await;
+    let forbidden = [FieldDiff::new("outcome", "accepted", "forbidden: No")];
+    stage(&pool, org, 5, "refused", Some(Rule::OwnerRefused), Some("forbidden: No"), &forbidden).await;
+    stage(&pool, org, 6, "equal", None, None, &[]).await;
+    stage(&pool, org, 7, "skipped", None, Some("nothing the operation edits changed"), &[]).await;
+
+    let run_id = store_run(&pool, org).await;
+    let summary = store::runs(&pool, org, Some(run_id), None, 1).await.unwrap().remove(0);
+    let counts = &summary.counts["operations"];
+    assert_eq!(
+        (counts.equal, counts.different, counts.refused, counts.skipped),
+        (1, 1, 3, 1)
+    );
+    assert_eq!(counts.known.get("owner_refused"), Some(&1));
+    // Two unexplained patterns at once: no second run needed.
+    assert_eq!((summary.unexplained, summary.pending), (2, 0));
+
+    let findings = store::findings(&pool, org, run_id).await.unwrap();
+    assert_eq!(findings.len(), 3, "{findings:#?}");
+    let refused = find(&findings, "time_entry", |f| f.class == "refused");
+    assert!(refused.confirmed);
+    let key = refused.aggregate_key.as_ref().unwrap();
+    assert_eq!(key["replays"], 3);
+    assert_eq!(key["code"], daily);
+    assert_eq!(key["treated_as_active"], true);
+    assert_eq!(key["sample"].as_array().unwrap().len(), 3);
+    let known = find(&findings, "time_entry", |f| f.class == "known");
+    assert_eq!(class(known), ("known", Some("owner_refused")));
+    assert!(!known.confirmed);
+    let different = find(&findings, "time_entry", |f| f.class == "different");
+    assert_eq!(field(different, "billable"), ("true", "false"));
+
+    // The CSV lists each replay behind a pattern.
+    let mut conn = pool.acquire().await.unwrap();
+    let rows = store::findings_per_record(&mut conn, org, run_id).await.unwrap();
+    let mut ids: Vec<_> = rows.iter().filter_map(|row| row.harvest_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3, 4, 5]);
+    assert!(rows.iter().all(|row| row.aggregate_key.as_ref().unwrap().get("sample").is_none()));
+
+    // The next run takes only what was replayed since.
+    stage(&pool, org, 8, "refused", None, Some(daily), &refusal).await;
+    let next = store_run(&pool, org).await;
+    let findings = store::findings(&pool, org, next).await.unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].aggregate_key.as_ref().unwrap()["replays"], 1);
+    assert_eq!(findings[0].first_seen_run_id, run_id);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
+    let org = bare_org(&pool).await;
+    stage(&pool, org, 1, "equal", None, None, &[]).await;
+    let snapshot = Snapshot {
+        at: Utc::now(),
+        import_job_id: Uuid::now_v7(),
+    };
+    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot).await.unwrap();
+    store::fail(&pool, org, failed, "Harvest was down").await.unwrap();
+    let run_id = store_run(&pool, org).await;
+    let summary = store::runs(&pool, org, Some(run_id), None, 1).await.unwrap().remove(0);
+    assert_eq!(summary.counts["operations"].equal, 1);
+}

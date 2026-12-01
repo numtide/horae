@@ -198,6 +198,7 @@ fn layer_name(tr: Tr, layer: &str) -> String {
     match layer {
         "records" => tr.harvest_parity_layer_records(),
         "totals" => tr.harvest_parity_layer_totals(),
+        "operations" => tr.harvest_parity_layer_operations(),
         _ => tr.harvest_parity_layer_invoices(),
     }
 }
@@ -276,6 +277,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                         th { scope: "col", class: "text-right", {tr.harvest_parity_missing()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_extra()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_different()} }
+                        th { scope: "col", class: "text-right", {tr.harvest_parity_refused()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_explained()} }
                     }
                 }
@@ -287,6 +289,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                             td { class: "text-right text-mono", "{counts.missing_in_horae}" }
                             td { class: "text-right text-mono", "{counts.extra_in_horae}" }
                             td { class: "text-right text-mono", "{counts.different}" }
+                            td { class: "text-right text-mono", {counts.refused.to_string()} }
                             td { class: "text-right text-mono", {counts.known.values().sum::<i64>().to_string()} }
                         }
                     }

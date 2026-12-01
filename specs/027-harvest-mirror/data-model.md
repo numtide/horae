@@ -195,7 +195,7 @@ Kept for at least a year. Migration `0020_harvest_parity.sql`.
 
 ### `harvest_operation_replays` (PR 11)
 
-One mirrored change replayed through Horae's operations (research R-12, FR-042 to FR-047). A pass
+One mirrored change replayed through Horae's operations (research R-12, FR-042 to FR-049). A pass
 writes one row per replayed entry, equal ones included so the run can count them; the next parity
 run claims every row without a run and turns them into `operations` findings. Kept as long as
 findings (90 days).
@@ -215,11 +215,18 @@ findings (90 days).
 | `horae_id` | uuid, null | The Horae entry, for an update or a delete |
 | `person_id` | uuid, null | The Horae person the replay ran as |
 | `fields` | jsonb | `[{"field", "harvest", "horae"}]`: the differing fields, or for a refusal one `outcome` field |
-| `pattern` | bytea | SHA-256 of action, outcome, rule, code and the differing fields' names; the finding's fingerprint |
+| `pattern` | bytea | SHA-256 of action, outcome, rule, code, `treated_as_active` and the differing fields' names; the finding's fingerprint |
+| `treated_as_active` | boolean | The person had never been activated and was active inside the replay only (FR-049) |
 
 Index on `(org_id, run_id)` for claiming and on `(org_id, pattern, replayed_at)` for a pattern's
 first sighting. Migration `0022_harvest_operation_replays.sql` (the next free number when written),
-which also widens the findings' checks below.
+which also widens the findings' checks below and adds `users.activated_at`.
+
+`users.activated_at` (timestamptz, null): when the person was first active. A trigger sets it
+whenever `active` becomes true and it is still null; the migration sets it to `created_at` for
+everyone active then. The import creates Harvest's people inactive, so it stays null until someone
+activates them, which is how a replay tells a person never activated from one deactivated in Horae
+(FR-049). A person activated and deactivated before this migration reads as never activated.
 
 ### `harvest_parity_findings` (PR 7)
 
@@ -240,7 +247,7 @@ which also widens the findings' checks below.
 
 PR 11 adds the layer `operations`, the class `refused` and the rules `owner_refused` and
 `approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
-`aggregate_key` is `{"action", "outcome", "code", "fields": [names], "replays", "first_seen",
+`aggregate_key` is `{"action", "outcome", "code", "treated_as_active", "fields": [names], "replays", "first_seen",
 "last_seen", "sample": [{"harvest_id", "horae_id", "fields"}]}` (five samples at most), `fields` is
 the first sample's, and `confirmed` is true from the first run that has it unless it is `known`.
 | `confirmed` | boolean | The fingerprint was in the previous completed run |

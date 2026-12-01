@@ -127,7 +127,11 @@ Outcomes, by replay:
 | `equal` | Accepted, and the saved entry has Harvest's project, task, date, minutes, billable and notes | `equal` |
 | `different` | Accepted, and one of those fields differs; `fields` names each with both values | `different` |
 | `refused` | The operation returned an `OpError`; `code` is its kind and message | `refused` |
-| `skipped` | No Horae person for the entry, or only fields the operation does not edit changed | `skipped` |
+| `skipped` | No Horae person for the entry, the person was deactivated in Horae or is inactive in Harvest, or only fields the operation does not edit changed | `skipped` |
+
+A person the import created and nobody has activated yet replays as active, with their stored
+profile, inside the replay only (FR-049). The replay records `treated_as_active`, and the pattern
+includes it, so those findings group apart and their key says so.
 
 Minutes are Harvest's `hours` converted as the importer converts them, compared with what the
 operation stored after its own normalization (the clamp at midnight). Notes are compared trimmed.
@@ -148,9 +152,10 @@ task, an inactive task on the project, no assignment, a restricted task), the da
 rules for the first two, and the mirror copies what decides the third, so each points at something
 to look at.
 
-Findings: one per pattern per run. The pattern is the SHA-256 of action, outcome, rule, code and the
-names of the differing fields, and it is the finding's fingerprint. The finding carries no ids;
-`aggregate_key` holds `action`, `outcome`, `code`, `fields` (names), `replays` (how many in this
+Findings: one per pattern per run. The pattern is the SHA-256 of action, outcome, rule, code,
+`treated_as_active` and the names of the differing fields, and it is the finding's fingerprint. The
+finding carries no ids; `aggregate_key` holds `action`, `outcome`, `code`, `treated_as_active`,
+`fields` (names), `replays` (how many in this
 run), `first_seen` and `last_seen` (the earliest replay with this pattern still kept, and the latest
 in this run) and `sample` (up to five replays with their ids and fields); `fields` is the first
 sample's. `first_seen_run_id` is the earliest kept run with the pattern.

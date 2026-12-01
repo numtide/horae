@@ -21,6 +21,10 @@ use crate::plugin::event::time_entry_payload;
 const ACTIVE_ACCOUNT_REQUIRED: &str = "Active account required";
 const NO_RUNNING_TIMER: &str = "No running timer found for this entry";
 const TIME_WRITE_REQUIRED: &str = "Current time-write scope required";
+/// The refusal of a change to time an approval, a submission or an invoice
+/// covers. The mirror's replay classifies it by this text.
+pub const APPROVAL_COVERAGE: &str =
+    "Approval or billing coverage requires the approval editing integration";
 
 fn require_active(actor: &Actor) -> Result<(), OpError> {
     if actor.is_active() {
@@ -771,9 +775,7 @@ async fn write(
             .iter()
             .any(|entry| entry.state != EntryState::Open || entry.invoice_id.is_some())
     {
-        return Err(OpError::conflict(
-            "Approval or billing coverage requires the approval editing integration",
-        ));
+        return Err(OpError::conflict(APPROVAL_COVERAGE));
     }
     let command = match write {
         Write::Command(command) => command,

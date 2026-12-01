@@ -5,11 +5,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use chrono::NaiveDate;
-use horae_core::parity::{Class, FindingKey, fingerprint};
+use horae_core::parity::{Class, FindingKey, Layer, fingerprint};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{Comparison, RunMeta, Snapshot};
+use super::{Comparison, Finding, RunMeta, Snapshot, operations};
 use crate::models::harvest_parity::{
     LayerCounts, NotImportedField, ParityFinding, ParityRunSummary,
 };
@@ -95,19 +95,9 @@ pub(super) async fn finish(
     .map(|row| (row.fingerprint, row.first_seen_run_id))
     .collect();
 
-    let mut ids = Vec::new();
-    let mut layers = Vec::new();
-    let mut entities = Vec::new();
-    let mut harvest_ids = Vec::new();
-    let mut horae_ids = Vec::new();
-    let mut keys = Vec::new();
-    let mut classes = Vec::new();
-    let mut rules = Vec::new();
-    let mut fields = Vec::new();
-    let mut fingerprints = Vec::new();
-    let mut confirmed = Vec::new();
-    let mut first_seen = Vec::new();
-    let (mut pending, mut unexplained) = (0, 0);
+    // Each finding with its fingerprint, whether it is confirmed, and the
+    // run it was first seen in.
+    let mut stored: Vec<(&Finding, Vec<u8>, bool, Uuid)> = Vec::new();
     for finding in &comparison.findings {
         let key_text = finding.aggregate_key.as_ref().map(|key| key.to_string());
         let print = fingerprint(&FindingKey {
@@ -121,8 +111,36 @@ pub(super) async fn finish(
         })
         .to_vec();
         let seen = previous.get(&print).copied();
+        stored.push((finding, print, seen.is_some(), seen.unwrap_or(run_id)));
+    }
+    // A replay is one deterministic observation, not data in flux: its
+    // pattern is confirmed the first time it appears (contracts/parity.md).
+    let operations = operations::claim(&mut tx, org_id, run_id).await?;
+    for pattern in &operations.findings {
+        stored.push((
+            &pattern.finding,
+            pattern.pattern.clone(),
+            pattern.finding.class != Class::Known,
+            pattern.first_seen_run_id,
+        ));
+    }
+
+    let mut ids = Vec::new();
+    let mut layers = Vec::new();
+    let mut entities = Vec::new();
+    let mut harvest_ids = Vec::new();
+    let mut horae_ids = Vec::new();
+    let mut keys = Vec::new();
+    let mut classes = Vec::new();
+    let mut rules = Vec::new();
+    let mut fields = Vec::new();
+    let mut fingerprints = Vec::new();
+    let mut confirmed = Vec::new();
+    let mut first_seen = Vec::new();
+    let (mut pending, mut unexplained) = (0, 0);
+    for (finding, print, is_confirmed, seen_in) in stored {
         if finding.class != Class::Known {
-            if seen.is_some() {
+            if is_confirmed {
                 unexplained += 1;
             } else {
                 pending += 1;
@@ -138,8 +156,8 @@ pub(super) async fn finish(
         rules.push(finding.rule.map(|rule| rule.as_str().to_owned()));
         fields.push(serde_json::to_value(&finding.fields)?);
         fingerprints.push(print);
-        confirmed.push(seen.is_some());
-        first_seen.push(seen.unwrap_or(run_id));
+        confirmed.push(is_confirmed);
+        first_seen.push(seen_in);
     }
     // In chunks, so one statement's parameters stay bounded.
     const CHUNK: usize = 5_000;
@@ -175,11 +193,14 @@ pub(super) async fn finish(
         .await?;
     }
 
-    let counts: BTreeMap<&str, &LayerCounts> = comparison
+    let mut counts: BTreeMap<&str, &LayerCounts> = comparison
         .counts
         .iter()
         .map(|(layer, counts)| (layer.as_str(), counts))
         .collect();
+    if let Some(replays) = &operations.counts {
+        counts.insert(Layer::Operations.as_str(), replays);
+    }
     let not_imported: Vec<NotImportedField> = comparison
         .not_imported
         .iter()
@@ -234,6 +255,12 @@ pub(super) async fn retain(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::query!(
         r#"DELETE FROM harvest_parity_findings f USING harvest_parity_runs r
             WHERE f.run_id = r.id AND r.started_at < now() - interval '90 days'"#
+    )
+    .execute(pool)
+    .await?;
+    // Unclaimed ones too: a mirror whose parity never runs keeps 90 days.
+    sqlx::query!(
+        "DELETE FROM harvest_operation_replays WHERE replayed_at < now() - interval '90 days'"
     )
     .execute(pool)
     .await?;
@@ -293,6 +320,49 @@ pub async fn runs<'e>(
             })
         })
         .collect()
+}
+
+/// [`findings`] as the CSV lists them: an operations finding becomes one
+/// row per replay of its pattern in the run, with that replay's ids and
+/// fields, and the pattern's key without its sample.
+pub async fn findings_per_record(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+) -> anyhow::Result<Vec<ParityFinding>> {
+    let mut findings = findings(&mut *conn, org_id, run_id).await?;
+    findings.retain(|finding| finding.layer != Layer::Operations.as_str());
+    let rows = sqlx::query!(
+        r#"SELECT r.id, f.layer, f.entity, r.harvest_id, r.horae_id,
+                  f.aggregate_key - 'sample' AS aggregate_key, f.class, f.rule, r.fields,
+                  f.confirmed, f.first_seen_run_id
+             FROM harvest_operation_replays r
+             JOIN harvest_parity_findings f
+               ON f.run_id = r.run_id AND f.org_id = r.org_id AND f.layer = 'operations'
+              AND f.fingerprint = r.pattern
+            WHERE r.org_id = $1 AND r.run_id = $2
+            ORDER BY r.replayed_at, r.id"#,
+        org_id,
+        run_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        findings.push(ParityFinding {
+            id: row.id,
+            layer: row.layer,
+            entity: row.entity,
+            harvest_id: Some(row.harvest_id),
+            horae_id: row.horae_id,
+            aggregate_key: row.aggregate_key,
+            class: row.class,
+            rule: row.rule,
+            fields: serde_json::from_value(row.fields)?,
+            confirmed: row.confirmed,
+            first_seen_run_id: row.first_seen_run_id,
+        });
+    }
+    Ok(findings)
 }
 
 /// Every finding of a run, in a stable order for the CSV.

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use super::super::api_source::http::test_server::{Response, Server};
 use super::*;
+use crate::models::harvest_mirror::ReplayCounts;
 
 const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -659,4 +660,372 @@ async fn a_full_pass_reads_every_entity_whatever_its_watermark(pool: PgPool) {
         "{report:?}"
     );
     assert_eq!(counts(&report, MirrorEntity::Client).skipped, 1);
+}
+
+// Shadow operations (T082, T083): each entry a pass applies is replayed
+// through the Timesheet's operation first, and rolled back.
+
+/// Entry 10 as Harvest changes it now: new notes, and `billable` as given.
+fn edited_entry(harvest: &Shared, billable: bool) {
+    let now = at(Utc::now());
+    harvest.lock().unwrap().put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff call","billable":billable,"is_billed":false,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":now}));
+}
+
+async fn dana(pool: &PgPool, org: &Org) -> Uuid {
+    sqlx::query_scalar!(
+        "SELECT id FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
+        org.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A replay as a pass stored it.
+#[derive(Debug)]
+struct Stored {
+    action: String,
+    outcome: String,
+    rule: Option<String>,
+    code: Option<String>,
+    fields: Value,
+    treated_as_active: bool,
+}
+
+/// The replays a pass stored, oldest first.
+async fn replays(pool: &PgPool, org: &Org) -> Vec<Stored> {
+    sqlx::query_as!(
+        Stored,
+        "SELECT action, outcome, rule, code, fields, treated_as_active
+           FROM harvest_operation_replays WHERE org_id = $1 ORDER BY replayed_at, id",
+        org.id
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+async fn last_replay(pool: &PgPool, org: &Org) -> Stored {
+    replays(pool, org).await.pop().expect("a replay")
+}
+
+/// [`mirrored`] without the first pass's replays. Dana is as the import left
+/// her: never activated in Horae, and active in Harvest.
+async fn mirrored_fresh(pool: &PgPool) -> (Org, Shared, Server) {
+    let (org, harvest, server) = mirrored(pool).await;
+    sqlx::query!("DELETE FROM harvest_operation_replays WHERE org_id = $1", org.id)
+        .execute(pool)
+        .await
+        .unwrap();
+    (org, harvest, server)
+}
+
+async fn activate(pool: &PgPool, person: Uuid, active: bool) {
+    sqlx::query!("UPDATE users SET active = $2 WHERE id = $1", person, active)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_new_entry_replays_accepted_and_equal(pool: PgPool) {
+    let (org, harvest, server) = mirrored_fresh(&pool).await;
+    let now = at(Utc::now());
+    harvest.lock().unwrap().put("time_entries", json!({"id":11,"spent_date":"2026-11-03","hours":2.25,"notes":"review","billable":true,"is_billed":false,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":now}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        report.operations,
+        ReplayCounts {
+            equal: 1,
+            ..ReplayCounts::default()
+        },
+        "{:?}",
+        replays(&pool, &org).await
+    );
+    let stored = last_replay(&pool, &org).await;
+    assert_eq!(
+        (stored.action.as_str(), stored.outcome.as_str(), stored.rule),
+        ("create", "equal", None)
+    );
+    assert_eq!(stored.fields, json!([]));
+    // Never activated in Horae, so active for the replay only, and marked.
+    assert!(stored.treated_as_active);
+    let (active, activated) = sqlx::query!(
+        "SELECT active, activated_at IS NOT NULL AS \"activated!\" FROM users WHERE id = $1",
+        dana(&pool, &org).await
+    )
+    .fetch_one(&pool)
+    .await
+    .map(|row| (row.active, row.activated))
+    .unwrap();
+    assert_eq!((active, activated), (false, false));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_entry_stored_differently_names_the_field(pool: PgPool) {
+    let (org, harvest, server) = mirrored_fresh(&pool).await;
+    // An activated person replays as stored, without the mark.
+    activate(&pool, dana(&pool, &org).await, true).await;
+    // Horae holds the task as not billable on the project; Harvest bills it.
+    sqlx::query!(
+        "UPDATE project_tasks SET billable = false
+          WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    edited_entry(&harvest, true);
+    let report = pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    assert_eq!(report.operations.different, 1);
+    let stored = last_replay(&pool, &org).await;
+    assert_eq!(
+        (stored.action.as_str(), stored.outcome.as_str()),
+        ("update", "different")
+    );
+    assert_eq!(
+        stored.fields,
+        json!([{"field": "billable", "harvest": "true", "horae": "false"}])
+    );
+    assert!(!stored.treated_as_active);
+    // Harvest's version is still applied.
+    let notes = sqlx::query_scalar!("SELECT notes FROM time_entries WHERE org_id = $1", org.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(notes.as_deref(), Some("kickoff call"));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_validation_refusal_stays_unexplained(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    sqlx::query!("UPDATE tasks SET active = false WHERE org_id = $1", org.id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    edited_entry(&harvest, true);
+    let report = pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    assert_eq!(report.operations.refused, 1);
+    let stored = last_replay(&pool, &org).await;
+    assert_eq!((stored.outcome.as_str(), stored.rule), ("refused", None));
+    assert_eq!(
+        stored.code.as_deref(),
+        Some("conflict: The selected person cannot currently track this project/task")
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_permission_refusal_is_the_owners(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    sqlx::query!(
+        "UPDATE person_permission_states SET grants = array_remove(grants, 'time_write_own')
+          WHERE user_id = $1",
+        dana
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    edited_entry(&harvest, true);
+    let report = pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    assert_eq!(report.operations.refused, 1);
+    let stored = last_replay(&pool, &org).await;
+    assert_eq!(
+        (stored.outcome.as_str(), stored.rule.as_deref()),
+        ("refused", Some("owner_refused"))
+    );
+    assert!(stored.code.unwrap().starts_with("forbidden: "));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_edit_under_approval_coverage_is_an_approval_lock(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    sqlx::query!(
+        "INSERT INTO approvals (id, org_id, user_id, period_start, period_end)
+         VALUES ($1, $2, $3, '2026-11-02', '2026-11-08')",
+        Uuid::now_v7(),
+        org.id,
+        dana,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    edited_entry(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    let stored = last_replay(&pool, &org).await;
+    assert_eq!(
+        (stored.outcome.as_str(), stored.rule.as_deref()),
+        ("refused", Some("approval_lock"))
+    );
+}
+
+/// The skip reason of the pass's one replay, which it counted as skipped.
+async fn skipped_because(pool: &PgPool, org: &Org, server: &Server) -> Option<String> {
+    let report = pass(pool, org, server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(report.operations.skipped, 1, "{:?}", replays(pool, org).await);
+    let stored = last_replay(pool, org).await;
+    assert_eq!(stored.outcome, "skipped");
+    assert!(!stored.treated_as_active);
+    stored.code
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_change_the_operation_does_not_edit_is_skipped(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    // Only `updated_at` moves: an approval or invoice change, or a re-read.
+    let now = at(Utc::now());
+    harvest.lock().unwrap().put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff","billable":true,"is_billed":false,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":now}));
+    assert_eq!(
+        skipped_because(&pool, &org, &server).await.as_deref(),
+        Some("nothing the operation edits changed")
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_person_deactivated_in_horae_is_skipped(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    activate(&pool, dana, true).await;
+    activate(&pool, dana, false).await;
+    edited_entry(&harvest, true);
+    assert_eq!(
+        skipped_because(&pool, &org, &server).await.as_deref(),
+        Some("person deactivated in Horae")
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_person_inactive_in_harvest_is_skipped(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let now = at(Utc::now());
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":false,"updated_at":now}));
+    edited_entry(&harvest, true);
+    assert_eq!(
+        skipped_because(&pool, &org, &server).await.as_deref(),
+        Some("person inactive in Harvest")
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn entries_past_the_cap_are_counted_not_replayed(pool: PgPool) {
+    let (org, _, _) = mirrored(&pool).await;
+    let entry: super::super::api_source::ApiTimeEntry = serde_json::from_value(json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff","billable":true,"project":{"id":2},"task":{"id":3},"user":{"id":4},"updated_at":at(Utc::now())})).unwrap();
+    let before = replays(&pool, &org).await.len();
+    let mut counts = ReplayCounts {
+        equal: replay::CAP,
+        ..ReplayCounts::default()
+    };
+    replay::page(&pool, org.id, None, &[entry], &mut counts)
+        .await
+        .unwrap();
+    assert_eq!(counts.not_replayed, 1);
+    assert_eq!(replays(&pool, &org).await.len(), before);
+}
+
+/// Every table a time write, its events or its notifications could reach.
+async fn footprint(pool: &PgPool) -> [i64; 4] {
+    let row = sqlx::query!(
+        r#"SELECT (SELECT count(*) FROM time_entries) AS "entries!",
+                  (SELECT count(*) FROM audit_log) AS "audit!",
+                  (SELECT count(*) FROM horae_outbox) AS "outbox!",
+                  (SELECT count(*) FROM project_budget_notifications) AS "notifications!""#
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    [row.entries, row.audit, row.outbox, row.notifications]
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_replay_leaves_nothing_behind(pool: PgPool) {
+    use crate::models::scoped_time::{TimesheetCommand, TimesheetEntryInput, TimesheetWriteContext};
+    let (org, _, _) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    let (project, task) = sqlx::query!(
+        "SELECT project_id, task_id FROM project_tasks
+          WHERE project_id IN (SELECT id FROM projects WHERE org_id = $1)",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .map(|row| (row.project_id, row.task_id))
+    .unwrap();
+    let before = footprint(&pool).await;
+    let caller = crate::ops::Caller::session(org.id, dana);
+    let signed_out = Some(crate::ops::OpError::unauthenticated());
+
+    // As stored, a never-activated person is refused, replay or not.
+    let as_stored =
+        crate::ops::begin_replay(&pool, caller, crate::ops::ReplayAccount::AsStored).await;
+    assert_eq!(as_stored.err(), signed_out);
+
+    let mut replay = crate::ops::begin_replay(
+        &pool,
+        caller,
+        crate::ops::ReplayAccount::TreatNeverActivatedAsActive,
+    )
+    .await
+    .unwrap();
+    let (tx, actor) = replay.parts();
+    assert!(crate::ops::replaying(tx).await.unwrap());
+    let context = TimesheetWriteContext {
+        expected_requester: actor.requester(),
+        subject_id: dana,
+    };
+    let command = TimesheetCommand::Create {
+        entry: TimesheetEntryInput {
+            project_id: project,
+            task_id: task,
+            spent_date: "2026-11-03".parse().unwrap(),
+            minutes: 60,
+            notes: None,
+            billable: true,
+            start_minute: None,
+        },
+    };
+    let done = crate::ops::time::apply(tx, actor, &context, command)
+        .await
+        .unwrap();
+    // The operation built its event; only a commit would dispatch it.
+    assert_eq!(done.events.len(), 1);
+    replay.finish().await;
+
+    assert_eq!(footprint(&pool).await, before);
+    // Outside the replay she is as the import left her, and refused.
+    let (active, activated) = sqlx::query!(
+        "SELECT active, activated_at IS NOT NULL AS \"activated!\" FROM users WHERE id = $1",
+        dana
+    )
+    .fetch_one(&pool)
+    .await
+    .map(|row| (row.active, row.activated))
+    .unwrap();
+    assert_eq!((active, activated), (false, false));
+    assert_eq!(crate::ops::begin(&pool, caller).await.err(), signed_out);
+    // The flag dies with the replay's transaction.
+    let mut write = crate::ops::begin(&pool, crate::ops::Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    assert!(!crate::ops::replaying(&mut write.tx).await.unwrap());
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_deactivated_person_stays_refused_inside_a_replay(pool: PgPool) {
+    let (org, _, _) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    activate(&pool, dana, true).await;
+    activate(&pool, dana, false).await;
+    let replay = crate::ops::begin_replay(
+        &pool,
+        crate::ops::Caller::session(org.id, dana),
+        crate::ops::ReplayAccount::TreatNeverActivatedAsActive,
+    )
+    .await;
+    assert_eq!(replay.err(), Some(crate::ops::OpError::unauthenticated()));
 }

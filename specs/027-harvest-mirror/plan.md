@@ -163,7 +163,7 @@ Eleven PRs. Each leaves `nix flake check` green and is reviewable on its own.
 1. **Parity alerts and the rehearsal on the test account** (US5; FR-034, FR-036).
 1. **Cutover** (US7; FR-037, FR-038).
 1. **Write-through, optional** (US8; FR-039 to FR-041). Only after the maintainer authorizes it.
-1. **Shadow operations** (US10; FR-042 to FR-048; research R-12). Approved 2026-12-01 as "option 1";
+1. **Shadow operations** (US10; FR-042 to FR-049; research R-12). Approved 2026-12-01 as "option 1";
    lands after PR 4 and PR 7, and before PR 6, whose guard honours its replay context. The time
    entry step replays each entry it is about to apply through `ops::time::apply` as the entry's
    person, in a `ReplayTx` that always rolls back (`ops::begin_replay`), and stores the outcome in

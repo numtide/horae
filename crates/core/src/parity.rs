@@ -19,6 +19,8 @@ pub enum Layer {
     Records,
     Totals,
     Invoices,
+    /// The mirror's replays of Harvest's changes through Horae's operations.
+    Operations,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -27,6 +29,9 @@ pub enum Class {
     MissingInHorae,
     ExtraInHorae,
     Different,
+    /// Horae's operation refused a change Harvest accepted (operations
+    /// layer only).
+    Refused,
     Known,
 }
 
@@ -44,6 +49,12 @@ pub enum Rule {
     /// An aggregate over a period that a record changed after the snapshot
     /// touches.
     Stale,
+    /// A replay refused for permission as the entry's owner: Harvest does
+    /// not say who made the change, and a manager may have made it.
+    OwnerRefused,
+    /// A replay refused under Horae's approval or billing coverage, which
+    /// Harvest does not have.
+    ApprovalLock,
 }
 
 impl Layer {
@@ -52,6 +63,7 @@ impl Layer {
             Self::Records => "records",
             Self::Totals => "totals",
             Self::Invoices => "invoices",
+            Self::Operations => "operations",
         }
     }
 }
@@ -62,6 +74,7 @@ impl Class {
             Self::MissingInHorae => "missing_in_horae",
             Self::ExtraInHorae => "extra_in_horae",
             Self::Different => "different",
+            Self::Refused => "refused",
             Self::Known => "known",
         }
     }
@@ -76,6 +89,8 @@ impl Rule {
             Self::DeletionPending => "deletion_pending",
             Self::InFlight => "in_flight",
             Self::Stale => "stale",
+            Self::OwnerRefused => "owner_refused",
+            Self::ApprovalLock => "approval_lock",
         }
     }
 }
@@ -454,6 +469,44 @@ pub fn fingerprint(key: &FindingKey<'_>) -> [u8; 32] {
         part(field.horae.as_bytes());
     }
     hash.finalize().into()
+}
+
+/// What groups the operations layer's replays into one finding: the action,
+/// the outcome, the known rule, the refusal code and the names of the
+/// differing fields. No ids or values, so one rule that refuses many entries
+/// reads as one finding with a count.
+pub struct OperationPattern<'a> {
+    /// `create`, `update` or `delete`.
+    pub action: &'a str,
+    /// `equal`, `different`, `refused` or `skipped`.
+    pub outcome: &'a str,
+    pub rule: Option<Rule>,
+    pub code: Option<&'a str>,
+    pub fields: &'a [FieldDiff],
+    /// The person had never been activated and was active for the replay
+    /// only: such replays group apart, so a reviewer sees it.
+    pub treated_as_active: bool,
+}
+
+impl OperationPattern<'_> {
+    /// The pattern's fingerprint, also the finding's.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        let mut hash = Sha256::new();
+        let mut part = |bytes: &[u8]| {
+            hash.update((bytes.len() as u64).to_be_bytes());
+            hash.update(bytes);
+        };
+        part(Layer::Operations.as_str().as_bytes());
+        part(self.action.as_bytes());
+        part(self.outcome.as_bytes());
+        part(self.rule.map_or("", Rule::as_str).as_bytes());
+        part(self.code.unwrap_or_default().as_bytes());
+        part(&[u8::from(self.treated_as_active)]);
+        for field in self.fields {
+            part(field.field.as_bytes());
+        }
+        hash.finalize().into()
+    }
 }
 
 /// The Reports API allows 100 requests per 15 minutes (research R-1); the

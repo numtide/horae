@@ -41,7 +41,10 @@ As built in PR 4:
 
 Shadow operations (PR 11, research R-12): the time entry step replays each entry of a page that it
 is about to apply, before the page's import transaction begins, through
-`crate::importers::harvest::mirror::replay`. A replay opens `ops::begin_replay(pool, Caller::session(org, person))`,
+`crate::importers::harvest::mirror::replay`. A replay opens
+`ops::begin_replay(pool, Caller::session(org, person), account)`, where `account` is
+`ReplayAccount::TreatNeverActivatedAsActive` for a person never activated in Horae and active in
+Harvest (FR-049: set active inside the replay's transaction only) and `AsStored` otherwise,
 calls `ops::time::apply`, compares, and rolls back; the outcome goes to `harvest_operation_replays`
 (data-model.md) and to the pass report's `operations` counts. A pass replays at most 500 entries.
 

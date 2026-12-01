@@ -390,6 +390,83 @@ pub async fn begin_read(pool: &PgPool, caller: Caller) -> Result<ReadTx, OpError
     Ok(ReadTx { tx, actor })
 }
 
+/// A change someone made elsewhere (in Harvest, for the mirror), replayed
+/// through the operations as that person to see what Horae would do with it
+/// (spec 027, research R-12). It has no commit: [`ReplayTx::finish`] and drop
+/// both roll back, so nothing a replay writes stays and the events its
+/// operation returns are never dispatched.
+pub struct ReplayTx {
+    tx: Tx,
+    actor: Actor,
+}
+
+/// The account a replay runs as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayAccount {
+    /// As stored: an inactive person is refused as signed out.
+    AsStored,
+    /// A person who has never been activated (`activated_at` is null), as
+    /// imported people are until someone activates them, is active for the
+    /// replay, with the permissions their stored profile gives them. They
+    /// will be active after the cutover, and the replay predicts how Horae
+    /// will treat them then. Anyone deactivated in Horae stays inactive.
+    TreatNeverActivatedAsActive,
+}
+
+/// Begins a replay at READ COMMITTED, as [`begin`] does, and marks the
+/// transaction as one ([`replaying`]).
+pub async fn begin_replay(
+    pool: &PgPool,
+    caller: Caller,
+    account: ReplayAccount,
+) -> Result<ReplayTx, OpError> {
+    let mut tx = begin_bounded(pool, WriteIsolation::ReadCommitted).await?;
+    if let Err(error) = mark_replay(&mut tx, caller, account).await {
+        return Err(roll_back(tx, error).await);
+    }
+    let (tx, actor) = load_actor(tx, caller).await?;
+    Ok(ReplayTx { tx, actor })
+}
+
+async fn mark_replay(tx: &mut Tx, caller: Caller, account: ReplayAccount) -> Result<(), OpError> {
+    sqlx::query!("SELECT set_config('horae.replay', 'on', true)")
+        .fetch_one(&mut **tx)
+        .await?;
+    if account == ReplayAccount::TreatNeverActivatedAsActive {
+        // Inside this transaction only, which never commits.
+        sqlx::query!(
+            "UPDATE users SET active = true
+              WHERE id = $1 AND org_id = $2 AND NOT active AND activated_at IS NULL",
+            caller.user_id,
+            caller.org_id,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+impl ReplayTx {
+    /// The transaction and actor to run the replayed operation with.
+    pub fn parts(&mut self) -> (&mut Tx, &Actor) {
+        (&mut self.tx, &self.actor)
+    }
+
+    pub async fn finish(self) {
+        let _ = self.tx.rollback().await;
+    }
+}
+
+/// Whether `connection` is in a [`ReplayTx`]. The mirror's read-only guard
+/// (spec 027, PR 6) lets a replay through, since it never commits.
+pub async fn replaying(connection: &mut PgConnection) -> Result<bool, OpError> {
+    Ok(
+        sqlx::query_scalar!("SELECT COALESCE(current_setting('horae.replay', true) = 'on', false) AS \"on!\"")
+            .fetch_one(connection)
+            .await?,
+    )
+}
+
 /// What a snapshot read bounds besides its authority locks.
 #[derive(Clone, Copy)]
 pub enum SnapshotLimits {

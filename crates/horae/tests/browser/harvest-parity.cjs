@@ -13,13 +13,15 @@ assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Fixtures
 const firstRun = '019956ed-0000-7000-8000-0000000000c1';
 const secondRun = '019956ed-0000-7000-8000-0000000000c2';
 const jobId = '019956ed-0000-7000-8000-0000000000d2';
-const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, known: { not_imported: 3, rounding: 2 } });
+const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, refused: 0, skipped: 0, known: { not_imported: 3, rounding: 2 } });
+// The mirror's replays through Horae's own operations.
+const operations = { equal: 4, missing_in_horae: 0, extra_in_horae: 0, different: 1, refused: 2, skipped: 1, known: { owner_refused: 1 } };
 const summary = (id, status, unexplained) => ({
   id, job_id: id === secondRun ? jobId : id, started_at: id === secondRun ? '2026-12-01T09:00:00Z' : '2026-11-30T02:30:00Z',
   finished_at: status === 'running' ? null : '2026-12-01T09:02:00Z', status,
   snapshot_at: '2026-11-29T18:00:00Z', months: ['2026-12-01'], weeks: ['2026-11-30'],
   harvest_rounding: 'up 15', horae_rounding: 'off',
-  counts: status === 'running' ? {} : { records: counts(unexplained), totals: counts(), invoices: counts() },
+  counts: status === 'running' ? {} : { records: counts(unexplained), totals: counts(), invoices: counts(), operations },
   not_imported: [{ entity: 'project', field: 'budget', records: 3, changes_amount: false },
     { entity: 'project', field: 'fixed_fee', records: 1, changes_amount: true }],
   expenses_excluded: [{ from: '2025-12-02', to: '2026-12-01', currency: 'USD', cents: 2500 }],
@@ -91,11 +93,16 @@ const job = status => ({
       await expect(panel.getByTestId('parity-unexplained')).toHaveText('2 unexplained differences');
       await expect(panel.getByTestId('parity-pending')).toHaveText('1 difference seen for the first time');
       const table = panel.getByRole('table', { name: 'Results by layer' });
-      await expect(table.getByRole('row')).toHaveCount(4);
-      // Equal, missing, only in Horae, different, explained.
+      await expect(table.getByRole('row')).toHaveCount(5);
+      // Equal, missing, only in Horae, different, refused, explained.
       const records = table.getByRole('row', { name: /Records/ }).getByRole('cell');
       await expect(records.nth(3)).toHaveText('2');
-      await expect(records.nth(4)).toHaveText('5');
+      await expect(records.nth(4)).toHaveText('0');
+      await expect(records.nth(5)).toHaveText('5');
+      const replayed = table.getByRole('row', { name: /Replayed changes/ }).getByRole('cell');
+      await expect(replayed.nth(3)).toHaveText('1');
+      await expect(replayed.nth(4)).toHaveText('2');
+      await expect(replayed.nth(5)).toHaveText('1');
       await expect(panel.getByText('Time rounding: Harvest up 15, Horae off.')).toBeVisible();
       await expect(panel.getByTestId('parity-not-imported')).toContainText('project fixed_fee: 1 record');
       await expect(panel.getByTestId('parity-not-imported').getByText('changes amounts')).toHaveCount(1);

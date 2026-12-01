@@ -192,7 +192,7 @@ pub async fn findings(
         .into_iter()
         .next()
         .ok_or_else(|| OpError::not_found(RUN_NOT_FOUND))?;
-    let findings = parity::store::findings(&mut **tx, org_id, run_id)
+    let findings = parity::store::findings_per_record(&mut **tx, org_id, run_id)
         .await
         .map_err(storage)?;
     Ok((summary, findings))

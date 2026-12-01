@@ -37,14 +37,26 @@ impl Pass<'_> {
         let mut counts = MirrorEntityCounts::new(entity);
         let mut fetch = self.harvest.fetch::<ApiTimeEntry>("time_entries", since)?;
         while let Some(page) = fetch.pages.recv().await {
-            let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
-            let parents = parents(&mut tx, self.org_id, &page)
+            // Read outside the page's transaction: the import lock keeps any
+            // other writer of Harvest data out meanwhile.
+            let parents = parents(&mut *self.conn, self.org_id, &page)
                 .await
                 .map_err(anyhow::Error::from)?;
             let (ready, waiting): (Vec<ApiTimeEntry>, Vec<ApiTimeEntry>) = page
                 .into_iter()
                 .partition(|entry| !entry.is_running && parents.know(entry));
             counts.deferred += waiting.len() as u64;
+            // Before the page's transaction, so the two never wait on each
+            // other's locks.
+            super::replay::page(
+                self.replay.pool,
+                self.org_id,
+                self.replay.pass_job_id,
+                &ready,
+                &mut self.report.operations,
+            )
+            .await?;
+            let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
             let data = HarvestData {
                 users: parents.users,
                 ..HarvestData::default()

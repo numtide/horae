@@ -34,6 +34,7 @@ use crate::state::AppState;
 
 mod harvest;
 mod invoices;
+mod operations;
 mod records;
 pub(crate) mod store;
 mod totals;

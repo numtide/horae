@@ -134,6 +134,20 @@ pub struct MirrorPassReport {
     /// Set when the pass found the mirror off or paused and did nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<MirrorState>,
+    /// The time entries the pass replayed through Horae's operations.
+    #[serde(default)]
+    pub operations: ReplayCounts,
+}
+
+/// Outcomes of a pass's replays (spec 027, research R-12).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReplayCounts {
+    pub equal: u64,
+    pub different: u64,
+    pub refused: u64,
+    pub skipped: u64,
+    /// Entries past the pass's replay cap.
+    pub not_replayed: u64,
 }
 
 impl MirrorPassReport {
@@ -148,6 +162,7 @@ impl MirrorPassReport {
             errors: Vec::new(),
             omitted_errors: 0,
             idle: None,
+            operations: ReplayCounts::default(),
         }
     }
 
