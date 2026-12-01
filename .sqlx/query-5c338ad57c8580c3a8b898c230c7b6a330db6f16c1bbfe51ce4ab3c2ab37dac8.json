@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "CREATE FUNCTION public.now() RETURNS timestamptz LANGUAGE plpgsql AS $$\n           BEGIN\n             IF current_setting('horae.slept', true) IS DISTINCT FROM 'on' THEN\n               PERFORM set_config('horae.slept', 'on', false);\n               PERFORM pg_sleep(1);\n             END IF;\n             RETURN pg_catalog.now();\n           END $$",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5c338ad57c8580c3a8b898c230c7b6a330db6f16c1bbfe51ce4ab3c2ab37dac8"
+}

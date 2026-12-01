@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM horae_jobs j USING unnest($1::text[], $2::int[]) AS k(kind, secs)\n                    WHERE j.kind = k.kind AND j.status = 'succeeded'\n                      AND j.finished_at < now() - k.secs * interval '1 second'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int4Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a0979901681fb940aad61c72762124a7fa12d76020d406920b935ac15f333104"
+}
