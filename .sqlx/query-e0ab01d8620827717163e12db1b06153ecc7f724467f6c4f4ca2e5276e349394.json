@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO horae_jobs (id, org_id, kind, payload, idempotency_key, max_attempts, status, finished_at)\n                 VALUES ($1, $2, 'import', '{}', $3, 1, 'failed', now() - $4::int * interval '1 day')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e0ab01d8620827717163e12db1b06153ecc7f724467f6c4f4ca2e5276e349394"
+}
