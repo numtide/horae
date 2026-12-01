@@ -1254,6 +1254,7 @@ fn account_server(
             "projects" => serde_json::to_value(&catalog.projects).unwrap(),
             "tasks" => serde_json::to_value(&catalog.tasks).unwrap(),
             "users" => serde_json::to_value(&catalog.users).unwrap(),
+            "user_assignments" => serde_json::to_value(&catalog.user_assignments).unwrap(),
             "invoices" => json!(account.invoices),
             "time_entries" if account.entries_fail => {
                 return Response {

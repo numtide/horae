@@ -12,6 +12,7 @@ use horae_core::importers::harvest::types::{EntryScan, SourceRow};
 pub(super) use horae_harvest::http;
 pub use horae_harvest::v2::{
     ApiClient, ApiInvoice, ApiInvoiceLine, ApiProject, ApiTask, ApiTimeEntry, ApiUser,
+    ApiUserAssignment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -25,6 +26,9 @@ pub struct HarvestData {
     pub projects: Vec<ApiProject>,
     pub tasks: Vec<ApiTask>,
     pub users: Vec<ApiUser>,
+    /// Absent from checkpoints saved before assignments were imported.
+    #[serde(default)]
+    pub user_assignments: Vec<ApiUserAssignment>,
     /// Absent from checkpoints saved before invoices were imported.
     #[serde(default)]
     pub invoices: Vec<ApiInvoice>,

@@ -57,7 +57,9 @@ impl From<MoneyError> for Failure {
     fn from(error: MoneyError) -> Self {
         let kind = match error {
             MoneyError::UnknownCurrency(_) => InvoiceErrorKind::UnknownCurrency,
-            MoneyError::Precision { .. } | MoneyError::Invalid(_) => {
+            MoneyError::Precision { .. }
+            | MoneyError::RatePrecision(_)
+            | MoneyError::Invalid(_) => {
                 InvoiceErrorKind::AmountPrecision
             }
         };

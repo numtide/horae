@@ -11,6 +11,7 @@
 pub mod account_switch;
 pub mod api_source;
 pub mod apply;
+pub mod billing;
 pub mod client_settings;
 pub mod credentials;
 pub mod csv_source;
@@ -339,7 +340,7 @@ pub async fn complete_cli_api_fixture(
             "projects" => json!([{"id":102,"name":"CLI API Project","client":{"id":101}}]),
             "tasks" => json!([{"id":103,"name":"CLI API Task"}]),
             "users" => json!([{"id":104,"email":email}]),
-            "invoices" => json!([]),
+            "user_assignments" | "invoices" => json!([]),
             "time_entries" => json!([{
                 "id":105,"spent_date":"2026-09-14","hours":1,
                 "notes":"cli-api-acceptance","project":{"id":102},

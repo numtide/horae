@@ -11,8 +11,8 @@ use uuid::Uuid;
 
 use super::api_source::http::ApiHttp;
 use super::api_source::{
-    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser, HarvestData,
-    RowLookup,
+    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser,
+    ApiUserAssignment, HarvestData, RowLookup,
 };
 use super::report::ImportReport;
 use super::resolve::{OrgDefaults, RunCache};
@@ -90,6 +90,17 @@ pub(super) fn fetch(
         || pages.is_closed(),
         |page| {
             catalog.users.extend(page);
+            Ok(())
+        },
+    )?;
+    http.pages::<ApiUserAssignment>(
+        access,
+        account,
+        "user_assignments",
+        None,
+        || pages.is_closed(),
+        |page| {
+            catalog.user_assignments.extend(page);
             Ok(())
         },
     )?;

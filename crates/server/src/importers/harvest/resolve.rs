@@ -82,6 +82,12 @@ impl From<convert::ConvertError> for RowFailure {
     }
 }
 
+impl From<convert::MoneyError> for RowFailure {
+    fn from(e: convert::MoneyError) -> Self {
+        RowFailure::new(e.to_string())
+    }
+}
+
 /// The three cacheable parent levels. A time entry is never cached (each row is a
 /// distinct entry), so it cannot be represented here — making a stray cache write
 /// against it impossible by construction.

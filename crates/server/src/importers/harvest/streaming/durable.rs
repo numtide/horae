@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::super::api_source::http::{ApiHttp, PageCursor};
 use super::super::api_source::{
-    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser, EntryWindow,
-    HarvestData, RowLookup, invoice_mark,
+    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser,
+    ApiUserAssignment, EntryWindow, HarvestData, RowLookup, invoice_mark,
 };
 use super::super::report::ImportReport;
 use super::super::resolve::{OrgDefaults, RunCache, preview::forget_lost_people};
@@ -45,6 +45,7 @@ enum Collection {
     Projects,
     Tasks,
     Users,
+    UserAssignments,
     Invoices,
     TimeEntries,
 }
@@ -56,6 +57,7 @@ impl Collection {
             Self::Projects => "projects",
             Self::Tasks => "tasks",
             Self::Users => "users",
+            Self::UserAssignments => "user_assignments",
             Self::Invoices => "invoices",
             Self::TimeEntries => "time_entries",
         }
@@ -66,7 +68,8 @@ impl Collection {
             Self::Clients => Some(Self::Projects),
             Self::Projects => Some(Self::Tasks),
             Self::Tasks => Some(Self::Users),
-            Self::Users => Some(Self::Invoices),
+            Self::Users => Some(Self::UserAssignments),
+            Self::UserAssignments => Some(Self::Invoices),
             Self::Invoices => Some(Self::TimeEntries),
             Self::TimeEntries => None,
         }
@@ -117,6 +120,7 @@ impl Checkpoint {
             + self.catalog.projects.len()
             + self.catalog.tasks.len()
             + self.catalog.users.len()
+            + self.catalog.user_assignments.len()
             + self.catalog.invoices.len()
     }
 
@@ -166,6 +170,7 @@ enum Rows {
     Projects(Vec<ApiProject>),
     Tasks(Vec<ApiTask>),
     Users(Vec<ApiUser>),
+    UserAssignments(Vec<ApiUserAssignment>),
     Invoices(Vec<ApiInvoice>),
     Entries(Vec<ApiTimeEntry>),
 }
@@ -305,6 +310,13 @@ fn fetch(
                 pages,
                 Rows::Users,
             )?,
+            Collection::UserAssignments => fetch_pages(
+                &mut http,
+                (access, account),
+                &mut download,
+                pages,
+                Rows::UserAssignments,
+            )?,
             Collection::Invoices => {
                 fetch_pages(&mut http, (access, account), &mut download, pages, |page| {
                     window.see(&page);
@@ -384,6 +396,9 @@ pub(super) async fn apply(
                     Rows::Projects(rows) => checkpoint.catalog.projects.extend(rows),
                     Rows::Tasks(rows) => checkpoint.catalog.tasks.extend(rows),
                     Rows::Users(rows) => checkpoint.catalog.users.extend(rows),
+                    Rows::UserAssignments(rows) => {
+                        checkpoint.catalog.user_assignments.extend(rows)
+                    }
                     Rows::Invoices(rows) => checkpoint.catalog.invoices.extend(rows),
                     Rows::Entries(_) => bail!("API entries preceded catalog completion"),
                 }

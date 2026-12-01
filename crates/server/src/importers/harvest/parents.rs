@@ -1,5 +1,6 @@
 //! Import API catalog records independently of time entries, in FK order:
-//! clients, projects, tasks, then people, so entries find all of them.
+//! clients, projects, tasks, people, then people's project assignments, so
+//! entries find all of them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -9,7 +10,8 @@ use horae_core::importers::harvest::types::{
 };
 use sqlx::{Acquire, Postgres, Transaction};
 
-use super::api_source::{ApiClient, ApiProject, ApiTask, ApiUser, HarvestData};
+use super::api_source::{ApiClient, ApiProject, ApiTask, ApiUser, ApiUserAssignment, HarvestData};
+use super::billing::{self, ProjectBilling};
 use super::report::ImportReport;
 use super::resolve::fields::{ClientFields, ProjectFields, TaskFields};
 use super::resolve::{
@@ -21,6 +23,9 @@ enum Parent<'a> {
     Project(&'a ApiProject, Option<&'a ApiClient>),
     Task(&'a ApiTask),
     Person(&'a ApiUser),
+    /// Membership has no entity of its own in the report; a failure is
+    /// reported with the project's.
+    Assignment(&'a ApiUserAssignment),
 }
 
 impl Parent<'_> {
@@ -30,6 +35,17 @@ impl Parent<'_> {
             Self::Project(p, _) => (EntityType::Project, p.id),
             Self::Task(t) => (EntityType::Task, t.id),
             Self::Person(u) => (EntityType::Person, u.id),
+            Self::Assignment(a) => (EntityType::Project, a.project.id),
+        }
+    }
+
+    fn source_location(&self) -> String {
+        match self {
+            Self::Assignment(a) => format!("user_assignment {}", a.id),
+            _ => {
+                let (entity, id) = self.identity();
+                format!("{} {id}", entity.as_str())
+            }
         }
     }
 }
@@ -38,6 +54,8 @@ impl Parent<'_> {
 enum Applied {
     Parents(Vec<(EntityType, Resolved)>),
     Person(resolve::UserKey, ReportPerson, Option<IdNotice>),
+    /// A membership, or one skipped because its project or person failed.
+    Assignment,
 }
 
 /// Normalized emails that more than one Harvest person uses. Matching either
@@ -93,10 +111,14 @@ pub(super) async fn apply_batch(
                 .map(|p| Parent::Project(p, clients.get(&p.client.id).copied())),
         )
         .chain(data.tasks.iter().map(Parent::Task))
-        .chain(data.users.iter().map(Parent::Person));
+        .chain(data.users.iter().map(Parent::Person))
+        .chain(data.user_assignments.iter().map(Parent::Assignment));
     let shared = shared_emails(&data.users);
     for parent in parents.skip(range.start).take(range.len()) {
         let (entity, id) = parent.identity();
+        let source_location = parent.source_location();
+        // A failed membership leaves its project usable by the entries.
+        let parent_record = !matches!(parent, Parent::Assignment(_));
         let mut sp = tx.begin().await?;
         match resolve_parent(&mut sp, cache, org, &shared, parent).await {
             Ok(Applied::Parents(resolved)) => {
@@ -132,13 +154,16 @@ pub(super) async fn apply_batch(
                     report.note_id(notice);
                 }
             }
+            Ok(Applied::Assignment) => sp.commit().await?,
             Err(failure) => {
                 sp.rollback().await?;
-                cache.mark_failed(entity, id);
+                if parent_record {
+                    cache.mark_failed(entity, id);
+                }
                 report.record(
                     entity,
                     &RowOutcome::Errored {
-                        source_location: format!("{} {id}", entity.as_str()),
+                        source_location,
                         reason: failure.reason,
                         person: failure.person,
                         entry_kind: failure.entry_kind,
@@ -148,7 +173,11 @@ pub(super) async fn apply_batch(
         }
     }
     // Invoices follow the catalog records they name, in the same positions.
-    let catalog = data.clients.len() + data.projects.len() + data.tasks.len() + data.users.len();
+    let catalog = data.clients.len()
+        + data.projects.len()
+        + data.tasks.len()
+        + data.users.len()
+        + data.user_assignments.len();
     if range.end >= catalog {
         let invoices = range.start.saturating_sub(catalog)..range.end - catalog;
         super::invoices::apply_batch(tx, cache, org.org_id, data, report, invoices).await?;
@@ -189,6 +218,13 @@ async fn resolve_person(
     };
     let (key, horae_id, outcome, notice) =
         resolve::resolve_person(conn, org.org_id, &fields).await?;
+    billing::apply_person_rates(
+        conn,
+        horae_id,
+        user.default_hourly_rate.as_ref(),
+        user.cost_rate.as_ref(),
+    )
+    .await?;
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -207,6 +243,42 @@ async fn resolve_person(
     ))
 }
 
+/// Harvest already gives an active assignment's person the project, and the
+/// person needs the membership to track time on it in Horae; its rate prices
+/// the person's time where the project bills by person. An inactive one is
+/// left alone: the import adds and rates, it never removes.
+async fn resolve_assignment(
+    conn: &mut sqlx::PgConnection,
+    cache: &RunCache,
+    org: OrgDefaults<'_>,
+    assignment: &ApiUserAssignment,
+) -> Result<Applied, RowFailure> {
+    let (project, person) = (assignment.project.id, assignment.user.id);
+    // The failed project or person is reported already.
+    if !assignment.is_active
+        || cache.parent_failed(EntityType::Project, project)
+        || cache.parent_failed(EntityType::Person, person)
+    {
+        return Ok(Applied::Assignment);
+    }
+    let rate = billing::assignment_rate(assignment)?;
+    let project_id = match cache.project_by_harvest_id(project) {
+        Some(id) => Some(id),
+        None => {
+            super::provenance::lookup(&mut *conn, org.org_id, EntityType::Project, project).await?
+        }
+    };
+    let user_id =
+        super::provenance::lookup(&mut *conn, org.org_id, EntityType::Person, person).await?;
+    let (Some(project_id), Some(user_id)) = (project_id, user_id) else {
+        return Err(RowFailure::new(format!(
+            "project {project} or person {person} of the assignment was not imported"
+        )));
+    };
+    billing::add_member(conn, project_id, user_id, rate).await?;
+    Ok(Applied::Assignment)
+}
+
 async fn resolve_parent(
     conn: &mut sqlx::PgConnection,
     cache: &RunCache,
@@ -216,6 +288,9 @@ async fn resolve_parent(
 ) -> Result<Applied, RowFailure> {
     Ok(Applied::Parents(match parent {
         Parent::Person(user) => return resolve_person(conn, org, shared, user).await,
+        Parent::Assignment(assignment) => {
+            return resolve_assignment(conn, cache, org, assignment).await;
+        }
         Parent::Client(client) => vec![(
             EntityType::Client,
             resolve::resolve_client(conn, cache, org, &client_fields(client)).await?,
@@ -248,8 +323,14 @@ async fn resolve_parent(
                 project_ends_on: project.ends_on,
                 harvest_updated_at: project.updated_at,
             };
+            let billing =
+                ProjectBilling::of(project.bill_by.as_deref(), project.hourly_rate.as_ref())?;
             let resolved_project =
                 resolve::resolve_project(conn, cache, org, resolved_client.id, &fields).await?;
+            if let Some(billing) = billing {
+                billing::apply_project_billing(conn, org.org_id, resolved_project.id, billing)
+                    .await?;
+            }
             vec![
                 (EntityType::Client, resolved_client),
                 (EntityType::Project, resolved_project),

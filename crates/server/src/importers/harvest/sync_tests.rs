@@ -5,6 +5,7 @@ use serde_json::json;
 
 mod api_ids;
 mod archived_clients;
+mod billing;
 mod checkpoints;
 mod invoices;
 mod paging;

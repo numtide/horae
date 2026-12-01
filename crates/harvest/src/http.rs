@@ -118,7 +118,13 @@ impl ApiHttp {
         ensure!(
             matches!(
                 collection,
-                "clients" | "projects" | "tasks" | "users" | "invoices" | "time_entries"
+                "clients"
+                    | "projects"
+                    | "tasks"
+                    | "users"
+                    | "invoices"
+                    | "time_entries"
+                    | "user_assignments"
             ),
             "unsupported Harvest collection"
         );

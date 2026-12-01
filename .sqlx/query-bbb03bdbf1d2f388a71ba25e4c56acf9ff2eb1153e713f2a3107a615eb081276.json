@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ps.rate_mode, p.rate_cents FROM projects p\n         JOIN project_settings ps ON ps.project_id = p.id WHERE p.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rate_mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "rate_cents",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "bbb03bdbf1d2f388a71ba25e4c56acf9ff2eb1153e713f2a3107a615eb081276"
+}

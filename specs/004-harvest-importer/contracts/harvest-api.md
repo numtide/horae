@@ -28,8 +28,37 @@ Data base host: Harvest's API v2 data host (`api.harvestapp.com/v2`).
 | 1 | `GET /clients` | `clients` |
 | 2 | `GET /projects` | `projects` (references `client`) |
 | 3 | `GET /tasks` and `GET /task_assignments` (or per-project `GET /projects/{id}/task_assignments`) | `tasks` + `project_tasks` |
-| 4 | `GET /users` | reference only — resolve each entry's user to a Horae user by email (FR-010); **never written to `users`** |
-| 5 | `GET /time_entries` | `time_entries` (references user/client/project/task by id) |
+| 4 | `GET /users` | match or create each person (FR-010, superseded by spec 019); `default_hourly_rate` → `users.billable_rate_cents` and `cost_rate` → `users.cost_rate_cents`, each only when Harvest has one |
+| 5 | `GET /user_assignments` | `assignments`: active assignments only, with `rate_cents` from `hourly_rate` when `use_default_rates` is false (none otherwise); an inactive assignment removes nothing |
+| 6 | `GET /time_entries` | `time_entries` (references user/client/project/task by id) |
+
+### Project billing
+
+A project's `bill_by` and `hourly_rate` set its rate mode (`project_settings.rate_mode`) and, when it
+bills by project, its rate (`projects.rate_cents`). Every import does this, for new and existing
+projects:
+
+| Harvest `bill_by` | `rate_mode` | `projects.rate_cents` |
+|---|---|---|
+| `Project` | `project` | `hourly_rate` |
+| `Tasks` | `task` | unchanged |
+| `People` | `person` | unchanged |
+| `none` | `project` | none |
+
+`none` is Harvest's "no billable rate": hours stay billable and carry no amount. Project mode with no
+rate prices them at zero; the task and person modes would fall back to the client's default rate. A
+project without settings gets them with the values that keep what it showed before (members see its
+reports, an hours budget counts non-billable time, Net 30), owned by the organization's first
+administrator. A project with settings keeps all of them except the rate mode. An unknown `bill_by`
+fails the project. Rates convert exactly to hundredths: a third non-zero decimal fails the record
+instead of rounding. The CSV source has no billing method, so its projects keep the legacy precedence.
+
+Known difference: Harvest applies a person's default rate as a plain number in the project's
+currency. Horae applies it to a project with settings only when the project's currency is the
+organization's default currency, so a person-billed project in another currency prices the time of
+people who use their default rate at the client's default rate (none, for an import). Per-project
+rates on assignments are not affected. As of 2026-12-01 no production project is affected: the one
+person-billed project outside the default currency has per-project rates for all its people.
 
 Each object carries a stable numeric `id` (→ provenance) and an `updated_at` (→ incremental watermark).
 
@@ -57,7 +86,7 @@ Horae's exporter (`crates/horae/src/harvest/` — `mod.rs`, `types.rs`, `auth.rs
 - **Project** (`HarvestProject`): `code`, `name`, `is_active`, `is_billable`, `bill_by`, `budget_by`, `budget` (from `budget_minutes / 60` or `budget_amount_cents / 100`), `client` ref.
 - **Client** (`HarvestClient`): `name`, `is_active`, `address`, `currency`.
 - **Task** (`HarvestTask`): `name`, `is_active`, `billable_by_default`, `default_hourly_rate = cents / 100`.
-- **User** (`HarvestUser`): `first_name`, `last_name`, `email`, rates — the importer **reads** this shape (via `GET /users`) to match users by email but never creates them.
+- **User** (`HarvestUser`): `first_name`, `last_name`, `email`, rates — the importer reads this shape (via `GET /users`) to match or create people and to set their default billable and cost rates.
 
 ### Inverse transforms the importer performs
 
