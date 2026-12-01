@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind, cadence, zone_source, concurrency_key, payload FROM horae_job_schedules\n          WHERE org_id = $1 AND name = 'harvest_parity_check'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "cadence",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "zone_source",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "concurrency_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "payload",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "79913a6d8c9198ca2749db614bb142222b95aa9151461ea634c5113f9016d886"
+}

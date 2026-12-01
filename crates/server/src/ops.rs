@@ -34,6 +34,7 @@ pub mod api_tokens;
 pub mod approvals;
 pub mod clients;
 mod error;
+pub mod harvest_parity;
 pub mod importers;
 pub mod invoices;
 pub mod oauth;

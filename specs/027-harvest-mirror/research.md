@@ -59,14 +59,28 @@ rule and adds the margin.
 Alternatives considered: the greatest `updated_at` seen in a step. It uses Harvest's clock, but a
 record committed late with an earlier `updated_at` than one already seen would be skipped forever.
 
-Not confirmed from the docs, to check in the rehearsal (T073):
+Confirmed on 2026-12-01 by probes on the Harvest test account (fixtures created and deleted; the
+fixture project archived for the probe and reactivated):
 
-- whether a payment moves its invoice's `updated_at` (spec 025 relies on `due_amount` changing; if the
-  invoice does not move, the invoice step also lists invoices whose state is open, which are few);
-- whether moving a project to another client moves the project's time entries' `updated_at`;
-- whether archiving a project or changing a task assignment's rate moves anything but the
-  assignment;
-- whether `updated_since` is inclusive (harmless either way with the margin).
+- P1: `updated_since` is exclusive. A record whose `updated_at` equals the bound is not returned,
+  so the 5-minute margin is required, not only a safeguard.
+- P2: renaming a task moves only the task.
+- P3: changing a task assignment's `hourly_rate` moves the task assignment, the user assignment and
+  every unbilled time entry of that task on the project, whose `billable_rate` becomes the new rate.
+  Harvest re-rates existing entries, so parity compares each entry's rate, and an entry re-rated
+  after an import is in flight until the next one.
+- P4: changing a task's default rate moves only the task; projects keep the rate they copied.
+- P5: moving a project to another client moves only the project. The entries' `updated_at` does not
+  change, but reading an entry returns the new client. Harvest refuses the move when the project
+  has invoices ("Client does not match linked invoices"). Parity therefore marks as stale every
+  aggregate whose period has entries of a project changed after the snapshot.
+- P7: changing a user assignment's `hourly_rate` on a project billed by task moved nothing
+  observable.
+- P8: marking an invoice sent and recording a payment both move the invoice's `updated_at`, and
+  `updated_since` lists the invoice after the payment.
+- P9: archiving a project moves only the project, not its assignments or entries.
+
+A client rename was not measured reliably.
 
 ## R-3. The importer's current shape and what the mirror reuses
 

@@ -13,7 +13,7 @@ Each takes `(tx, actor, input)`, requires `actor.administrator()`, writes the au
 | `resume` | none | `state = on`, authority = actor, schedules enabled, a pass enqueued | not paused; connection refused and not renewed |
 | `run_pass` | `scope: incremental \| full` | enqueues a pass (or returns the existing one) | not on |
 | `set_interval` | `interval_secs` (60..=3600) | updates the pass schedule | out of range |
-| `run_parity` | `months: nightly \| all` | enqueues a parity job | mirror off |
+| `run_parity` | `months: nightly \| all` | enqueues a parity job; lives in `ops::harvest_parity` and needs no mirror ([parity.md](parity.md#operations-and-server-functions)) | no connection or completed full import |
 | `cut_over` | `override_unexplained: Option<u32>` | final pass, final parity, then `state = off`, schedules deleted, write-through enrollments removed | last parity has unexplained findings and `override_unexplained` is not that count |
 | `set_write_through` (PR 10) | `person_id`, `enabled: bool` | enrollment row | `HORAE_HARVEST_WRITE_THROUGH` not set; person has no Harvest provenance |
 

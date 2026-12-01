@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs SET status = 'failed', finished_at = now(), error = $3\n            WHERE id = $1 AND org_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2e3400a02eb189c10eb32e45f9c357cccca5e5f848a58f4a6c297c1f7c60a85"
+}

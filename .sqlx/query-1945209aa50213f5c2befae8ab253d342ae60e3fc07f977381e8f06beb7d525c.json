@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs\n              SET status = 'succeeded', finished_at = now(), months = $3, weeks = $4,\n                  harvest_rounding = $5, horae_rounding = $6, counts = $7, not_imported = $8,\n                  expenses_excluded = $9, unexplained = $10, pending = $11\n            WHERE id = $1 AND org_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "DateArray",
+        "DateArray",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1945209aa50213f5c2befae8ab253d342ae60e3fc07f977381e8f06beb7d525c"
+}

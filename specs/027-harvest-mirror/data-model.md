@@ -137,18 +137,25 @@ or `paused`.
 
 | Column | Type | Notes |
 | --- | --- | --- |
-| `id` | uuid | v7 |
+| `id` | uuid | v7; `UNIQUE (id, org_id)` for the findings' foreign key |
 | `org_id` | uuid | |
 | `job_id` | uuid | The parity job |
 | `started_at`, `finished_at` | timestamptz | |
-| `watermarks` | jsonb | The `synced_watermark` compared against (FR-027) |
-| `months` | daterange[] | The months layer 2 covered |
-| `counts` | jsonb | Per layer and class: `{"records": {"equal": n, "missing_in_horae": n, …}, …}` |
+| `snapshot_at` | timestamptz, null | What Horae's data stands for: the last committed import's capture start with the mirror off (FR-027) |
+| `import_job_id` | uuid, null | That import's job |
+| `watermarks` | jsonb | The `synced_watermark` at the start of the run |
+| `months` | date[] | First days of the months layer 2 covered |
+| `weeks` | date[] | First days of the weeks the person-week layer covered |
+| `harvest_rounding`, `horae_rounding` | text | Harvest's inferred time rounding (`off`, `ambiguous`, `unknown`, or `<direction> <minutes>`) and Horae's setting |
+| `counts` | jsonb | Per layer and class: `{"records": {"equal": n, "missing_in_horae": n, …, "known": {"rounding": n, …}}, …}` |
+| `not_imported` | jsonb | `[{"entity", "field", "records", "changes_amount"}]`: fields the importer does not carry yet |
+| `expenses_excluded` | jsonb | `[{"from", "to", "currency", "cents"}]`: expense amounts left out of the uninvoiced comparison |
 | `unexplained` | integer | Confirmed findings without a rule |
-| `pending` | integer | First sightings |
-| `status` | text | `succeeded`, `failed`, `partial` (a layer could not finish) |
+| `pending` | integer | First sightings without a rule |
+| `status` | text | `running`, `succeeded`, `failed`, `partial` (a layer could not finish) |
+| `error` | text, null | Why a failed run failed, at most 4 KiB |
 
-Kept for at least a year.
+Kept for at least a year. Migration `0020_harvest_parity.sql`.
 
 ### `harvest_parity_findings` (PR 7)
 
@@ -158,12 +165,12 @@ Kept for at least a year.
 | `org_id` | uuid | |
 | `run_id` | uuid | FK `(run_id, org_id)` ON DELETE CASCADE |
 | `layer` | text | `records`, `totals`, `invoices` |
-| `entity` | text | `person`, `client`, `project`, `task`, `task_assignment`, `user_assignment`, `time_entry`, `invoice`, or a report (`report_client`, `report_project`, `report_task`, `report_person`, `uninvoiced`) |
+| `entity` | text | `person`, `client`, `project`, `task`, `task_assignment`, `user_assignment`, `time_entry`, `invoice`, or an aggregate (`report_client`, `report_project`, `report_task`, `report_person`, `person_week`, `uninvoiced`, `billing_mode`, `rounding_setting`) |
 | `harvest_id` | bigint, null | Records and invoices |
 | `horae_id` | uuid, null | |
-| `aggregate_key` | jsonb, null | Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}` |
+| `aggregate_key` | jsonb, null | Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}`; a differing report aggregate adds `entries`, `billable_entries` and `decimals`, the rounding bound's inputs. Task and user assignments: `{"project": …, "task" or "person": …}` |
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
-| `rule` | text, null | For `known`: `rounding`, `unsupported`, `deletion_pending`, `in_flight` |
+| `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
 | `fingerprint` | bytea | SHA-256 of layer, entity, ids or key, class and fields |
 | `confirmed` | boolean | The fingerprint was in the previous completed run |

@@ -59,6 +59,9 @@ const longId = 'fixture'.repeat(40);
     if (pathname.includes('harvest_change_account')) { changes++; if (gate) await gate; return route.abort('failed'); }
     if (pathname.includes('harvest_disconnect')) { disconnects++; if (gate) await gate; return route.abort('failed'); }
     if (pathname === '/api/import/harvest/history') return reply(history);
+    if (pathname === '/api/import/harvest/parity/overview') {
+      return reply({ schedule: null, runs: [], days_since_unexplained: null, ready: false });
+    }
     if (pathname === '/api/import/harvest/status') {
       statusReads.push(request.postDataJSON().job_id);
       if (statusFailure) return route.abort('failed');

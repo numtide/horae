@@ -41,7 +41,7 @@ pub struct HarvestData {
 /// Expand ordinary JSON exponents without changing the user-input grammar.
 /// Exponents beyond the core converter's precision remain unexpanded for its
 /// validation, rather than allocating an attacker-controlled output size.
-pub(super) fn decimal(n: &serde_json::Number) -> String {
+pub(crate) fn decimal(n: &serde_json::Number) -> String {
     let text = n.to_string();
     let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
         return text;
