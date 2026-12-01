@@ -162,8 +162,8 @@ per entity in pass order (created, updated, skipped, unsupported, deferred, erro
 it advanced, the first 50 record errors (`entity`, `location`, `reason`) and the count past them,
 and `idle` when the pass found the mirror off or paused and did nothing. `deferred` records wait
 for a parent the pass has not read yet, or are running timers; they hold the watermark back without
-being errors. A reconciliation's report counts
-removed, archived and kept records per entity. A parity job's report is the run's
-`ParityRunSummary`. All stay under the existing 16 KiB report budget; detail goes to the error
-chunks (pass,
-reconciliation) or to `harvest_parity_findings`.
+being errors. Its `operations` counts the replays of PR 11 (`equal`, `different`, `refused`,
+`skipped`, and `not_replayed` past the per-pass cap). A reconciliation's report counts removed,
+archived and kept records per entity. A parity job's report is the run's `ParityRunSummary`. All
+stay under the existing 16 KiB report budget; detail goes to the error chunks (pass,
+reconciliation), to `harvest_operation_replays` or to `harvest_parity_findings`.

@@ -193,6 +193,34 @@ records (FR-016).
 
 Kept for at least a year. Migration `0020_harvest_parity.sql`.
 
+### `harvest_operation_replays` (PR 11)
+
+One mirrored change replayed through Horae's operations (research R-12, FR-042 to FR-047). A pass
+writes one row per replayed entry, equal ones included so the run can count them; the next parity
+run claims every row without a run and turns them into `operations` findings. Kept as long as
+findings (90 days).
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | v7 |
+| `org_id` | uuid | FK to `organizations` |
+| `pass_job_id` | uuid, null | The pass that replayed it |
+| `run_id` | uuid, null | The parity run that took it; FK `(run_id, org_id)` ON DELETE CASCADE |
+| `replayed_at` | timestamptz | |
+| `action` | text | `create`, `update`, `delete`; `CHECK` |
+| `outcome` | text | `equal`, `different`, `refused`, `skipped`; `CHECK` |
+| `rule` | text, null | A known class: `owner_refused`, `approval_lock` |
+| `code` | text, null | For a refusal, the `OpError` kind and message (`conflict: …`); for a skip, its reason |
+| `harvest_id` | bigint | The Harvest time entry |
+| `horae_id` | uuid, null | The Horae entry, for an update or a delete |
+| `person_id` | uuid, null | The Horae person the replay ran as |
+| `fields` | jsonb | `[{"field", "harvest", "horae"}]`: the differing fields, or for a refusal one `outcome` field |
+| `pattern` | bytea | SHA-256 of action, outcome, rule, code and the differing fields' names; the finding's fingerprint |
+
+Index on `(org_id, run_id)` for claiming and on `(org_id, pattern, replayed_at)` for a pattern's
+first sighting. Migration `0022_harvest_operation_replays.sql` (the next free number when written),
+which also widens the findings' checks below.
+
 ### `harvest_parity_findings` (PR 7)
 
 | Column | Type | Notes |
@@ -200,7 +228,7 @@ Kept for at least a year. Migration `0020_harvest_parity.sql`.
 | `id` | uuid | v7 |
 | `org_id` | uuid | |
 | `run_id` | uuid | FK `(run_id, org_id)` ON DELETE CASCADE |
-| `layer` | text | `records`, `totals`, `invoices` |
+| `layer` | text | `records`, `totals`, `invoices`, `operations` (PR 11) |
 | `entity` | text | `person`, `client`, `project`, `task`, `task_assignment`, `user_assignment`, `time_entry`, `invoice`, or an aggregate (`report_client`, `report_project`, `report_task`, `report_person`, `person_week`, `uninvoiced`, `billing_mode`, `rounding_setting`) |
 | `harvest_id` | bigint, null | Records and invoices |
 | `horae_id` | uuid, null | |
@@ -208,7 +236,13 @@ Kept for at least a year. Migration `0020_harvest_parity.sql`.
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
 | `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
-| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key, class and fields |
+| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key, class and fields; for `operations`, the replays' pattern |
+
+PR 11 adds the layer `operations`, the class `refused` and the rules `owner_refused` and
+`approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
+`aggregate_key` is `{"action", "outcome", "code", "fields": [names], "replays", "first_seen",
+"last_seen", "sample": [{"harvest_id", "horae_id", "fields"}]}` (five samples at most), `fields` is
+the first sample's, and `confirmed` is true from the first run that has it unless it is `known`.
 | `confirmed` | boolean | The fingerprint was in the previous completed run |
 | `first_seen_run_id` | uuid | |
 

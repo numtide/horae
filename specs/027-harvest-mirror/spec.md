@@ -112,6 +112,27 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
   inputs kept in the finding. An entry's minutes match its hours within half a minute.
 - Harvest's draft invoices, which the importer leaves out, are known `unsupported`.
 
+### Session 2026-12-01 (shadow operations)
+
+The maintainer approved "option 1": the mirror becomes a shadow mode that also exercises Horae's
+own write path.
+
+- Every time entry a pass is about to create or update is first replayed through the shared time
+  operations, as the entry's person, in a transaction that is always rolled back. The outcome is
+  compared with what Harvest stored and kept; then the pass applies Harvest's version as before.
+  Harvest stays the source of truth.
+- Scope v1 is time entries: create and update, and delete once PR 5 finds deletions. Harvest does
+  not say who made a change, so a refusal for permission as the owner is classified apart ("refused
+  for the owner; may have been made by a manager"), not as a plain difference.
+- The outcomes become findings of a fourth parity layer, `operations`. Each pass stores its replays;
+  the next parity run turns the replays since the previous run into findings, one per pattern
+  (action, outcome, refusal code, names of the differing fields), with the pattern's first and last
+  sighting, its count and a sample of records. The CSV lists every replay of the run.
+- An operations finding is confirmed the first time it appears, unless its pattern is a known class.
+  The two-run rule exists because a snapshot comparison can catch data in flux; a replay is one
+  deterministic observation of Horae's rules against a change Harvest accepted, and it cannot be
+  observed again once Harvest's version is applied.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Background work keeps behaving the same after the queue moves (Priority: P1)
@@ -359,6 +380,46 @@ schedule across a daylight-saving change.
 1. **Given** a schedule "every day at 09:00 in Europe/Madrid", **When** the clocks change, **Then** it
    still fires at 09:00 local time, once a day, and only one server instance enqueues it.
 
+______________________________________________________________________
+
+### User Story 10 - Each mirrored change also runs through Horae's own rules (Priority: P2)
+
+While the mirror is on, a person logs or edits time in Harvest. Before the pass applies the change,
+Horae replays it as that person would make it in Horae, through the same operation the Timesheet
+uses, and rolls the replay back. When Horae would have refused the change, or stored it differently,
+the next parity run shows it in an `operations` layer, grouped by pattern with a count and examples.
+
+**Why this priority**: the mirror and parity prove that Horae computes what Harvest computes from
+the same data. They never exercise Horae's validation rules or each person's permissions, which are
+what the company will use after the cutover. Replaying real changes tests both on real work.
+
+**Independent Test**: with the HTTP test server, mirror one entry of each outcome (accepted and
+equal, accepted and stored differently, refused by a validation rule, refused for permission as the
+owner, skipped) and check the pass's counts, the staged replays and the next parity run's
+`operations` findings; check that the replay left no row, event, audit entry or outbox row behind.
+
+**Acceptance Scenarios**:
+
+1. **Given** the mirror is on and a person who may track their own time creates an entry in Harvest,
+   **When** the next pass runs, **Then** the replay is accepted and equal, the pass counts it, and
+   the entry is applied from Harvest as before.
+1. **Given** an entry Harvest stores as billable on a task Horae treats as non-billable, **When** the
+   pass replays it, **Then** the replay is accepted but stored differently, naming `billable` with
+   both values.
+1. **Given** an entry whose person lacks permission to write their own time in Horae, **When** the
+   pass replays it, **Then** the replay is refused for the owner and classified as known
+   (`owner_refused`), not as an unexplained difference.
+1. **Given** an entry whose week has an approval in Horae, **When** Harvest's edit to it is replayed,
+   **Then** the refusal is known (`approval_lock`), because Horae refuses edits in approval coverage
+   and Harvest does not.
+1. **Given** a refusal no known class explains, **When** the next parity run finishes, **Then** the
+   pattern is one unexplained finding at once, with its count, first and last sighting and sample
+   records, and the CSV lists every replay behind it.
+1. **Given** a pass that changes more entries than the replay cap, **When** it runs, **Then** it
+   replays the first entries up to the cap and counts the rest as not replayed.
+1. **Given** any replay, **When** it ends, **Then** no time entry, plugin event, audit entry, outbox
+   row or notification it caused remains.
+
 ### Edge Cases
 
 - A pass finds a time entry whose project has not been mirrored yet (created in Harvest after the
@@ -394,6 +455,12 @@ schedule across a daylight-saving change.
   queued for later (Harvest stays the source).
 - A pilot person's entry on a project they are not assigned to in Harvest: Harvest refuses it and so
   does Horae.
+- A mirrored entry whose only change in Harvest is one the time operations do not edit (its approval,
+  its invoice link, its rate): the replay is skipped and counted, since there is no edit to replay.
+- A replay of an entry whose person has no active Horae account: refused for the owner, like any
+  permission refusal, because someone else may have made the change in Harvest.
+- A running timer or an entry whose parent the pass has not mirrored yet: deferred by the pass and
+  not replayed until it is applied.
 
 ## Requirements *(mandatory)*
 
@@ -582,6 +649,38 @@ schedule across a daylight-saving change.
   against the production account only with the maintainer's explicit authorization, recorded in
   `specs/harvest-parity.md`.
 
+**Shadow operations** (Session 2026-12-01)
+
+- **FR-042**: While the mirror is on, a pass MUST replay each time entry it is about to create or
+  update, before applying it, through the shared time operation (`ops::time::apply`, the Timesheet's
+  Create and Update), as the Horae person the entry's Harvest user maps to. Deletions found by the
+  reconciliation (PR 5) MUST be replayed the same way with Delete. Running timers and deferred entries
+  are not replayed.
+- **FR-043**: A replay MUST run in its own transaction that is always rolled back, opened through an
+  explicit replay context that has no commit, so it leaves no row, plugin event, audit entry, outbox
+  row or notification. Read-only refusals for mirrored records (FR-020) MUST NOT apply inside a
+  replay context, and nothing else may open one.
+- **FR-044**: Each replay MUST end in one outcome: accepted and equal; accepted but stored
+  differently, naming each differing field (project, task, date, minutes after Horae's
+  normalization, billable, notes) with both values; refused, with the `OpError` kind and message; or
+  skipped, with the reason (the person has no Horae account; only fields the operation does not
+  edit changed).
+- **FR-045**: A refusal for permission (`Forbidden`, or a signed-out owner) MUST be classified as the
+  known rule `owner_refused`, because Harvest does not say who made the change. A refusal by a Horae
+  rule that Harvest does not have MUST be classified by a known rule named in the contract
+  (contracts/parity.md, Operations layer). Any other refusal or difference stays unexplained.
+- **FR-046**: A pass MUST replay at most a fixed number of entries (500) and count the rest as not
+  replayed, and MUST store each replay with its pattern, outcome, ids and values for the next parity
+  run. The pass's report MUST count the outcomes.
+- **FR-047**: Each parity run MUST take every replay stored since the previous run into a fourth
+  layer, `operations`: one finding per pattern (action, outcome, refusal code, names of the differing
+  fields) with its first and last sighting, its number of replays and a sample of records. A
+  non-known operations finding MUST count as unexplained the first time it appears (the two-run rule
+  of FR-032 does not apply: a replay is one deterministic observation, not data in flux). The CSV
+  MUST list every replay of the run, one row per differing field.
+- **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs
+  report` and the CSV, like the other layers.
+
 ### Key Entities
 
 - **Job**: a unit of background work with a kind, a payload, a state, an optional concurrency key, a
@@ -599,6 +698,9 @@ schedule across a daylight-saving change.
   key (month and client, project, task or person), class, rule, differing fields with both values,
   and the run it was first seen in.
 - **Write-through enrollment**: a person for whom write-through is on, who enabled it and when.
+- **Operation replay**: one mirrored change replayed through Horae's operations: the pass, the
+  entry's Harvest and Horae ids, the action, the outcome, the refusal or the differing fields, the
+  pattern it belongs to, and the parity run that took it.
 
 ## Success Criteria *(mandatory)*
 
@@ -619,6 +721,8 @@ schedule across a daylight-saving change.
   from write-through.
 - **SC-007**: Every existing job, importer and CLI test passes unchanged after the extraction, and the
   measured incremental rebuild time of the server does not grow by more than 10%.
+- **SC-008**: Every time entry a pass applies (up to the cap) is replayed, and no replay leaves a
+  row, event, audit entry or outbox row behind, as the test suite checks for every outcome.
 
 ## Rollout
 
