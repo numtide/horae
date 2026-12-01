@@ -10,6 +10,7 @@ pub mod init;
 pub mod jobs;
 pub mod notifications;
 pub mod ops;
+pub mod parity;
 pub mod plugin;
 pub mod render;
 pub mod seed;

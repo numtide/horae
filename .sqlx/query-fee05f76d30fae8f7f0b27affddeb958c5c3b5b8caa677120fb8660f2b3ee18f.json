@@ -1,0 +1,70 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.id, p.client_id, p.name, p.code, p.active,\n                  p.project_type::text AS \"project_type!\", p.budget_kind::text AS \"budget_kind!\",\n                  p.budget_minutes, ps.fee_amount_cents\n             FROM projects p LEFT JOIN project_settings ps ON ps.project_id = p.id\n            WHERE p.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "project_type!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "budget_kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "budget_minutes",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "fee_amount_cents",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "fee05f76d30fae8f7f0b27affddeb958c5c3b5b8caa677120fb8660f2b3ee18f"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_parity_findings\n             (id, org_id, run_id, layer, entity, harvest_id, class, fields, fingerprint, first_seen_run_id)\n           VALUES ($1, $2, $3, 'records', 'time_entry', 11, 'different',\n                   '[{\"field\":\"minutes\",\"harvest\":\"90\",\"horae\":\"75\"}]', $4, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4a44ac264fefb6bfd9135679efe31e6cacb8cad41f4fdbede9f44f704062a4e3"
+}

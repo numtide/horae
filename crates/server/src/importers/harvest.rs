@@ -43,6 +43,8 @@ use resolve::{OrgDefaults, RunCache};
 
 use crate::config::HarvestConfig;
 use crate::jobs::JobLease;
+pub(crate) use api_source::decimal;
+use credentials::HarvestConnection;
 
 async fn begin_import_transaction(
     connection: &mut sqlx::PgConnection,
@@ -403,6 +405,28 @@ pub async fn run_api_import(
     .await
 }
 
+/// A full committed import from `http` (a loopback test server), as the
+/// parity tests' starting point.
+#[cfg(test)]
+pub(crate) async fn import_from_for_test(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+    http: api_source::http::ApiHttp,
+) -> Result<ImportReport, ApiImportError> {
+    run_api_import_with_http(
+        pool,
+        org_id,
+        "USD",
+        cfg,
+        ImportMode::Commit,
+        SyncScope::Full,
+        http,
+        None,
+    )
+    .await
+}
+
 pub(crate) async fn run_api_import_with_lease(
     pool: &PgPool,
     org_id: Uuid,
@@ -443,13 +467,103 @@ async fn run_api_import_with_http(
         lease.check_organization(org_id)?;
     }
     let mut connection = lock_import(pool, org_id).await?;
-    let key = &cfg.encryption_key_hex;
     if let Some(lease) = lease
         && let Err(error) = lease.check_account_generation(&mut connection).await
     {
         release_import(connection).await?;
         return Err(error.into());
     }
+    let (connection, conn) = load_connection(connection, org_id, cfg).await?;
+
+    // Per-entity `updated_since` for an incremental run (FR-025).
+    let since = match sync {
+        SyncScope::Full => None,
+        SyncScope::Incremental => conn.watermark_for(EntityType::TimeEntry),
+    };
+    let invoice_mark = conn.watermark_for(EntityType::Invoice);
+
+    // A bounded queue joins blocking HTTP pages to the async row pipeline.
+    let capture_started_at = Utc::now();
+    if let Some(lease) = lease {
+        return streaming::durable::run(
+            connection,
+            org_id,
+            streaming::durable::Request {
+                account_id: conn.account_id,
+                currency: default_currency.to_owned(),
+                sync,
+                since,
+                invoice_mark,
+                captured_at: capture_started_at,
+            },
+            mode,
+            conn.access_token,
+            http,
+            lease,
+        )
+        .await
+        .map_err(Into::into);
+    }
+    let mut connection = connection;
+    let voided = match invoices::voided_versions(&mut connection, org_id).await {
+        Ok(voided) => voided,
+        Err(error) => {
+            release_import(connection).await?;
+            return Err(anyhow::Error::from(error).into());
+        }
+    };
+    let window = api_source::EntryWindow::new(since, invoice_mark, voided);
+    streaming::run(
+        connection,
+        org_id,
+        default_currency,
+        mode,
+        capture_started_at,
+        move |pages| streaming::fetch(http, &conn.access_token, &conn.account_id, window, pages),
+        lease,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Holds the organization's import session (the same lock an import takes,
+/// so nothing writes Harvest data meanwhile) and loads its connection with a
+/// fresh access token. [`release_session`] ends it.
+pub(crate) async fn open_session(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+) -> Result<
+    (
+        sqlx::pool::PoolConnection<sqlx::Postgres>,
+        HarvestConnection,
+    ),
+    ApiImportError,
+> {
+    let connection = lock_import(pool, org_id).await?;
+    load_connection(connection, org_id, cfg).await
+}
+
+pub(crate) async fn release_session(
+    connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+) -> anyhow::Result<()> {
+    release_import(connection).await
+}
+
+/// Loads the stored connection on the locked session, refreshing an access
+/// token about to expire (FR-024). Releases the session on any failure.
+async fn load_connection(
+    mut connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+) -> Result<
+    (
+        sqlx::pool::PoolConnection<sqlx::Postgres>,
+        HarvestConnection,
+    ),
+    ApiImportError,
+> {
+    let key = &cfg.encryption_key_hex;
     let loaded = credentials::load(&mut *connection, org_id, key)
         .await
         .map_err(ApiImportError::from)
@@ -495,55 +609,7 @@ async fn run_api_import_with_http(
         conn.refresh_token = refreshed.refresh_token;
         conn.token_expires_at = refreshed.expires_at;
     }
-
-    // Per-entity `updated_since` for an incremental run (FR-025).
-    let since = match sync {
-        SyncScope::Full => None,
-        SyncScope::Incremental => conn.watermark_for(EntityType::TimeEntry),
-    };
-    let invoice_mark = conn.watermark_for(EntityType::Invoice);
-
-    // A bounded queue joins blocking HTTP pages to the async row pipeline.
-    let capture_started_at = Utc::now();
-    if let Some(lease) = lease {
-        return streaming::durable::run(
-            connection,
-            org_id,
-            streaming::durable::Request {
-                account_id: conn.account_id,
-                currency: default_currency.to_owned(),
-                sync,
-                since,
-                invoice_mark,
-                captured_at: capture_started_at,
-            },
-            mode,
-            conn.access_token,
-            http,
-            lease,
-        )
-        .await
-        .map_err(Into::into);
-    }
-    let voided = match invoices::voided_versions(&mut connection, org_id).await {
-        Ok(voided) => voided,
-        Err(error) => {
-            release_import(connection).await?;
-            return Err(anyhow::Error::from(error).into());
-        }
-    };
-    let window = api_source::EntryWindow::new(since, invoice_mark, voided);
-    streaming::run(
-        connection,
-        org_id,
-        default_currency,
-        mode,
-        capture_started_at,
-        move |pages| streaming::fetch(http, &conn.access_token, &conn.account_id, window, pages),
-        lease,
-    )
-    .await
-    .map_err(Into::into)
+    Ok((connection, conn))
 }
 
 // ── OAuth connect ─────────────────────────────────────────────────────────────

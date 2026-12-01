@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_parity_runs WHERE started_at < now() - interval '1 year'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1b1e18b9aafb4df0e8cbce3c259630c01059d3eab452e4f2a4045eb15921f3bc"
+}

@@ -43,14 +43,17 @@ fn main() -> anyhow::Result<()> {
     };
     let remote = cli.remote.clone();
     let command = cli.command();
-    if matches!(&command, Commands::Import { .. } | Commands::Jobs { .. }) {
+    if matches!(
+        &command,
+        Commands::Import { .. } | Commands::Jobs { .. } | Commands::Parity { .. }
+    ) {
         let code = cli::imports::run(&command, &remote);
         std::process::exit(i32::from(code));
     }
     let cfg = AppConfig::from_env()?;
 
     match command {
-        Commands::Import { .. } | Commands::Jobs { .. } => {
+        Commands::Import { .. } | Commands::Jobs { .. } | Commands::Parity { .. } => {
             anyhow::bail!("Remote command was not dispatched");
         }
         Commands::Init {

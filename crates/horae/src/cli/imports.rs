@@ -7,7 +7,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use super::{Commands, ImportAction, JobAction, RemoteOptions, WaitOptions};
+use super::{Commands, ImportAction, JobAction, ParityAction, RemoteOptions, WaitOptions};
 use crate::models::JobStatus;
 
 #[cfg(test)]
@@ -113,9 +113,15 @@ async fn run_async(command: &Commands, options: &RemoteOptions) -> CommandResult
             JobAction::List { .. } => "jobs.list",
             JobAction::Report { .. } => "jobs.report",
             JobAction::Errors { .. } => "jobs.errors",
+            JobAction::Findings { .. } => "jobs.findings",
             JobAction::Cancel { .. } => "jobs.cancel",
             JobAction::Retry { .. } => "jobs.retry",
             JobAction::Wait { .. } => "jobs.wait",
+        },
+        Commands::Parity { action } => match action {
+            ParityAction::Run { .. } => "parity.run",
+            ParityAction::Runs { .. } => "parity.runs",
+            ParityAction::Schedule { .. } => "parity.schedule",
         },
         _ => return failure_result("dispatch", CliError::configuration("Not a remote command")),
     };
@@ -132,6 +138,7 @@ async fn run_async(command: &Commands, options: &RemoteOptions) -> CommandResult
             JobAction::Status { job_id }
             | JobAction::Report { job_id }
             | JobAction::Errors { job_id, .. }
+            | JobAction::Findings { job_id, .. }
             | JobAction::Cancel { job_id }
             | JobAction::Retry { job_id, .. }
             | JobAction::Wait { job_id, .. } => Some(*job_id),
@@ -268,6 +275,26 @@ async fn execute(
                 let bytes = client
                     .download(
                         &format!("/api/import/harvest/jobs/{job_id}/errors"),
+                        "application/x-ndjson",
+                        output,
+                        *force,
+                    )
+                    .await?;
+                Ok(("downloaded", json!({"output":output,"bytes":bytes}), 0))
+            }
+            JobAction::Findings {
+                job_id,
+                output,
+                force,
+            } => {
+                let job = get_job(client, *job_id).await?;
+                if job.kind != "harvest_parity_check" {
+                    return Err(CliError::configuration("Not a parity job"));
+                }
+                let bytes = client
+                    .download(
+                        &format!("/api/import/harvest/parity/{job_id}/findings.csv"),
+                        "text/csv",
                         output,
                         *force,
                     )
@@ -318,6 +345,43 @@ async fn execute(
                 }
             }
         },
+        Commands::Parity { action } => match action {
+            ParityAction::Run { all_months, wait } => {
+                let months = if *all_months { "all" } else { "nightly" };
+                let value = client
+                    .post(
+                        "/api/import/harvest/parity/run",
+                        &json!({"months":months}),
+                        None,
+                    )
+                    .await?;
+                let id: Uuid = serde_json::from_value(value)
+                    .map_err(|_| CliError::failure("protocol", "Invalid parity job id"))?;
+                observation.job_id.set(Some(id));
+                let job = get_job(client, id).await?;
+                finish_submission(client, job, wait).await
+            }
+            ParityAction::Runs { limit } => {
+                let value = client
+                    .post(
+                        "/api/import/harvest/parity/runs",
+                        &json!({"before":null,"limit":limit}),
+                        None,
+                    )
+                    .await?;
+                Ok(("observed", value, 0))
+            }
+            ParityAction::Schedule { at, off } => {
+                let value = client
+                    .post(
+                        "/api/import/harvest/parity/schedule",
+                        &json!({"enabled":!off,"local_time":at.as_deref().unwrap_or("02:30")}),
+                        None,
+                    )
+                    .await?;
+                Ok(("updated", value, 0))
+            }
+        },
         _ => Err(CliError::configuration("Not a remote command")),
     }
 }
@@ -356,7 +420,7 @@ fn decode_job(value: Value) -> Result<JobStatus, CliError> {
         .map_err(|_| CliError::failure("protocol", "Invalid job response"))?;
     if !matches!(
         job.kind.as_str(),
-        "harvest_api_import" | "harvest_csv_import"
+        "harvest_api_import" | "harvest_csv_import" | "harvest_parity_check"
     ) || !matches!(
         job.status.as_str(),
         "queued" | "running" | "succeeded" | "failed" | "cancelled"
@@ -388,6 +452,11 @@ async fn wait(
         loop {
             let job = get_job(client, id).await?;
             match job.status.as_str() {
+                // A parity run's report is its summary; differences are its
+                // content, not a failure of the job.
+                "succeeded" if job.kind == "harvest_parity_check" => {
+                    return Ok(("succeeded", json!(job), 0));
+                }
                 "succeeded" => {
                     let report: ImportReport =
                         serde_json::from_value(job.report.clone().ok_or_else(|| {

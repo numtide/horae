@@ -32,6 +32,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: JobAction,
     },
+    /// Compare Horae with Harvest on a running server
+    Parity {
+        #[command(subcommand)]
+        action: ParityAction,
+    },
     /// Start the HTTP server
     Serve(ServeArgs),
     /// Bootstrap a fresh installation: one organization and one admin user
@@ -117,6 +122,35 @@ pub enum ImportAction {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum ParityAction {
+    /// Start a parity run against the last import's data
+    Run {
+        /// Compare every month since the first entry, not only the nightly window
+        #[arg(long)]
+        all_months: bool,
+        #[command(flatten)]
+        wait: WaitOptions,
+    },
+    /// List the latest parity runs and their counts
+    Runs {
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u16).range(1..=100))]
+        limit: u16,
+    },
+    /// Turn the nightly run on at a local time (HH:MM), or off
+    Schedule {
+        #[arg(
+            long,
+            value_name = "HH:MM",
+            conflicts_with = "off",
+            required_unless_present = "off"
+        )]
+        at: Option<String>,
+        #[arg(long)]
+        off: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum JobAction {
     /// Inspect a job's current state
     Status { job_id: uuid::Uuid },
@@ -131,6 +165,14 @@ pub enum JobAction {
     Report { job_id: uuid::Uuid },
     /// Download all retained record errors to a file
     Errors {
+        job_id: uuid::Uuid,
+        #[arg(long)]
+        output: std::path::PathBuf,
+        #[arg(long)]
+        force: bool,
+    },
+    /// Download a parity job's findings as CSV
+    Findings {
         job_id: uuid::Uuid,
         #[arg(long)]
         output: std::path::PathBuf,
@@ -242,6 +284,26 @@ mod tests {
                 "--session-file",
                 "session.json",
             ],
+            vec![
+                "horae",
+                "parity",
+                "run",
+                "--all-months",
+                "--wait",
+                "--timeout",
+                "600",
+            ],
+            vec!["horae", "parity", "runs", "--limit", "5"],
+            vec!["horae", "parity", "schedule", "--at", "02:30"],
+            vec!["horae", "parity", "schedule", "--off"],
+            vec![
+                "horae",
+                "jobs",
+                "findings",
+                "018f0000-0000-7000-8000-000000000000",
+                "--output",
+                "parity.csv",
+            ],
         ] {
             let parsed = Cli::try_parse_from(&args);
             assert!(parsed.is_ok(), "documented arguments {args:?}: {parsed:?}");
@@ -255,6 +317,9 @@ mod tests {
             vec!["horae", "import", "harvest-api", "--timeout", "10"],
             vec!["horae", "jobs", "list", "--limit", "101"],
             vec!["horae", "jobs", "list", "--limit", "0"],
+            vec!["horae", "parity", "schedule"],
+            vec!["horae", "parity", "schedule", "--at", "02:30", "--off"],
+            vec!["horae", "parity", "run", "--timeout", "10"],
         ] {
             assert!(Cli::try_parse_from(args).is_err());
         }

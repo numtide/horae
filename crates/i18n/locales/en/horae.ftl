@@ -736,6 +736,64 @@ harvest-billing-conflicts-more = { $count ->
    *[other] and { $count } more
 }
 
+## Importers: parity
+
+harvest-parity-title = Parity with Harvest
+harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it.
+harvest-parity-not-ready = Run a full import first: the check compares Horae with what it imported.
+harvest-parity-run = Run parity check
+harvest-parity-starting = Starting…
+harvest-parity-checking = Checking against Harvest…
+harvest-parity-loading = Loading parity runs…
+harvest-parity-failed = Could not load the parity runs
+harvest-parity-empty = No parity check has run yet.
+harvest-parity-nightly-on = Runs every night at { $time }.
+harvest-parity-nightly-off = The nightly check is off.
+harvest-parity-turn-on = Run every night
+harvest-parity-turn-off = Stop the nightly check
+harvest-parity-snapshot = Compared with the import of { $date }.
+harvest-parity-status = { $status ->
+    [running] Running
+    [succeeded] Finished
+    [partial] Partly finished
+   *[failed] Failed
+}
+harvest-parity-unexplained = { $count ->
+    [one] 1 unexplained difference
+   *[other] { $count } unexplained differences
+}
+harvest-parity-pending = { $count ->
+    [one] 1 difference seen for the first time
+   *[other] { $count } differences seen for the first time
+}
+harvest-parity-days-since = { $days ->
+    [one] 1 day since the last unexplained difference
+   *[other] { $days } days since the last unexplained difference
+}
+harvest-parity-never-unexplained = No run has found an unexplained difference.
+harvest-parity-counts-label = Results by layer
+harvest-parity-layer = Layer
+harvest-parity-layer-records = Records
+harvest-parity-layer-totals = Report totals
+harvest-parity-layer-invoices = Invoices
+harvest-parity-equal = Equal
+harvest-parity-missing = Missing in { -brand }
+harvest-parity-extra = Only in { -brand }
+harvest-parity-different = Different
+harvest-parity-explained = Explained
+harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
+harvest-parity-not-imported-title = Fields the import does not bring in yet
+harvest-parity-not-imported-row = { $entity } { $field }: { $count ->
+    [one] 1 record
+   *[other] { $count } records
+}
+harvest-parity-changes-amount = changes amounts
+harvest-parity-expenses = Expenses left out, { $from } to { $to }: { $amount }
+harvest-parity-download = Download findings
+harvest-parity-download-label = Download the findings of the check of { $date } as CSV
+harvest-parity-history = Earlier checks
+harvest-parity-run-failed = The check failed: { $error }
+
 ## People and permissions
 
 people-title = { -people }

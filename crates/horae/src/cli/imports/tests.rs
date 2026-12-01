@@ -294,12 +294,32 @@ async fn archived_errors_publish_without_clobbering_and_preserve_the_prior_file_
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("errors.jsonl");
     assert_eq!(
-        client.download("/archive", &output, false).await.unwrap(),
+        client
+            .download("/archive", "application/x-ndjson", &output, false)
+            .await
+            .unwrap(),
         expected.len() as u64
     );
     assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
-    assert!(client.download("/archive", &output, false).await.is_err());
-    assert!(client.download("/broken", &output, true).await.is_err());
+    assert!(
+        client
+            .download("/archive", "application/x-ndjson", &output, false)
+            .await
+            .is_err()
+    );
+    assert!(
+        client
+            .download("/broken", "application/x-ndjson", &output, true)
+            .await
+            .is_err()
+    );
+    // An archive is not the CSV a parity download expects.
+    assert!(
+        client
+            .download("/archive", "text/csv", &output, true)
+            .await
+            .is_err()
+    );
     assert_eq!(std::fs::read_to_string(&output).unwrap(), expected);
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
 }
@@ -563,4 +583,114 @@ async fn csv_named_pipe_is_rejected_without_waiting_for_a_writer() {
     .await
     .unwrap();
     assert_eq!(result.code, 2);
+}
+
+fn parity_job(id: Uuid, status: &str) -> JobStatus {
+    JobStatus {
+        id,
+        kind: "harvest_parity_check".into(),
+        mode: None,
+        report: Some(json!({"unexplained": 2})),
+        ..job(status)
+    }
+}
+
+#[tokio::test]
+async fn a_parity_run_waits_and_its_findings_download_as_csv() {
+    use axum::{http::header::CONTENT_TYPE, routing::get, routing::post};
+    let id = Uuid::now_v7();
+    let server = MockServer::start(
+        axum::Router::new()
+            .route(
+                "/api/import/harvest/parity/run",
+                post(move |axum::Json(body): axum::Json<Value>| async move {
+                    assert_eq!(body, json!({"months": "all"}));
+                    axum::Json(id)
+                }),
+            )
+            .route(
+                "/api/import/harvest/status",
+                post(move || async move { axum::Json(parity_job(id, "succeeded")) }),
+            )
+            .route(
+                &format!("/api/import/harvest/parity/{id}/findings.csv"),
+                get(|| async {
+                    (
+                        [(CONTENT_TYPE, "text/csv; charset=utf-8")],
+                        "layer,entity\n",
+                    )
+                }),
+            ),
+    )
+    .await;
+    let result = server
+        .run(&["parity", "run", "--all-months", "--wait", "--timeout", "5"])
+        .await;
+    // Differences are the run's content, not a failure of the job.
+    assert_eq!((result.outcome, result.code), ("succeeded", 0));
+    assert_eq!(result.job_id, Some(id));
+    assert_eq!(result.data.as_ref().unwrap()["report"]["unexplained"], 2);
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("parity.csv");
+    let result = server
+        .run(&[
+            "jobs",
+            "findings",
+            &id.to_string(),
+            "--output",
+            output.to_str().unwrap(),
+        ])
+        .await;
+    assert_eq!((result.outcome, result.code), ("downloaded", 0));
+    assert_eq!(std::fs::read_to_string(&output).unwrap(), "layer,entity\n");
+}
+
+#[tokio::test]
+async fn findings_of_an_import_job_are_a_usage_error() {
+    let import = job("succeeded");
+    let id = import.id.to_string();
+    let server = MockServer::start(axum::Router::new().route(
+        "/api/import/harvest/status",
+        axum::routing::post(move || {
+            let import = import.clone();
+            async move { axum::Json(import) }
+        }),
+    ))
+    .await;
+    let result = server
+        .run(&["jobs", "findings", &id, "--output", "unused.csv"])
+        .await;
+    assert_eq!(result.code, 2);
+}
+
+#[tokio::test]
+async fn the_nightly_schedule_turns_on_at_a_time_and_off() {
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let record = seen.clone();
+    let server = MockServer::start(axum::Router::new().route(
+        "/api/import/harvest/parity/schedule",
+        axum::routing::post(move |axum::Json(body): axum::Json<Value>| {
+            record.lock().unwrap().push(body.clone());
+            async move {
+                axum::Json(json!({"enabled": body["enabled"], "local_time": body["local_time"], "next_due_at": null}))
+            }
+        }),
+    ))
+    .await;
+    assert_eq!(
+        server
+            .run(&["parity", "schedule", "--at", "03:15"])
+            .await
+            .code,
+        0
+    );
+    assert_eq!(server.run(&["parity", "schedule", "--off"]).await.code, 0);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        vec![
+            json!({"enabled": true, "local_time": "03:15"}),
+            json!({"enabled": false, "local_time": "02:30"}),
+        ]
+    );
 }

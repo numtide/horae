@@ -153,7 +153,13 @@ Ten PRs. Each leaves `nix flake check` green and is reviewable on its own.
    full pass runs.
 1. **Deletions reconciliation** (US6; FR-019).
 1. **Read-only guard and marking, status page, CLI** (US3, US4; FR-020 to FR-026).
-1. **Parity checker** (US5; FR-027 to FR-033, FR-035, FR-036 except the rehearsal).
+1. **Parity checker** (US5; FR-027 to FR-033, FR-035, FR-036 except the rehearsal). Built before
+   PR 4 (Clarifications, 2026-12-01): it needs a connection and a completed full import, not the
+   mirror, and compares the import's snapshot. Migration `0020_harvest_parity.sql`; the core rules
+   in `crates/core/src/parity.rs`; the layers in `crates/server/src/parity/`; operations in
+   `ops::harvest_parity`; the CSV route in `crates/api/src/harvest_parity.rs`; server functions in
+   `crates/horae/src/server_fns/importers/parity.rs`; `horae parity …` and `horae jobs findings`;
+   a parity panel in the Harvest section that works without the mirror.
 1. **Parity alerts and the rehearsal on the test account** (US5; FR-034, FR-036).
 1. **Cutover** (US7; FR-037, FR-038).
 1. **Write-through, optional** (US8; FR-039 to FR-041). Only after the maintainer authorizes it.

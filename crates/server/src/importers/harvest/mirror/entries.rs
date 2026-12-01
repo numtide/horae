@@ -149,6 +149,9 @@ async fn parents(
                 first_name: String::new(),
                 last_name: String::new(),
                 is_active: true,
+                timezone: None,
+                default_hourly_rate: None,
+                cost_rate: None,
                 updated_at: None,
             });
         }

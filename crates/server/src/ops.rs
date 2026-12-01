@@ -35,6 +35,7 @@ pub mod approvals;
 pub mod clients;
 mod error;
 pub mod harvest_mirror;
+pub mod harvest_parity;
 pub mod importers;
 pub mod invoices;
 pub mod oauth;

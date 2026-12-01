@@ -33,6 +33,7 @@ pub mod menu;
 pub mod modal;
 
 mod models {
+    pub use horae_types::harvest_parity;
     pub use horae_types::jobs::*;
 
     pub mod user {
@@ -1571,6 +1572,28 @@ fn stale_confirmation_keeps_the_dialog_and_shows_the_error() {
 
 mod server_fns {
     use super::*;
+    use horae_types::harvest_parity::{ParityMonths, ParityOverview, ParitySchedule};
+
+    /// The parity panel beside the import: no run yet, and none can start.
+    pub async fn harvest_parity_overview() -> Result<ParityOverview, ServerFnError> {
+        Ok(ParityOverview {
+            schedule: None,
+            runs: Vec::new(),
+            days_since_unexplained: None,
+            ready: false,
+        })
+    }
+
+    pub async fn run_harvest_parity(_months: ParityMonths) -> Result<Uuid, ServerFnError> {
+        Err(ServerFnError::new("parity is not started by these tests"))
+    }
+
+    pub async fn set_harvest_parity_schedule(
+        _enabled: bool,
+        _local_time: String,
+    ) -> Result<ParitySchedule, ServerFnError> {
+        Err(ServerFnError::new("parity is not scheduled by these tests"))
+    }
 
     pub async fn harvest_client_settings() -> Result<ClientSettings, ServerFnError> {
         Ok(consume_context::<Probe>().client.borrow().clone())

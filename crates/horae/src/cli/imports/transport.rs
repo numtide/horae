@@ -180,9 +180,12 @@ impl Transport {
         read_json(response, true).await
     }
 
+    /// Writes the response to `output` when its content type starts with
+    /// `content_type`: the error archive's NDJSON or a parity run's CSV.
     pub(super) async fn download(
         &self,
         path: &str,
+        content_type: &str,
         output: &Path,
         force: bool,
     ) -> Result<u64, CliError> {
@@ -220,29 +223,29 @@ impl Transport {
             .headers()
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
-            .is_none_or(|value| !value.starts_with("application/x-ndjson"))
+            .is_none_or(|value| !value.starts_with(content_type))
         {
             return Err(CliError::failure(
                 "protocol",
-                "Server did not return an error archive",
+                "Server did not return the expected download",
             ));
         }
         let mut count = 0u64;
         while let Some(bytes) = response
             .chunk()
             .await
-            .map_err(|_| CliError::failure("download", "Error archive download was interrupted"))?
+            .map_err(|_| CliError::failure("download", "Download was interrupted"))?
         {
             file.write_all(&bytes)
                 .await
-                .map_err(|_| CliError::failure("output", "Cannot write error archive"))?;
+                .map_err(|_| CliError::failure("output", "Cannot write the download"))?;
             count = count
                 .checked_add(bytes.len() as u64)
-                .ok_or_else(|| CliError::failure("download", "Archive size overflow"))?;
+                .ok_or_else(|| CliError::failure("download", "Download size overflow"))?;
         }
         file.sync_all()
             .await
-            .map_err(|_| CliError::failure("output", "Cannot synchronize error archive"))?;
+            .map_err(|_| CliError::failure("output", "Cannot synchronize the download"))?;
         drop(file);
         if force {
             tokio::fs::rename(&temporary.0, output).await

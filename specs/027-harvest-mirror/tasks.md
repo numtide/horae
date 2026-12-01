@@ -101,20 +101,23 @@ ______________________________________________________________________
 
 ## Phase 7: PR 7, parity checker (US5)
 
-- [ ] T055 [P] [US5] Tests first in `crates/core/src/parity.rs`: the rounding predicate (`2 × |d| ≤ n` in minor units, and Horae equals the sum of its lines) at the bound, past it, with negative differences and zero lines; the class order of contracts/parity.md
-- [ ] T056 [US5] Tests first in `horae-server`: plant one difference of every class in every layer (missing entry, extra entry, changed minutes, changed rate, moved invoice link, report total off by a cent, invoice total off within the rounding bound, an expense amount, a record changed after the watermark, a deleted record before reconciliation) and assert each finding's class, rule and fields
-- [ ] T057 [P] [US5] Tests first: a finding seen once is pending; seen in two consecutive runs it is confirmed; gone in the second run it is not counted; an imported and untouched account reports zero unexplained (SC-003)
-- [ ] T058 [P] [US5] Tests first: layer 2 requests stay under 100 per 15 minutes for the nightly window and the rotation; a 3-year history is covered within 30 nightly runs
-- [ ] T059 [US5] Migration: `harvest_parity_runs`, `harvest_parity_findings` (data-model.md)
-- [ ] T060 [US5] `crates/core/src/parity.rs`: the rounding predicate and the classification
-- [ ] T061 [US5] Layer 1 in `crates/server/src/parity/records.rs`: list, normalize with the importer's conversions, pair by Harvest id, compare the fields of contracts/parity.md
-- [ ] T062 [US5] Layer 2 in `parity/totals.rs`: Harvest time and uninvoiced reports per month against `ops::reports::time` and the uninvoiced view, under the mirror authority's actor
-- [ ] T063 [US5] Layer 3 in `parity/invoices.rs`
-- [ ] T064 [US5] Fingerprints, confirmation against the previous run, storage, 90-day and 1-year retention in `jobs::cleanup`'s schedule
-- [ ] T065 [US5] `harvest_parity_check` handler and nightly schedule at `parity_local_time`; `run_parity` and `list_harvest_parity_runs` operations and server functions
-- [ ] T066 [US5] CSV route `GET /api/import/harvest/parity/{run_id}/findings.csv` in `crates/api/src/harvest_parity.rs`, with tests for columns, quoting and administrator-only access
-- [ ] T067 [US5] CLI `horae mirror parity`, `horae jobs findings`, and `jobs report` on parity and pass jobs (contracts/cli.md)
-- [ ] T068 [US5] Parity on the status page: latest run, counts, history, download links, days since the last unexplained difference and error
+Built before PR 4 (Clarifications, 2026-12-01): parity runs on the last import's data and needs no
+mirror.
+
+- [X] T055 [P] [US5] Tests first in `crates/core/src/parity.rs`: the rounding predicate (`2 × |d| ≤ n` in minor units, and Horae equals the sum of its lines) at the bound, past it, with negative differences and zero lines; the class order of contracts/parity.md; the hours bound, rounding inference, month rotation and weeks
+- [X] T056 [US5] Tests first in `horae-server`: plant one difference of every class in every layer (missing entry, extra entry, changed minutes, changed rate, moved invoice link, report total off by a cent, invoice total off within the rounding bound, an expense amount, a record changed after the import, a record deleted in Harvest after it, a draft invoice, a field the importer does not carry, a project billed by person, a rounding mismatch) and assert each finding's class, rule and fields
+- [X] T057 [P] [US5] Tests first: a finding seen once is pending; seen in two consecutive runs it is confirmed; gone in the second run it is not counted; an imported and untouched account reports zero unexplained (SC-003)
+- [X] T058 [P] [US5] Tests first: layer 2 requests stay under 100 per 15 minutes for the nightly window and the rotation; a 3-year history is covered within 30 nightly runs
+- [X] T059 [US5] Migration `0020_harvest_parity.sql`: `harvest_parity_runs`, `harvest_parity_findings` (data-model.md)
+- [X] T060 [US5] `crates/core/src/parity.rs`: the rounding predicate and the classification
+- [X] T061 [US5] Layer 1 in `crates/server/src/parity/records.rs`: list, normalize with the importer's conversions, pair by Harvest id, compare the fields of contracts/parity.md
+- [X] T062 [US5] Layer 2 in `parity/totals.rs`: Harvest time reports per month and team reports per week against `ops::reports::time`, the uninvoiced report over the whole history against the uninvoiced view, under the requesting administrator's actor
+- [X] T063 [US5] Layer 3 in `parity/invoices.rs`
+- [X] T064 [US5] Fingerprints, confirmation against the previous run, storage, 90-day and 1-year retention in the parity kind's cleanup
+- [X] T065 [US5] `harvest_parity_check` handler and a nightly schedule per organization (off by default); `run`, `runs`, `overview` and `set_schedule` operations in `ops::harvest_parity` and their server functions
+- [X] T066 [US5] CSV route `GET /api/import/harvest/parity/{id}/findings.csv` in `crates/api/src/harvest_parity.rs`, with tests for columns, quoting and administrator-only access
+- [X] T067 [US5] CLI `horae parity run|runs|schedule`, `horae jobs findings`, and `jobs report` on parity jobs (contracts/cli.md)
+- [X] T068 [US5] Parity panel in the Harvest section, without the mirror: latest run, counts, field gaps, expenses left out, history, download links, days since the last unexplained difference
 
 ## Phase 8: PR 8, alerts and rehearsal (US5)
 
@@ -143,7 +146,8 @@ Starts only after the maintainer authorizes it (FR-041).
 ## Dependencies
 
 - PR 1 → PR 2 → PR 3 → PR 4. PR 5 and PR 6 need PR 4 and are independent of each other. PR 7
-  needs PR 4 (and PR 5 for `deletion_pending`). PR 8 needs PR 7. PR 9 needs PR 6 and PR 8. PR 10
+  needs only PR 3 and runs on imported data (Clarifications, 2026-12-01); `deletion_pending`
+  applies once PR 5 lands. PR 8 needs PR 7. PR 9 needs PR 6 and PR 8. PR 10
   needs PR 6 and the maintainer's authorization.
 - Inside a phase, tests first, then migration, then code.
 - [P] tasks touch different files.

@@ -12,6 +12,7 @@ pub mod auth;
 pub mod cursor;
 pub mod exports;
 pub mod harvest_oauth;
+pub mod harvest_parity;
 mod health;
 pub mod import_errors;
 pub mod oauth;
@@ -87,6 +88,10 @@ pub fn router(options: RouterOptions) -> Router {
         .route(
             "/api/import/harvest/jobs/{job_id}/errors",
             get(import_errors::download),
+        )
+        .route(
+            "/api/import/harvest/parity/{id}/findings.csv",
+            get(harvest_parity::download),
         )
 }
 
