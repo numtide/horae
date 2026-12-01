@@ -417,6 +417,10 @@ schedule across a daylight-saving change.
   Harvest id with the importer's mapping and conversions (hours to integer minutes, amounts to minor
   units with their currency), so that a record imported once and mirrored afterwards is the same
   record. Assignment fields Horae has no place for are counted as unsupported fields, not errors.
+  A user assignment is project membership in Horae (`assignments`, with its rate); a project
+  manager flag, and a person's email and active flag, are never applied and are recorded for an
+  administrator (decided 2026-12-01, research R-3). Invoices are read before time entries, which
+  link to them (the import's order).
 - **FR-013**: Each entity MUST have one stored watermark. A pass MUST advance an entity's watermark
   only when that entity's step finished without errors that hold it back, to the time the step
   started minus a safety margin. A pass interrupted part way MUST resume from the stored watermarks.

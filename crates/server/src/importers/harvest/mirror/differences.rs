@@ -8,7 +8,6 @@ use crate::models::harvest_mirror::DifferenceKind;
 
 fn kind_text(kind: DifferenceKind) -> &'static str {
     match kind {
-        DifferenceKind::Member => "member",
         DifferenceKind::Manager => "manager",
         DifferenceKind::Email => "email",
         DifferenceKind::Active => "active",
@@ -17,7 +16,6 @@ fn kind_text(kind: DifferenceKind) -> &'static str {
 
 pub(crate) fn kind_of(text: &str) -> DifferenceKind {
     match text {
-        "member" => DifferenceKind::Member,
         "manager" => DifferenceKind::Manager,
         "email" => DifferenceKind::Email,
         _ => DifferenceKind::Active,

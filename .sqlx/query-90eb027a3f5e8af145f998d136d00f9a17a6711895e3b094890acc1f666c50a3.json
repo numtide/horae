@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id\n          WHERE p.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rate_cents",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "90eb027a3f5e8af145f998d136d00f9a17a6711895e3b094890acc1f666c50a3"
+}

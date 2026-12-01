@@ -85,12 +85,17 @@ incremental import in three ways: every catalog step uses `updated_since`; task 
 become steps of their own, with `harvest_entity_type` gaining `task_assignment` and
 `user_assignment`; and each step saves its watermark when it finishes instead of once at the end.
 
-Horae has no general project membership. A task assignment maps onto `project_tasks` (billable,
-rate, active). A user assignment maps onto what Horae models: `project_management_assignments` when
-`is_project_manager` is set, and `project_member_budgets` when the assignment has a budget. Its
-other fields (the person's hourly rate on the project, `use_default_rates`) have no Horae column
-yet; they are counted as unsupported fields and left out of parity, and the plan's open item asks
-whether to add them. The import lock stays, so a pass and a manual
+A task assignment maps onto `project_tasks` (billable, rate, active). A user assignment is project
+membership, which Horae has: `assignments` (project, person, `rate_cents`) decides who may track time
+on a project, and `project_member_budgets` needs it. Decided on 2026-12-01 (PR 4): the pass creates
+the assignment when Harvest has it active, removes it when Harvest makes it inactive, and copies its
+hourly rate into `rate_cents` (null when it uses the default rates); the budget follows. While
+mirrored, Horae is read only, so membership only lets people see the projects Harvest already gives
+them. Each batch of membership changes is audited (`harvest_mirror.assignments_changed`). Deleted
+assignments are the reconciliation's (FR-019, PR 5). `is_project_manager` is a designation, access
+beyond the project, so it is never applied: it is counted as unsupported and recorded in
+`harvest_mirror_differences` for an administrator, as are a person's email and active flag (spec
+015: imported people never bring Harvest privileges). The import lock stays, so a pass and a manual
 import can never run together.
 
 Rationale: FR-012 asks for the importer's mapping, and the provenance table already makes upserts

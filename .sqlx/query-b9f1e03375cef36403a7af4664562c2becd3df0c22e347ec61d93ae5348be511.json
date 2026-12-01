@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(a.id) AS \"assigned!\", count(b.id) AS \"budgets!\"\n                 FROM projects p\n                 LEFT JOIN assignments a ON a.project_id = p.id\n                 LEFT JOIN project_member_budgets b ON b.project_id = p.id\n                WHERE p.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "assigned!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "budgets!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "b9f1e03375cef36403a7af4664562c2becd3df0c22e347ec61d93ae5348be511"
+}

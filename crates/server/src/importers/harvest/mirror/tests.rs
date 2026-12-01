@@ -210,6 +210,7 @@ async fn versions(pool: &PgPool) -> String {
              UNION ALL SELECT 't' || xmin::text FROM tasks
              UNION ALL SELECT 'pt' || xmin::text FROM project_tasks
              UNION ALL SELECT 'b' || xmin::text FROM project_member_budgets
+             UNION ALL SELECT 'a' || xmin::text FROM assignments
              UNION ALL SELECT 'e' || xmin::text FROM time_entries
              UNION ALL SELECT 'i' || xmin::text FROM invoices
              UNION ALL SELECT 'm' || xmin::text FROM harvest_import_map
@@ -223,17 +224,6 @@ async fn versions(pool: &PgPool) -> String {
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_pass_applies_one_change_of_every_entity_in_dependency_order(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
-    // Membership never follows Harvest: an administrator assigns Dana.
-    sqlx::query!(
-        "INSERT INTO assignments (id, project_id, user_id)
-         SELECT $1, p.id, u.id FROM projects p, users u
-          WHERE p.org_id = $2 AND u.org_id = $2 AND u.email = 'dana@example.com'",
-        Uuid::now_v7(),
-        org.id
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
     let now = at(Utc::now());
     {
         let mut harvest = harvest.lock().unwrap();
@@ -264,12 +254,11 @@ async fn a_pass_applies_one_change_of_every_entity_in_dependency_order(pool: PgP
         MirrorEntity::Project,
         MirrorEntity::Task,
         MirrorEntity::TaskAssignment,
+        MirrorEntity::UserAssignment,
         MirrorEntity::TimeEntry,
     ] {
         assert_eq!(counts(&report, entity).updated, 1, "{entity:?}");
     }
-    // Dana's budget is new: Harvest's was left out while she was not assigned.
-    assert_eq!(counts(&report, MirrorEntity::UserAssignment).created, 1);
     assert_eq!(counts(&report, MirrorEntity::Invoice).created, 1);
     let stored = sqlx::query!(
         r#"SELECT u.name AS person, c.name AS client, p.name AS project, t.name AS task,
@@ -459,9 +448,25 @@ async fn unsupported_records_and_fields_are_counted_never_errors(pool: PgPool) {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(counts(&report, MirrorEntity::Expense).unsupported, 2);
     assert_eq!(counts(&report, MirrorEntity::Estimate).unsupported, 0);
-    // Membership, the manager flag and the person's own rate.
+    // The manager flag; the person's own rate is the assignment's.
     let assignments = counts(&report, MirrorEntity::UserAssignment);
-    assert_eq!((assignments.unsupported, assignments.errored), (3, 0));
+    assert_eq!(
+        (
+            assignments.unsupported,
+            assignments.updated,
+            assignments.errored
+        ),
+        (1, 1, 0)
+    );
+    let rate = sqlx::query_scalar!(
+        "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id
+          WHERE p.org_id = $1",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rate, Some(14000));
     // The manager flag is recorded, never applied.
     let designated = sqlx::query_scalar!(
         "SELECT count(*) FROM project_management_assignments WHERE org_id = $1",
@@ -491,8 +496,7 @@ async fn unsupported_records_and_fields_are_counted_never_errors(pool: PgPool) {
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn account_changes_are_recorded_not_applied(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
-    // The import created Dana inactive and unassigned; Harvest has her
-    // active and on the project.
+    // The import created Dana inactive; Harvest has her active.
     let differences = sqlx::query_scalar!(
         "SELECT kind FROM harvest_mirror_differences WHERE org_id = $1 ORDER BY kind",
         org.id
@@ -500,7 +504,7 @@ async fn account_changes_are_recorded_not_applied(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(differences, ["active", "member"]);
+    assert_eq!(differences, ["active"]);
     harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@new.example","first_name":"Dana","last_name":"Dev","is_active":false,"updated_at":at(Utc::now())}));
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
@@ -523,7 +527,44 @@ async fn account_changes_are_recorded_not_applied(pool: PgPool) {
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(differences, ["email", "member"]);
+    assert_eq!(differences, ["email"]);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn membership_follows_harvest_and_each_change_is_audited(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let members = || async {
+        sqlx::query!(
+            r#"SELECT count(a.id) AS "assigned!", count(b.id) AS "budgets!"
+                 FROM projects p
+                 LEFT JOIN assignments a ON a.project_id = p.id
+                 LEFT JOIN project_member_budgets b ON b.project_id = p.id
+                WHERE p.org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = members().await;
+    assert_eq!((before.assigned, before.budgets), (1, 1));
+    harvest.lock().unwrap().put("user_assignments", json!({"id":40,"project":{"id":2},"user":{"id":4},"is_active":false,"is_project_manager":false,"use_default_rates":true,"hourly_rate":null,"budget":10,"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(counts(&report, MirrorEntity::UserAssignment).updated, 1);
+    let after = members().await;
+    assert_eq!((after.assigned, after.budgets), (0, 0));
+    let audited = sqlx::query_scalar!(
+        r#"SELECT data -> 'changes' -> 0 ->> 'change' AS "change!" FROM audit_log
+            WHERE org_id = $1 AND action = 'harvest_mirror.assignments_changed'
+            ORDER BY created_at"#,
+        org.id
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(audited, ["added", "removed"]);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

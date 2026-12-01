@@ -183,9 +183,6 @@ pub struct MirrorJobError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DifferenceKind {
-    /// Harvest assigns the person to the project and Horae does not, or the
-    /// reverse.
-    Member,
     /// Harvest's project manager flag differs from Horae's designation.
     Manager,
     Email,

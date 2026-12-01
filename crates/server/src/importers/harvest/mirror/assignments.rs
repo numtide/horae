@@ -1,10 +1,12 @@
 //! Task and user assignments. A task assignment maps onto the project's task
-//! (`project_tasks`). A user assignment is project membership, which in
-//! Horae (`assignments`) decides who may track time on the project, and its
-//! project manager flag is a designation: the mirror never grants or removes
-//! access (spec 015), so both are compared and a difference is recorded for
-//! an administrator, counted as unsupported. The assignment's budget is kept
-//! for a person Horae assigns; its own rate is counted as unsupported.
+//! (`project_tasks`). A user assignment is project membership (`assignments`,
+//! with its own rate unless it uses the default rates) and the person's
+//! budget on the project; an inactive one removes both. Membership follows
+//! Harvest because, while mirrored, Horae is read only: it only lets people
+//! see the projects Harvest already gives them (decided 2026-12-01). The
+//! project manager flag is a designation, access beyond the project, so it
+//! never follows Harvest: a difference is recorded for an administrator and
+//! counted as unsupported (spec 015).
 
 use chrono::Utc;
 use horae_core::importers::harvest::convert;
@@ -74,17 +76,38 @@ impl Pass<'_> {
             .await?;
         for batch in records.chunks(BATCH) {
             let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
+            let mut changes = Vec::new();
             for assignment in batch {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = user_assignment(&mut sp, self.org_id, assignment).await;
                 finish_record(sp, &result).await?;
-                let result = result.map(|(applied, unsupported)| {
-                    counts.unsupported += unsupported;
-                    applied
+                let result = result.map(|done| {
+                    counts.unsupported += done.unsupported;
+                    changes.extend(done.change);
+                    done.applied
                 });
                 count(&mut self.report, &mut counts, result, || {
                     format!("user_assignment {}", assignment.id)
                 });
+            }
+            // Membership is who may see a project: every change is audited,
+            // with the batch that made it.
+            if !changes.is_empty() {
+                let changes: Vec<_> = changes
+                    .into_iter()
+                    .map(|(change, project_id, user_id)| {
+                        serde_json::json!({"change": change, "project_id": project_id, "user_id": user_id})
+                    })
+                    .collect();
+                super::audit(
+                    &mut tx,
+                    self.org_id,
+                    None,
+                    "harvest_mirror.assignments_changed",
+                    serde_json::json!({ "changes": changes }),
+                )
+                .await
+                .map_err(anyhow::Error::from)?;
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -185,17 +208,22 @@ async fn user_assignment(
     conn: &mut PgConnection,
     org_id: Uuid,
     assignment: &ApiUserAssignment,
-) -> Result<(Applied, u64), RowFailure> {
+) -> Result<UserAssignment, RowFailure> {
     let (Some(project), Some(person)) = (
         known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?,
         known(conn, org_id, MirrorEntity::Person, assignment.user.id).await?,
     ) else {
-        return Ok((Applied::Deferred, 0));
+        return Ok(UserAssignment {
+            applied: Applied::Deferred,
+            unsupported: 0,
+            change: None,
+        });
     };
     let (project_id, user_id) = (project.horae_id, person.horae_id);
     let state = sqlx::query!(
         r#"SELECT
-             EXISTS(SELECT 1 FROM assignments WHERE project_id = $2 AND user_id = $3) AS "member!",
+             (SELECT jsonb_build_object('rate', rate_cents) FROM assignments
+               WHERE project_id = $2 AND user_id = $3) AS member,
              EXISTS(SELECT 1 FROM project_management_assignments
                      WHERE org_id = $1 AND project_id = $2 AND manager_id = $3) AS "designated!",
              (SELECT budget_minutes FROM project_member_budgets
@@ -206,14 +234,60 @@ async fn user_assignment(
     )
     .fetch_one(&mut *conn)
     .await?;
-    // Membership decides who may track time on the project, so it never
-    // follows Harvest: a budget is kept only for a person Horae assigns.
-    let budget = match (&assignment.budget, assignment.is_active && state.member) {
+    let current_rate = state.member.as_ref().map(|member| member["rate"].as_i64());
+    let rate = if assignment.use_default_rates {
+        None
+    } else {
+        cents(assignment.hourly_rate.as_ref())?
+    };
+    // Membership follows Harvest: while mirrored, Horae is read only, so it
+    // only lets people see the projects Harvest already gives them.
+    let membership = match (current_rate, assignment.is_active) {
+        (None, true) => {
+            sqlx::query!(
+                "INSERT INTO assignments (id, project_id, user_id, rate_cents) VALUES ($1, $2, $3, $4)",
+                Uuid::now_v7(),
+                project_id,
+                user_id,
+                rate,
+            )
+            .execute(&mut *conn)
+            .await?;
+            Some(Membership::Added)
+        }
+        (Some(current), true) if current != rate => {
+            sqlx::query!(
+                "UPDATE assignments SET rate_cents = $3 WHERE project_id = $1 AND user_id = $2",
+                project_id,
+                user_id,
+                rate,
+            )
+            .execute(&mut *conn)
+            .await?;
+            Some(Membership::Rerated)
+        }
+        (Some(_), false) => {
+            // The person's budget on the project goes with it.
+            sqlx::query!(
+                "DELETE FROM assignments WHERE project_id = $1 AND user_id = $2",
+                project_id,
+                user_id,
+            )
+            .execute(&mut *conn)
+            .await?;
+            Some(Membership::Removed)
+        }
+        _ => None,
+    };
+    let budget = match (&assignment.budget, assignment.is_active) {
         (Some(hours), true) => Some(convert::hours_to_minutes(&decimal(hours))?),
         _ => None,
     };
-    let current = state.budget;
-    let applied = match (current, budget) {
+    let current = match membership {
+        Some(Membership::Removed) => None,
+        _ => state.budget,
+    };
+    let budget_applied = match (current, budget) {
         (current, wanted) if current == wanted => Applied::Skipped,
         (_, None) => {
             sqlx::query!(
@@ -245,23 +319,22 @@ async fn user_assignment(
             }
         }
     };
-    let mut unsupported = 0;
+    // A designation is access beyond the project: it stays Horae's.
     let manager = assignment.is_active && assignment.is_project_manager;
-    for (kind, harvest, horae) in [
-        (DifferenceKind::Member, assignment.is_active, state.member),
-        (DifferenceKind::Manager, manager, state.designated),
-    ] {
-        unsupported += u64::from(harvest != horae);
-        differences::note(
-            conn,
-            org_id,
-            (kind, assignment.id),
-            (user_id, Some(project_id)),
-            (harvest != horae).then(|| (harvest.to_string(), horae.to_string())),
-        )
-        .await?;
-    }
-    unsupported += u64::from(!assignment.use_default_rates && assignment.hourly_rate.is_some());
+    let differs = manager != state.designated;
+    differences::note(
+        conn,
+        org_id,
+        (DifferenceKind::Manager, assignment.id),
+        (user_id, Some(project_id)),
+        differs.then(|| (manager.to_string(), state.designated.to_string())),
+    )
+    .await?;
+    let applied = match (membership, budget_applied) {
+        (Some(Membership::Added), _) => Applied::Created,
+        (Some(_), _) | (None, Applied::Updated | Applied::Created) => Applied::Updated,
+        (None, applied) => applied,
+    };
     remember(
         conn,
         org_id,
@@ -271,5 +344,26 @@ async fn user_assignment(
         assignment.updated_at,
     )
     .await?;
-    Ok((applied, unsupported))
+    let change = membership.map(|change| (change, project_id, user_id));
+    Ok(UserAssignment {
+        applied,
+        unsupported: u64::from(differs),
+        change,
+    })
+}
+
+/// What a user assignment did to the person's membership of the project.
+#[derive(Clone, Copy, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Membership {
+    Added,
+    Rerated,
+    Removed,
+}
+
+struct UserAssignment {
+    applied: Applied,
+    /// Fields Horae has no place to write from Harvest.
+    unsupported: u64,
+    change: Option<(Membership, Uuid, Uuid)>,
 }

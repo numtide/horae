@@ -118,20 +118,24 @@ so do their schedules: PR 4 creates only `harvest_mirror_pass`. A `CHECK` ties `
 ### `harvest_mirror_differences` (PR 4)
 
 What Harvest says that the mirror never applies because it changes access (spec 015: imported
-people never bring Harvest privileges): a user assignment itself (project membership, which in Horae
-is an `assignments` row deciding who may track time on the project), its project manager flag, and a
-person's email and active flag. The pass records each difference and deletes it once Horae and
-Harvest agree; `ops::harvest_mirror::status` lists them for an administrator to settle by hand. A
-member budget (`project_member_budgets`, which needs the assignment) is written only for a person
-Horae assigns.
+people never bring Harvest privileges): a user assignment's project manager flag, and a person's
+email and active flag. The pass records each difference and deletes it once Horae and Harvest agree;
+`ops::harvest_mirror::status` lists them for an administrator to settle by hand.
+
+Project membership is not one of them. A user assignment becomes an `assignments` row (created when
+Harvest has it active, removed when it is inactive, `rate_cents` from its hourly rate, null when it
+uses the default rates) and the person's `project_member_budgets` row. While mirrored, Horae is read
+only, so membership only lets people see the projects Harvest already gives them (decided
+2026-12-01). Each batch that changes membership writes one `harvest_mirror.assignments_changed`
+audit entry listing the changes. Deleted assignments are PR 5's reconciliation.
 
 | Column | Type | Notes |
 | --- | --- | --- |
 | `org_id` | uuid | |
-| `kind` | text | `member`, `manager`, `email`, `active` |
-| `harvest_id` | bigint | The user assignment for `member` and `manager`, the person otherwise; `PRIMARY KEY (org_id, kind, harvest_id)` |
+| `kind` | text | `manager`, `email`, `active` |
+| `harvest_id` | bigint | The user assignment for `manager`, the person otherwise; `PRIMARY KEY (org_id, kind, harvest_id)` |
 | `user_id` | uuid | FK to `users` |
-| `project_id` | uuid, null | Set for `member` and `manager` only (`CHECK`); FK to `projects` |
+| `project_id` | uuid, null | Set for `manager` only (`CHECK`); FK to `projects` |
 | `harvest_value`, `horae_value` | text | `true`/`false`, or the two emails |
 | `seen_at` | timestamptz | When the values last changed |
 

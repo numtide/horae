@@ -30,7 +30,11 @@ As built in PR 4:
 - Every change writes `audit_log` with `entity_type = 'harvest_mirror'`: `harvest_mirror.enabled`,
   `.paused` (with `reason`; no actor when a pass paused it), `.resumed`, `.pass_requested` (with
   `scope` and `job_id`), `.interval_changed`.
-- The mirror never grants or removes access: a user assignment's project manager flag and a person's
+- Project membership follows Harvest: a user assignment creates or removes the person's
+  `assignments` row and sets its rate (null with default rates); each batch of membership changes
+  writes a `harvest_mirror.assignments_changed` audit entry. While mirrored, Horae is read only, so
+  membership only lets people see the projects Harvest already gives them (decided 2026-12-01).
+- Access beyond that never follows Harvest: a user assignment's project manager flag and a person's
   email and active flag are counted as unsupported and recorded in `harvest_mirror_differences`
   (data-model.md), which `status` lists as `differences` for an administrator to settle by hand.
   People's names follow Harvest.
