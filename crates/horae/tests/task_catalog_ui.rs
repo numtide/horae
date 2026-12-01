@@ -289,7 +289,11 @@ async fn delete_is_disabled_with_its_reason_for_a_task_with_time() {
     let html = ui.html();
     let delete = &html[html.find(&format!("id=\"task-delete-{id}\"")).unwrap()..];
     let delete = &delete[..delete.find("</button>").unwrap()];
-    assert!(delete.contains("disabled"), "{delete}");
+    // Focusable, so keyboard and screen readers reach the reason.
+    assert!(
+        delete.contains("aria-disabled=\"true\"") && !delete.contains(" disabled="),
+        "{delete}"
+    );
     assert!(
         delete.contains("It has tracked time: archive it instead."),
         "{delete}"
@@ -475,6 +479,33 @@ impl Harness {
 }
 
 #[tokio::test]
+async fn a_refused_selection_closes_and_loads_the_list_again() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks
+        .push(entry("Tracked task", false, true, true, None));
+    let mut ui = Harness::loaded(&probe, page.clone());
+    ui.click("tasks-other-select");
+    ui.click("tasks-bulk-remove");
+    probe.fail_next(409, "A task to be deleted has tracked time now.");
+    let reload = probe.reply();
+    ui.click("task-action-dialog-confirm");
+    let html = ui.html();
+    assert!(!html.contains("Archive or delete 2 tasks?"), "{html}");
+    assert!(
+        html.contains("A task to be deleted has tracked time now."),
+        "{html}"
+    );
+    assert!(
+        html.contains("aria-busy=\"true\""),
+        "the list reloads: {html}"
+    );
+    assert!(html.contains("2 selected"), "the selection is kept: {html}");
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+}
+
+#[tokio::test]
 async fn selecting_tasks_offers_archive_or_delete_with_the_rule() {
     let probe = Probe::default();
     let mut page = catalog(true, false);
@@ -510,10 +541,9 @@ async fn selecting_tasks_offers_archive_or_delete_with_the_rule() {
     let reload = probe.reply();
     ui.click("task-action-dialog-confirm");
     let calls = probe.calls.borrow().clone();
-    let (name, mut ids, who) = calls[0].clone();
-    ids.sort();
-    let mut expected = vec![unused.to_string(), tracked.to_string()];
-    expected.sort();
+    let (name, ids, who) = calls[0].clone();
+    // The split the dialog showed is the one sent.
+    let expected = vec![format!("archive:{tracked}"), format!("delete:{unused}")];
     assert_eq!(
         (name, ids, who),
         ("archive_or_delete_tasks", expected, requester)
@@ -552,7 +582,10 @@ async fn add_to_all_projects_asks_first_and_reports_the_count() {
         &*probe.calls.borrow(),
         &[("add_task_to_all_projects", vec![id.to_string()], requester)]
     );
-    assert!(ui.html().contains("Task added to 3 projects."));
+    // Links turned back on are counted apart from new ones.
+    assert!(ui.html().contains(
+        "Task added to 3 projects. Task turned back on in 1 project where it was archived."
+    ));
     reload.send(Ok(page)).unwrap();
     ui.settle();
 }
@@ -899,6 +932,28 @@ async fn export_links_to_the_chosen_status_and_format() {
         link.contains("href=\"/api/tasks/export/xlsx?status=archived&#38;"),
         "{link}"
     );
+    assert!(
+        html.contains("the search does not apply"),
+        "the dialog says what it exports: {html}"
+    );
+}
+
+/// Each opening starts at the list on screen, not at the last choice.
+#[tokio::test]
+async fn export_starts_at_the_status_on_screen() {
+    let probe = Probe::default();
+    let mut ui = Harness::loaded(&probe, catalog(true, false));
+    ui.click("tasks-status-archived");
+    ui.click("tasks-export");
+    let html = ui.html();
+    let link = element(&html, "tasks-export-dialog-download");
+    assert!(link.contains("?status=archived&#38;"), "{link}");
+    ui.click("tasks-export-dialog-cancel");
+    ui.click("tasks-status-active");
+    ui.click("tasks-export");
+    let html = ui.html();
+    let link = element(&html, "tasks-export-dialog-download");
+    assert!(link.contains("?status=active&#38;"), "{link}");
 }
 
 mod server_fns {
@@ -996,14 +1051,24 @@ mod server_fns {
     pub async fn add_task_to_all_projects(
         id: String,
         requester: PermissionRequester,
-    ) -> Result<u32, ServerFnError> {
-        mutation("add_task_to_all_projects", vec![id], requester, 3)
+    ) -> Result<TaskLinksAdded, ServerFnError> {
+        let links = TaskLinksAdded {
+            added: 3,
+            reactivated: 1,
+        };
+        mutation("add_task_to_all_projects", vec![id], requester, links)
     }
+    /// Records the split as `archive:<id>` and `delete:<id>`.
     pub async fn archive_or_delete_tasks(
-        ids: Vec<Uuid>,
+        archive: Vec<Uuid>,
+        delete: Vec<Uuid>,
         requester: PermissionRequester,
     ) -> Result<TaskRemoval, ServerFnError> {
-        let ids = ids.iter().map(Uuid::to_string).collect();
+        let ids = archive
+            .iter()
+            .map(|id| format!("archive:{id}"))
+            .chain(delete.iter().map(|id| format!("delete:{id}")))
+            .collect();
         mutation(
             "archive_or_delete_tasks",
             ids,

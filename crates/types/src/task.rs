@@ -41,6 +41,15 @@ pub struct TaskRemoval {
     pub deleted: u32,
 }
 
+/// What "add to all projects" changed: projects that gained the task, and
+/// projects where its archived link was turned back on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskLinksAdded {
+    pub added: u32,
+    pub reactivated: u32,
+}
+
 /// Explicit intent for a task's global default, independent of project overrides.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]

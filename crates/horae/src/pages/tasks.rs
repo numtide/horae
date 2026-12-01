@@ -79,6 +79,7 @@ pub fn TaskCatalog() -> Element {
     let mut notice = use_signal(|| None::<String>);
     let mut restoring = use_signal(|| None::<Uuid>);
     let mut export_open = use_signal(|| false);
+    let mut export_scope = use_signal(|| "active".to_string());
     let mut catalog: Catalog = use_resource(move || async move {
         let pinned = *requester.peek();
         let (result, changed) = load_pinned(
@@ -104,6 +105,10 @@ pub fn TaskCatalog() -> Element {
     let on_done = use_callback(move |message: String| {
         notice.set(Some(message));
         selected.write().clear();
+        catalog.restart();
+    });
+    let on_refused = use_callback(move |message: String| {
+        notice.set(Some(message));
         catalog.restart();
     });
     let on_denied = use_callback(move |()| {
@@ -164,7 +169,15 @@ pub fn TaskCatalog() -> Element {
             }));
         }
     });
-    let open_export = use_callback(move |_: MouseEvent| export_open.set(true));
+    // The export starts at the list on screen.
+    let open_export = use_callback(move |_: MouseEvent| {
+        let shown = match *status.peek() {
+            Status::Active => "active",
+            Status::Archived => "archived",
+        };
+        export_scope.set(shown.to_string());
+        export_open.set(true);
+    });
     let close_export = use_callback(move |()| export_open.set(false));
     let export_href = use_callback(move |(scope, format): (String, String)| {
         let pin = (*requester.peek())
@@ -209,13 +222,14 @@ pub fn TaskCatalog() -> Element {
                 list::Listing { catalog, status, query, selected, restoring, on_row, on_restore, on_bulk }
             }
             editor::TaskEditor { selected: editing, on_saved, on_denied }
-            actions::ActionDialog { pending, requester, on_done, on_denied }
+            actions::ActionDialog { pending, requester, on_done, on_denied, on_refused }
             ExportDialog { id: "tasks-export-dialog", title_id: "tasks-export-title", title: tr.tasks_export_title(),
                 open: export_open(), scope_label: tr.tasks_export_scope(),
                 scopes: vec![
                     ("active".to_string(), tr.tasks_status_active()),
                     ("archived".to_string(), tr.tasks_status_archived()),
                 ],
+                scope: export_scope, hint: tr.tasks_export_hint(),
                 href: export_href, on_dismiss: close_export,
             }
         }

@@ -102,7 +102,7 @@ pub(super) async fn check(pool: &PgPool, api: &Api) {
                 ),
                 (
                     "archive_or_delete_tasks",
-                    json!({"task_ids":[ids.task_id],"expected_requester":requester}),
+                    json!({"archive":[ids.task_id],"delete":[],"expected_requester":requester}),
                 ),
             ] {
                 assert_eq!(

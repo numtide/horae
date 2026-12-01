@@ -1,7 +1,7 @@
 //! What the task catalog does to tasks beyond editing them: deleting a task
 //! that has no time ([`delete`]), adding a task to every active project
 //! ([`add_to_all_projects`]) and, for a selection, archiving the tasks with
-//! time and deleting the others ([`archive_or_delete`]).
+//! time and deleting the others as confirmed ([`archive_or_delete`]).
 //!
 //! Each needs `TaskWriteAll`, as the other task writes do, is bound to the
 //! requester the catalog was loaded for, and leaves an `audit_log` row per
@@ -13,11 +13,13 @@ use uuid::Uuid;
 
 use super::task_writes;
 use crate::models::permission_editor::PermissionRequester;
-use crate::models::task::TaskRemoval;
+use crate::models::task::{TaskLinksAdded, TaskRemoval};
 use crate::ops::{Actor, Done, OpError, Tx};
 
 const HAS_TIME: &str = "This task has tracked time. Archive it instead.";
 const ARCHIVED: &str = "Restore this task before adding it to projects.";
+const TIME_ADDED: &str =
+    "A task to be deleted has tracked time now. Nothing was changed: check the list and try again.";
 /// The most tasks one "archive or delete" takes.
 const SELECTION_LIMIT: usize = 500;
 
@@ -45,13 +47,14 @@ pub async fn delete(
 /// task in the project editor: billable when the task is billable by default
 /// and the project bills, and the task's rate template as the project's rate
 /// when the project bills by task rate. Links that exist keep their settings.
-/// Returns how many projects changed, so a repeat returns 0.
+/// Returns how many links were added and how many turned back on, so a
+/// repeat returns zeros.
 pub async fn add_to_all_projects(
     tx: &mut Tx,
     actor: &Actor,
     expected: PermissionRequester,
     task_id: Uuid,
-) -> Result<Done<u32>, OpError> {
+) -> Result<Done<TaskLinksAdded>, OpError> {
     task_writes::authorize_write(actor, expected)?;
     let org_id = actor.org_id();
     // Link writes invalidate each project's editor through its row: take the
@@ -104,48 +107,77 @@ pub async fn add_to_all_projects(
         .execute(&mut **tx)
         .await?;
     }
-    let count = u32::try_from(changed.len()).unwrap_or(u32::MAX);
-    if count > 0 {
+    let count = |inserted: bool| {
+        let links = changed.iter().filter(|link| link.inserted == inserted);
+        u32::try_from(links.count()).unwrap_or(u32::MAX)
+    };
+    let links = TaskLinksAdded {
+        added: count(true),
+        reactivated: count(false),
+    };
+    let total = links.added.saturating_add(links.reactivated);
+    if total > 0 {
         audit(
             tx,
             actor,
             "task_added_to_projects",
             task_id,
             &task.name,
-            Some(count),
+            Some(total),
         )
         .await?;
     }
-    Ok(Done::new(count))
+    Ok(Done::new(links))
 }
 
-/// For each selected task: archives it when it has time, deletes it
-/// otherwise. All or nothing: a refusal (a running timer, a task gone)
+/// Archives the tasks with time and deletes the others, as the person
+/// confirmed it: `archive` and `delete` are the split the confirmation showed.
+/// The server checks each task's time again under its lock and never deletes
+/// one that has time. A task confirmed for archiving is archived whatever its
+/// time, which is always safe; a task confirmed for deletion that has time
+/// now refuses the whole selection, so the list can be loaded again.
+///
+/// All or nothing: a refusal (a running timer, a task gone, time added)
 /// leaves every task as it was. Events: `task_deactivated` for each task
 /// archived here.
 pub async fn archive_or_delete(
     tx: &mut Tx,
     actor: &Actor,
     expected: PermissionRequester,
-    task_ids: &[Uuid],
+    archive: &[Uuid],
+    delete: &[Uuid],
 ) -> Result<Done<TaskRemoval>, OpError> {
     task_writes::authorize_write(actor, expected)?;
-    if task_ids.is_empty() || task_ids.len() > SELECTION_LIMIT {
+    let mut selection: Vec<(Uuid, bool)> = archive
+        .iter()
+        .map(|&id| (id, false))
+        .chain(delete.iter().map(|&id| (id, true)))
+        .collect();
+    selection.sort_unstable();
+    selection.dedup();
+    if selection.is_empty() || selection.len() > SELECTION_LIMIT {
         return Err(OpError::invalid(
             "task_ids",
             format!("Select between 1 and {SELECTION_LIMIT} tasks"),
         ));
     }
-    let mut ids = task_ids.to_vec();
-    ids.sort_unstable();
-    ids.dedup();
+    if selection.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+        return Err(OpError::invalid(
+            "task_ids",
+            "A task is either archived or deleted, not both",
+        ));
+    }
     let org_id = actor.org_id();
     let mut removal = TaskRemoval::default();
     let mut events = Vec::new();
-    for task_id in ids {
+    for (task_id, confirmed_delete) in selection {
         lock_projects(tx, org_id, task_id).await?;
         let task = task_writes::lock(tx, org_id, task_id).await?;
-        if has_time(tx, org_id, task_id).await? {
+        let tracked = has_time(tx, org_id, task_id).await?;
+        if confirmed_delete && tracked {
+            return Err(OpError::conflict(TIME_ADDED));
+        }
+        if !confirmed_delete {
             let archived = task_writes::set_active(tx, actor, expected, task_id, false).await?;
             events.extend(archived.events);
             if task.active {

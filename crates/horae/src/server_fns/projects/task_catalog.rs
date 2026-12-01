@@ -2,7 +2,7 @@
 //! a task (delete, add to all projects, archive or delete a selection).
 
 use super::*;
-use crate::models::task::{TaskCatalogPage, TaskRemoval};
+use crate::models::task::{TaskCatalogPage, TaskLinksAdded, TaskRemoval};
 #[cfg(feature = "server")]
 use crate::ops::projects::task_actions;
 
@@ -52,12 +52,13 @@ pub async fn delete_task(
         .map_err(op_error)
 }
 
-/// Adds a task to every active project; answers how many projects changed.
+/// Adds a task to every active project; answers how many links were added
+/// and how many turned back on.
 #[server]
 pub async fn add_task_to_all_projects(
     task_id: String,
     expected_requester: PermissionRequester,
-) -> Result<u32, ServerFnError> {
+) -> Result<TaskLinksAdded, ServerFnError> {
     let caller = unchecked_session_caller().await?;
     let state = crate::state::global_state().await;
     let task_id = parse_uuid(&task_id, "task_id")?;
@@ -73,10 +74,13 @@ pub async fn add_task_to_all_projects(
         .map_err(op_error)
 }
 
-/// Archives the selected tasks that have time and deletes the others.
+/// Archives and deletes the selected tasks as the confirmation split them:
+/// `archive` the tasks with time, `delete` the others. A task with time is
+/// never deleted.
 #[server]
 pub async fn archive_or_delete_tasks(
-    task_ids: Vec<uuid::Uuid>,
+    archive: Vec<uuid::Uuid>,
+    delete: Vec<uuid::Uuid>,
     expected_requester: PermissionRequester,
 ) -> Result<TaskRemoval, ServerFnError> {
     let caller = unchecked_session_caller().await?;
@@ -84,9 +88,14 @@ pub async fn archive_or_delete_tasks(
     let mut write = begin_task_write(&state.db, caller, OrganizationLock::AccessChange)
         .await
         .map_err(op_error)?;
-    let result =
-        task_actions::archive_or_delete(&mut write.tx, &write.actor, expected_requester, &task_ids)
-            .await;
+    let result = task_actions::archive_or_delete(
+        &mut write.tx,
+        &write.actor,
+        expected_requester,
+        &archive,
+        &delete,
+    )
+    .await;
     write
         .commit(result, &*state.plugins)
         .await

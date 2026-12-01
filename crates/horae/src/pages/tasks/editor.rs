@@ -143,7 +143,8 @@ fn TaskForm(
                     match server_fns::add_task_to_all_projects(created.id.to_string(), requester)
                         .await
                     {
-                        Ok(count) => tr.tasks_created_added(count),
+                        // A new task has no links to turn back on.
+                        Ok(links) => tr.tasks_created_added(links.added),
                         Err(_) => tr.tasks_created_not_added(),
                     }
                 }

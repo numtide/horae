@@ -175,6 +175,13 @@ let restoreSeededStates = () => {};
     const blocked = trackedRow.getByRole('menuitem', { name: /^Delete…/ });
     await expect(blocked).toBeDisabled();
     await expect(blocked).toContainText('It has tracked time: archive it instead.');
+    // Arrow keys reach the disabled item and its reason; activating it does nothing.
+    await page.keyboard.press('End');
+    await expect(blocked).toBeFocused();
+    await expect(blocked).toHaveAttribute('aria-disabled', 'true');
+    await page.keyboard.press('Enter');
+    await expect(blocked).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'Delete this task?' })).toHaveCount(0);
     await page.keyboard.press('Escape');
     const created1440 = page.getByRole('row').filter({ hasText: 'Browser new task 1440' });
     await rowMenu(created1440, 'Delete…');
@@ -232,6 +239,9 @@ let restoreSeededStates = () => {};
     // Export: the dialog links to the file for the chosen status and format.
     await page.getByRole('button', { name: 'Export', exact: true }).click();
     const exporting = page.getByRole('dialog', { name: 'Export tasks', exact: true });
+    // It starts at the list on screen.
+    await expect(exporting.getByRole('button', { name: 'Active', exact: true })).toHaveAttribute('aria-pressed', 'true');
+    await expect(exporting).toContainText('the search does not apply');
     await exporting.getByRole('button', { name: 'Archived', exact: true }).click();
     const csvHref = await exporting.locator('#tasks-export-dialog-download').getAttribute('href');
     assert.match(csvHref, /^\/api\/tasks\/export\/csv\?status=archived&expected_org_id=/);

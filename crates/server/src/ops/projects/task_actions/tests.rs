@@ -211,7 +211,7 @@ async fn each_action_needs_task_editing_and_the_loaded_requester(pool: PgPool) {
     })
     .await;
     let (removed, _) = run(&pool, &ids, async |tx, actor| {
-        archive_or_delete(tx, actor, expected, &[task]).await
+        archive_or_delete(tx, actor, expected, &[task], &[]).await
     })
     .await;
     for refusal in [deleted.err(), added.err(), removed.err()] {
@@ -245,10 +245,9 @@ async fn archive_or_delete_archives_tasks_with_time_and_deletes_the_rest(pool: P
     let unused = add_task(&pool, &ids, "Unused", None).await;
     link(&pool, ids.project_id, unused).await;
     let expected = requester(&ids);
-    let selection = [unused, ids.task_id, unused];
 
     let (result, events) = run(&pool, &ids, async |tx, actor| {
-        archive_or_delete(tx, actor, expected, &selection).await
+        archive_or_delete(tx, actor, expected, &[ids.task_id], &[unused, unused]).await
     })
     .await;
 
@@ -296,7 +295,7 @@ async fn archive_or_delete_is_all_or_nothing(pool: PgPool) {
     let expected = requester(&ids);
 
     let (result, events) = run(&pool, &ids, async |tx, actor| {
-        archive_or_delete(tx, actor, expected, &[unused, ids.task_id]).await
+        archive_or_delete(tx, actor, expected, &[ids.task_id], &[unused]).await
     })
     .await;
 
@@ -310,14 +309,59 @@ async fn archive_or_delete_is_all_or_nothing(pool: PgPool) {
 async fn archive_or_delete_takes_between_one_and_the_limit(pool: PgPool) {
     let ids = seed(&pool, BuiltInProfile::Administrator).await;
     let expected = requester(&ids);
-    let too_many = vec![ids.task_id; SELECTION_LIMIT + 1];
-    for selection in [Vec::new(), too_many] {
+    let too_many: Vec<Uuid> = (0..=SELECTION_LIMIT).map(|_| Uuid::now_v7()).collect();
+    for (archive, delete) in [
+        (Vec::new(), Vec::new()),
+        (too_many, Vec::new()),
+        // One task in both lists.
+        (vec![ids.task_id], vec![ids.task_id]),
+    ] {
         let (result, _) = run(&pool, &ids, async |tx, actor| {
-            archive_or_delete(tx, actor, expected, &selection).await
+            archive_or_delete(tx, actor, expected, &archive, &delete).await
         })
         .await;
         assert!(matches!(result, Err(OpError::Invalid { .. })), "{result:?}");
     }
+    assert!(active(&pool, ids.task_id).await);
+}
+
+/// The split the person confirmed holds when the time changed since the list
+/// was loaded: a task confirmed for archiving whose time is gone is archived,
+/// never deleted, and one confirmed for deletion that has time now refuses
+/// the whole selection.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn archive_or_delete_never_deletes_beyond_what_was_confirmed(pool: PgPool) {
+    let ids = seed(&pool, BuiltInProfile::Administrator).await;
+    let expected = requester(&ids);
+    // Confirmed for archiving with time, which was deleted since.
+    let emptied = add_task(&pool, &ids, "Emptied", None).await;
+    let (result, _) = run(&pool, &ids, async |tx, actor| {
+        archive_or_delete(tx, actor, expected, &[emptied], &[]).await
+    })
+    .await;
+    assert_eq!(
+        result.unwrap(),
+        TaskRemoval {
+            archived: 1,
+            deleted: 0
+        }
+    );
+    assert!(exists(&pool, emptied).await);
+    assert!(!active(&pool, emptied).await);
+
+    // Confirmed for deletion without time, which was tracked since.
+    let tracked = add_task(&pool, &ids, "Tracked since", None).await;
+    track(&pool, &ids, tracked).await;
+    let unused = add_task(&pool, &ids, "Unused", None).await;
+    let (result, events) = run(&pool, &ids, async |tx, actor| {
+        archive_or_delete(tx, actor, expected, &[], &[unused, tracked]).await
+    })
+    .await;
+    assert_eq!(result, Err(OpError::conflict(TIME_ADDED)));
+    assert!(events.is_empty());
+    assert!(exists(&pool, unused).await && active(&pool, unused).await);
+    assert!(exists(&pool, tracked).await && active(&pool, tracked).await);
+    assert!(audited(&pool, unused).await.is_empty());
 }
 
 /// Every active project gets the task once, with the rate template only
@@ -341,8 +385,14 @@ async fn add_to_all_projects_follows_the_template_rule_and_is_idempotent(pool: P
     })
     .await;
 
-    assert_eq!(first.unwrap(), 2);
-    assert_eq!(again.unwrap(), 0);
+    assert_eq!(
+        first.unwrap(),
+        TaskLinksAdded {
+            added: 2,
+            reactivated: 0
+        }
+    );
+    assert_eq!(again.unwrap(), TaskLinksAdded::default());
     let links = sqlx::query!(
         "SELECT project_id, billable, rate_cents, active FROM project_tasks
          WHERE task_id = $1 ORDER BY project_id",
@@ -398,7 +448,13 @@ async fn add_to_all_projects_turns_archived_links_back_on(pool: PgPool) {
     })
     .await;
 
-    assert_eq!(result.unwrap(), 1);
+    assert_eq!(
+        result.unwrap(),
+        TaskLinksAdded {
+            added: 0,
+            reactivated: 1
+        }
+    );
     let link = sqlx::query!(
         "SELECT billable, rate_cents, active FROM project_tasks WHERE task_id = $1",
         ids.task_id

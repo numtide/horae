@@ -417,17 +417,21 @@ tasks-archive-body = It is archived in every project. Existing time is kept. Sto
 tasks-archive-confirm = Confirm archive
 tasks-activity-keep = Keep current status
 tasks-archived-notice = Task archived.
-tasks-restored-notice = Task restored to the catalog. Restore it in each project where needed.
+tasks-restored-notice = Task restored to the catalog. Its project links stay archived: use Add to all projects to put it back on every active project.
 tasks-action-failed = Could not confirm the change. The list was loaded again: check it before retrying.
 tasks-access-changed = Your session or task permissions changed. Check your access before retrying.
 tasks-add-all = Add to all projects…
 tasks-add-all-title = Add this task to all projects?
-tasks-add-all-body = “{ $name }” is added to every active project that does not have it, billable as its default says and at its default rate where the project bills by task rate. Projects that already have it keep their settings, and archived projects are left alone.
+tasks-add-all-body = “{ $name }” is added to every active project that does not have it, billable as its default says and at its default rate where the project bills by task rate. Projects that already have it keep their settings; where its link was archived, it is turned back on. Archived projects are left alone.
 tasks-add-all-confirm = Add to all projects
 tasks-added-all-notice = { $count ->
     [0] The task was already on every active project.
     [one] Task added to 1 project.
    *[other] Task added to { $count } projects.
+}
+tasks-reactivated-notice = { $count ->
+    [one] Task turned back on in 1 project where it was archived.
+   *[other] Task turned back on in { $count } projects where it was archived.
 }
 tasks-delete = Delete…
 tasks-delete-has-time = It has tracked time: archive it instead.
@@ -465,6 +469,7 @@ tasks-save = Save task
 tasks-saving = Saving…
 tasks-created = Task created.
 tasks-created-added = { $count ->
+    [0] Task created. There is no active project to add it to.
     [one] Task created and added to 1 project.
    *[other] Task created and added to { $count } projects.
 }
@@ -473,6 +478,7 @@ tasks-updated = Task updated.
 tasks-save-unconfirmed = Could not confirm the save. Your inputs are kept. Check the list before retrying.
 tasks-export-title = Export tasks
 tasks-export-scope = Which tasks?
+tasks-export-hint = The file holds every task in the chosen list; the search does not apply.
 tasks-status-active = Active
 tasks-status-archived = Archived
 tasks-rate-label = Default hourly rate
