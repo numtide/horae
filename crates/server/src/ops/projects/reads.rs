@@ -335,10 +335,20 @@ pub(super) async fn spend_rows(
     // The joins cannot multiply rows: project
     // tasks, assignments, and invoice lines each have a unique pair key.
     //
-    // Entries are summed per project inside a MATERIALIZED CTE so the scan runs
-    // once. Left inlined, a low estimate for `visible` (stale or missing
-    // statistics) put the whole entry join on the inner side of a nested loop,
-    // re-running it once per visible project: seconds instead of milliseconds.
+    // History grows without bound, so entries are first counted per
+    // combination that prices alike (project, task, person, invoice, billable,
+    // state, minutes, rounded minutes), and each group is priced once: the
+    // per-line rounding gives every entry of a group the same amount, so the
+    // group's amount is that line amount times its count. Invoiced entries
+    // keep their stored line amount (summed per group); entries of an invoice
+    // without lines (Harvest imports) are priced like the others. The
+    // `time_entries_pricing` statistics (migration 0018) give the planner the
+    // number of groups, so it hashes them instead of sorting every entry.
+    //
+    // Both steps are MATERIALIZED CTEs so the scan runs once. Left inlined, a
+    // low estimate for `visible` (stale or missing statistics) put the whole
+    // entry join on the inner side of a nested loop, re-running it once per
+    // visible project: seconds instead of milliseconds.
     sqlx::query_as!(
         ProjectSpend,
         r#"WITH visible AS (
@@ -353,32 +363,39 @@ pub(super) async fn spend_rows(
              WHERE p.org_id=$1 AND ($7::uuid IS NULL OR p.id=$7)
                AND ($3 OR ($4 AND management.id IS NOT NULL)
                  OR (member.id IS NOT NULL AND COALESCE(settings.report_visibility, 'project_members')='project_members'))
+           ), entries AS MATERIALIZED (
+             SELECT te.project_id, te.task_id, te.user_id, te.invoice_id, te.billable, te.state,
+               te.minutes, te.rounded_minutes, count(*) AS n, count(line.time_entry_id) AS n_lines,
+               sum(line.amount_cents) AS line_cents
+             FROM time_entries te
+             LEFT JOIN invoice_line_items line ON line.invoice_id = te.invoice_id AND line.time_entry_id = te.id
+             WHERE te.org_id=$1 AND ($7::uuid IS NULL OR te.project_id=$7)
+             GROUP BY 1, 2, 3, 4, 5, 6, 7, 8
            ), spent AS MATERIALIZED (
-             SELECT p.id AS project_id, SUM(te.minutes) AS minutes,
-               SUM(CASE WHEN p.can_view_money AND te.billable
-                 AND (te.state = 'invoiced' OR (p.project_type <> 'non_billable'
+             SELECT p.id AS project_id, SUM(g.minutes::bigint * g.n) AS minutes,
+               SUM(CASE WHEN p.can_view_money AND g.billable
+                 AND (g.state = 'invoiced' OR (p.project_type <> 'non_billable'
                    AND COALESCE(pt.billable, t.billable_default)))
-               THEN COALESCE(line.amount_cents, line_amount_cents(
+               THEN COALESCE(g.line_cents, 0) + (g.n - g.n_lines)::numeric * line_amount_cents(
                  COALESCE(CASE WHEN ps.project_id IS NULL OR p.project_type = 'time_and_materials'
                    THEN resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
                    CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
                    CASE WHEN p.currency = c.currency THEN c.default_rate_cents END
                  ) END, 0),
-                 effective_minutes(te.minutes, te.rounded_minutes, o.round_minutes, o.round_dir),
+                 effective_minutes(g.minutes, g.rounded_minutes, o.round_minutes, o.round_dir),
                  COALESCE(invoice.currency, CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END)
-               )) END) AS amount_cents
+               ) END) AS amount_cents
            FROM visible p
-           JOIN time_entries te ON te.project_id=p.id AND te.org_id=p.org_id
-           JOIN clients c ON c.id = p.client_id AND c.org_id=te.org_id
-           LEFT JOIN project_settings ps ON ps.project_id = p.id AND ps.org_id=te.org_id
-           JOIN tasks t ON t.id = te.task_id AND t.org_id=te.org_id
-           LEFT JOIN project_tasks pt ON pt.project_id = te.project_id AND pt.task_id = te.task_id
-           LEFT JOIN assignments a ON a.project_id = te.project_id AND a.user_id = te.user_id
-           LEFT JOIN invoices invoice ON invoice.id=te.invoice_id AND invoice.org_id=te.org_id
-           LEFT JOIN invoice_line_items line ON line.invoice_id = invoice.id AND line.time_entry_id = te.id
-           JOIN users u ON u.id = te.user_id AND u.org_id=te.org_id
-           JOIN organizations o ON o.id = te.org_id
-           WHERE te.invoice_id IS NULL OR invoice.id IS NOT NULL
+           JOIN entries g ON g.project_id=p.id
+           JOIN clients c ON c.id = p.client_id AND c.org_id=p.org_id
+           LEFT JOIN project_settings ps ON ps.project_id = p.id AND ps.org_id=p.org_id
+           JOIN tasks t ON t.id = g.task_id AND t.org_id=p.org_id
+           LEFT JOIN project_tasks pt ON pt.project_id = g.project_id AND pt.task_id = g.task_id
+           LEFT JOIN assignments a ON a.project_id = g.project_id AND a.user_id = g.user_id
+           LEFT JOIN invoices invoice ON invoice.id=g.invoice_id AND invoice.org_id=p.org_id
+           JOIN users u ON u.id = g.user_id AND u.org_id=p.org_id
+           JOIN organizations o ON o.id = p.org_id
+           WHERE g.invoice_id IS NULL OR invoice.id IS NOT NULL
            GROUP BY p.id
            )
            SELECT p.id AS "project_id!",
