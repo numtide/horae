@@ -12,6 +12,7 @@ use horae_core::importers::harvest::types::{ConnectionStatus, ImportMode, SyncSc
 
 mod csv_upload;
 pub use csv_upload::CsvUpload;
+pub mod mirror;
 
 #[cfg(feature = "server")]
 mod commands;

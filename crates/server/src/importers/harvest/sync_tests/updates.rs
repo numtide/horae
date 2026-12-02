@@ -79,12 +79,7 @@ async fn sync_pages(
             pool,
             org,
             "USD",
-            &HarvestConfig {
-                client_id: "test".into(),
-                client_secret: "test".into(),
-                redirect_url: "http://localhost/auth/harvest/callback".into(),
-                encryption_key_hex: KEY.into(),
-            },
+            &HarvestConfig::for_tests(KEY),
             mode,
             SyncScope::Full,
             ApiHttp::local(server.base.clone()),

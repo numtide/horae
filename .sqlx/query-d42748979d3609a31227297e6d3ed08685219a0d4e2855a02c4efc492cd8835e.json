@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT action FROM audit_log WHERE org_id = $1 AND entity_type = 'harvest_mirror'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "action",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "d42748979d3609a31227297e6d3ed08685219a0d4e2855a02c4efc492cd8835e"
+}

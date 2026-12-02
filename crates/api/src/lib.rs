@@ -69,6 +69,8 @@ pub fn router(options: RouterOptions) -> Router {
             "/api/projects/export/xlsx",
             get(exports::export_projects_xlsx),
         )
+        .route("/api/tasks/export/csv", get(exports::export_tasks_csv))
+        .route("/api/tasks/export/xlsx", get(exports::export_tasks_xlsx))
         .route(
             "/api/invoices/{id}/export/csv",
             get(exports::export_invoice_csv),

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project_member_budgets (id, org_id, project_id, user_id, budget_minutes)\n                 VALUES ($1, $2, $3, $4, $5)\n                 ON CONFLICT (project_id, user_id) DO UPDATE SET budget_minutes = EXCLUDED.budget_minutes",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4ee34c459cac15c931003bc81069f20da746c119d90a7e24f677855f6cb36a65"
+}

@@ -167,6 +167,7 @@ async fn enqueue_api_request(
         generation == current.account_generation,
         ChangeError::OldImport
     );
+    account_switch::refuse_while_mirrored(tx, org_id).await?;
     let existing = sqlx::query_scalar!("SELECT id FROM horae_jobs WHERE org_id = $1 AND kind = 'harvest_api_import' AND idempotency_key = $2", org_id, idempotency_key)
         .fetch_optional(&mut **tx).await?;
     if existing.is_none() {
@@ -276,6 +277,7 @@ async fn enqueue_csv_request(
     let report = payload.initial_report()?;
     let payload = encode_payload(&payload)?;
     crate::importers::harvest::account_switch::gate(tx, org_id).await?;
+    crate::importers::harvest::account_switch::refuse_while_mirrored(tx, org_id).await?;
     let row = sqlx::query!(
         r#"INSERT INTO horae_jobs (id, org_id, kind, payload, idempotency_key, max_attempts, report, original_requester_id)
            VALUES ($1, $2, 'harvest_csv_import',
@@ -712,6 +714,17 @@ pub async fn retry_in(
     id: Uuid,
 ) -> anyhow::Result<bool> {
     let current = crate::importers::harvest::account_switch::gate(tx, org_id).await?;
+    let import = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM horae_jobs WHERE id = $1 AND org_id = $2
+             AND kind IN ('harvest_api_import', 'harvest_csv_import')) AS "import!""#,
+        id,
+        org_id
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if import {
+        crate::importers::harvest::account_switch::refuse_while_mirrored(tx, org_id).await?;
+    }
     let generation = sqlx::query_scalar!("SELECT account_generation FROM horae_jobs WHERE id = $1 AND org_id = $2 AND kind = 'harvest_api_import'", id, org_id)
         .fetch_optional(&mut **tx).await?;
     anyhow::ensure!(
@@ -794,6 +807,12 @@ fn registry(state: &AppState) -> Registry {
         state: state.clone(),
         kind: "synthetic_test_job",
     });
+    // Without the switch, passes stay queued rather than fail (FR-004).
+    if state.harvest_mirror {
+        registry.register(crate::importers::harvest::mirror::job::PassJob {
+            state: state.clone(),
+        });
+    }
     registry
 }
 
@@ -869,7 +888,7 @@ pub async fn cleanup(pool: &sqlx::PgPool) -> anyhow::Result<()> {
 }
 
 /// Retrying a revoked or under-privileged connection cannot succeed.
-fn job_error(error: anyhow::Error) -> JobError {
+pub(crate) fn job_error(error: anyhow::Error) -> JobError {
     use crate::importers::harvest::ApiImportError;
     JobError {
         permanent: ApiImportError::is_permanent(&error),
@@ -1334,12 +1353,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(csv.to_string(), "job organization mismatch");
-        let cfg = crate::config::HarvestConfig {
-            client_id: "test".into(),
-            client_secret: "test".into(),
-            redirect_url: "http://localhost/auth/harvest/callback".into(),
-            encryption_key_hex: "11".repeat(32),
-        };
+        let cfg = crate::config::HarvestConfig::for_tests(&"11".repeat(32));
         let api = crate::importers::harvest::run_api_import_with_lease(
             &pool,
             foreign,

@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.state, m.pause_reason, m.interval_secs, m.authority_id, u.name AS authority_name,\n                  m.enabled_at AS \"enabled_at: DateTime<Utc>\",\n                  m.last_success_at AS \"last_success_at: DateTime<Utc>\", m.last_pass_job_id,\n                  c.synced_watermark AS \"watermarks?\", c.harvest_account_id AS \"account?\",\n                  s.next_due_at AS \"next_pass_at?: DateTime<Utc>\"\n             FROM harvest_mirrors m\n             JOIN users u ON u.id = m.authority_id\n             LEFT JOIN harvest_credentials c ON c.org_id = m.org_id\n             LEFT JOIN horae_job_schedules s\n               ON s.org_id = m.org_id AND s.name = $2 AND s.enabled\n            WHERE m.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "pause_reason",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "interval_secs",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "authority_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "authority_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "enabled_at: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 6,
+        "name": "last_success_at: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 7,
+        "name": "last_pass_job_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "watermarks?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "account?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "next_pass_at?: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "59bd6e60d2277c8945bb5064bf6305c5493db9766fb0b980dab4694ccd9bd890"
+}

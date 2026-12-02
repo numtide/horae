@@ -278,6 +278,7 @@ fn main() -> anyhow::Result<()> {
                         .with_oidc(cfg.oidc.clone())
                         .with_harvest(cfg.harvest.clone())
                         .with_harvest_api(cfg.harvest_api)
+                        .with_harvest_mirror(cfg.harvest_mirror)
                         .with_job_policy(cfg.job_policy)
                         .with_mail(cfg.mail.clone())
                         .with_oauth(cfg.oauth)

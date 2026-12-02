@@ -214,6 +214,18 @@ impl RunCache {
         self.get(ParentKind::Project, &format!("hid:{id}"))
     }
 
+    /// Records a parent an earlier run imported, so a row naming its Harvest
+    /// id resolves to it without a lookup and is not counted again.
+    pub fn seed_parent(&mut self, kind: ParentKind, harvest_id: i64, id: Uuid) {
+        self.map_mut(kind).insert(format!("hid:{harvest_id}"), id);
+    }
+
+    /// Records the account a normalized email resolves to.
+    pub fn seed_user(&mut self, email: &str, id: Uuid) {
+        self.users
+            .insert(UserKey::Email(keys::normalize(email)), id);
+    }
+
     pub fn person_counted(&self, id: Uuid) -> bool {
         self.people.contains(&id)
     }

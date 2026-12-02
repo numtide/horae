@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_mirrors SET state = 'on', pause_reason = NULL WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2bf039b51d6b48728faa76b2a9309ee11b4b8d8464d5d01603f1b374937fa7df"
+}

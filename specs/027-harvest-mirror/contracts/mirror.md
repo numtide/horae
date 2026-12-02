@@ -17,6 +17,32 @@ Each takes `(tx, actor, input)`, requires `actor.administrator()`, writes the au
 | `cut_over` | `override_unexplained: Option<u32>` | final pass, final parity, then `state = off`, schedules deleted, write-through enrollments removed | last parity has unexplained findings and `override_unexplained` is not that count |
 | `set_write_through` (PR 10) | `person_id`, `enabled: bool` | enrollment row | `HORAE_HARVEST_WRITE_THROUGH` not set; person has no Harvest provenance |
 
+As built in PR 4:
+
+- `enable` takes the `HORAE_HARVEST_MIRROR` switch and refuses with 409 when it is off. "Completed full
+  import" is a succeeded `harvest_api_import` job with `sync: Full` and `mode: Commit` for the current
+  account generation. Spec 026's delivery 2 is migration 0013, part of every schema this code runs
+  on, so it is not checked at run time. `enable` takes the import gate, so it serializes with import
+  requests. It creates only the pass schedule; the reconcile and parity schedules come with their
+  kinds (PR 5, PR 7).
+- `pause`, `resume`, `run_pass`, `set_interval` lock the mirror row. `resume` after
+  `connection_refused` needs the credentials updated after the pause (a reconnect).
+- Every change writes `audit_log` with `entity_type = 'harvest_mirror'`: `harvest_mirror.enabled`,
+  `.paused` (with `reason`; no actor when a pass paused it), `.resumed`, `.pass_requested` (with
+  `scope` and `job_id`), `.interval_changed`.
+- Project membership follows Harvest: a user assignment creates or removes the person's
+  `assignments` row and sets its rate (null with default rates); each batch of membership changes
+  writes a `harvest_mirror.assignments_changed` audit entry, a removal listing the budget it took.
+  While mirrored, Horae is read only, so membership only lets people see the projects Harvest already
+  gives them (decided 2026-12-01). A membership Harvest ends that holds cost rates or task
+  memberships only Horae has is kept and recorded as a `member` difference.
+- `resume` after `connection_refused` needs renewed credentials; a pause because no OAuth client is
+  configured is resumed the same way, once the client is configured and Harvest reconnected.
+- Access beyond that never follows Harvest: a user assignment's project manager flag and a person's
+  email and active flag are counted as unsupported and recorded in `harvest_mirror_differences`
+  (data-model.md), which `status` lists as `differences` for an administrator to settle by hand.
+  People's names follow Harvest.
+
 `cut_over` runs as a job (`harvest_mirror_cutover`, one attempt, concurrency key
 `harvest:<org>:cutover`) because it waits for a pass and a parity run; the server function returns
 its job id.
@@ -58,6 +84,16 @@ latest_parity: Option<ParityRunSummary>           # contracts/parity.md
 days_since_unexplained_difference, days_since_unexplained_error
 cut_over: Option<{ at, by, parity_run_id }>
 ```
+
+PR 4 returns the fields it can fill (`crates/types/src/harvest_mirror.rs`): `state`, `pause_reason`,
+`interval_secs`, `authority`, `enabled_at`, `last_pass` (with the pass report, below),
+`last_success_at`, `lag_secs`, `watermarks` (each with `age_secs` and `held`, true when the last pass
+ran the step and stored its mark before a failed or deferred record, or kept the old one after a
+short read; the pass report says why), `recent_errors`, `next_pass_at`,
+`rate_limit_wait_until`, `clock_skew_secs` and `differences: [{ kind: member | manager | email | active, person_id, person_name, project_id, project_name, harvest_value, horae_value, seen_at }]`. The
+reconcile, parity and cutover fields arrive with their PRs. `rate_limit_wait_until` and
+`clock_skew_secs` come from the server's limiter for the connected account
+(`horae_harvest::http::limiter`), so they are empty until a request of this process reached Harvest.
 
 ## Status page
 

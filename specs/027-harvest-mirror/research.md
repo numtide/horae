@@ -48,10 +48,14 @@ Decision:
   Harvest while the step paged through. Re-reading a record costs a skip (FR-014).
 - The watermark is stored per entity in `harvest_credentials.synced_watermark`, the store the
   importer already uses for time entries and invoices. The mirror writes the other six keys.
-- A step that ends with record errors keeps its old watermark, as the importer does, so the next
-  pass tries those records again.
-- The status page shows clock skew by comparing Harvest's `Date` response header with Horae's clock,
-  and warns above 2 minutes.
+- A step that ends with failed or deferred records stores its watermark one second before the
+  oldest of them, when that is earlier than its start minus the margin, so the next pass reads those
+  records again and nothing newer. A record that fails on every pass then costs one re-read, and
+  never pins the watermark or forces full time-entry reads. A step that received fewer records
+  than Harvest listed keeps its old watermark. Running timers hold nothing: stopping one changes
+  its `updated_at`.
+- Horae compares Harvest's `Date` response header with its own clock. Above 2 minutes of skew no
+  watermark moves and the pass fails with that reason; the status shows the skew.
 
 Rationale: the importer already advances its watermark to its capture start; the mirror keeps that
 rule and adds the margin.
@@ -85,12 +89,17 @@ incremental import in three ways: every catalog step uses `updated_since`; task 
 become steps of their own, with `harvest_entity_type` gaining `task_assignment` and
 `user_assignment`; and each step saves its watermark when it finishes instead of once at the end.
 
-Horae has no general project membership. A task assignment maps onto `project_tasks` (billable,
-rate, active). A user assignment maps onto what Horae models: `project_management_assignments` when
-`is_project_manager` is set, and `project_member_budgets` when the assignment has a budget. Its
-other fields (the person's hourly rate on the project, `use_default_rates`) have no Horae column
-yet; they are counted as unsupported fields and left out of parity, and the plan's open item asks
-whether to add them. The import lock stays, so a pass and a manual
+A task assignment maps onto `project_tasks` (billable, rate, active). A user assignment is project
+membership, which Horae has: `assignments` (project, person, `rate_cents`) decides who may track time
+on a project, and `project_member_budgets` needs it. Decided on 2026-12-01 (PR 4): the pass creates
+the assignment when Harvest has it active, removes it when Harvest makes it inactive, and copies its
+hourly rate into `rate_cents` (null when it uses the default rates); the budget follows. While
+mirrored, Horae is read only, so membership only lets people see the projects Harvest already gives
+them. Each batch of membership changes is audited (`harvest_mirror.assignments_changed`). Deleted
+assignments are the reconciliation's (FR-019, PR 5). `is_project_manager` is a designation, access
+beyond the project, so it is never applied: it is counted as unsupported and recorded in
+`harvest_mirror_differences` for an administrator, as are a person's email and active flag (spec
+015: imported people never bring Harvest privileges). The import lock stays, so a pass and a manual
 import can never run together.
 
 *Update 2026-12-01:* the import now brings how each project bills

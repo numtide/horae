@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO audit_log (id, org_id, actor_user_id, action, entity_type, entity_id, data)\n         SELECT $1, $2, $3, $4, 'harvest_mirror', m.id, $5 FROM harvest_mirrors m WHERE m.org_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7dd5147fcfca50f9ff80516698f68a532ec8fbb6633553df1ef7657bffd2b990"
+}

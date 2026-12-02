@@ -108,6 +108,8 @@ pub struct ApiUser {
     pub default_hourly_rate: Option<serde_json::Number>,
     #[serde(default)]
     pub cost_rate: Option<serde_json::Number>,
+    #[serde(default)]
+    pub updated_at: Option<DateTime<Utc>>,
 }
 
 impl ApiUser {

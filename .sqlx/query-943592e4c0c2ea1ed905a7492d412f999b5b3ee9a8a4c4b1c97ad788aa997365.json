@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tasks SET name = $3, billable_default = $4, default_rate_cents = $5, active = $6,\n                              is_default = $7\n              WHERE id = $1 AND org_id = $2\n                AND (name, billable_default, default_rate_cents, active, is_default)\n                    IS DISTINCT FROM ($3, $4, $5, $6, $7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Bool",
+        "Int8",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "943592e4c0c2ea1ed905a7492d412f999b5b3ee9a8a4c4b1c97ad788aa997365"
+}
