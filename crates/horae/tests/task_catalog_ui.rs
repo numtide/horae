@@ -7,8 +7,6 @@ use std::{any::Any, cell::RefCell, collections::VecDeque, rc::Rc};
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-#[path = "../src/components/badge.rs"]
-pub mod badge;
 #[allow(dead_code)]
 #[path = "../src/components/button.rs"]
 pub mod button;
@@ -16,6 +14,8 @@ pub mod button;
 pub mod confirm_dialog;
 #[path = "../src/components/controls.rs"]
 pub mod controls;
+#[path = "../src/components/export_dialog.rs"]
+pub mod export_dialog;
 #[path = "../src/components/filter_bar.rs"]
 pub mod filter_bar;
 #[path = "../src/components/form.rs"]
@@ -37,18 +37,20 @@ pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
 #[allow(dead_code)]
+#[path = "../src/components/table.rs"]
+pub mod table;
+#[allow(dead_code)]
 #[path = "../src/components/synced.rs"]
 pub mod synced;
 mod components {
     pub use super::{
-        badge, confirm_dialog, controls, filter_bar, form, icons, menu, modal, page_header,
-        screen_state, select_field, synced,
+        button, confirm_dialog, controls, export_dialog, filter_bar, form, icons, menu, modal,
+        page_header, screen_state, select_field, synced, table,
     };
 }
 pub use horae_types::{permission_editor, task};
 mod models {
     pub use super::{permission_editor, task};
-    pub use task::Task;
 }
 #[path = "../src/pages/tasks.rs"]
 mod page;
@@ -57,18 +59,16 @@ use permission_editor::PermissionRequester;
 use task::*;
 type Response = Result<TaskCatalogPage, ServerFnError>;
 type TaskResponse = Result<Task, ServerFnError>;
-type Request = (
-    TaskActivity,
-    Option<TaskCursor>,
-    Option<PermissionRequester>,
-);
 type Creation = (String, bool, bool, TaskRateEdit, PermissionRequester);
+/// A mutation the page sent: the server function's name, the task ids and
+/// the requester.
+type Call = (&'static str, Vec<String>, PermissionRequester);
 #[derive(Clone, Default)]
 struct Probe {
     replies: Rc<RefCell<VecDeque<oneshot::Receiver<Response>>>>,
-    requests: Rc<RefCell<Vec<Request>>>,
+    requests: Rc<RefCell<Vec<Option<PermissionRequester>>>>,
     updates: Rc<RefCell<Vec<(String, TaskRateEdit, PermissionRequester)>>>,
-    activity: Rc<RefCell<Vec<(String, bool, PermissionRequester)>>>,
+    calls: Rc<RefCell<Vec<Call>>>,
     mutation_error: Rc<RefCell<Option<ServerFnError>>>,
     creations: Rc<RefCell<Vec<Creation>>>,
     creation_reply: Rc<RefCell<Option<oneshot::Receiver<TaskResponse>>>>,
@@ -78,6 +78,13 @@ impl Probe {
         let (send, receive) = oneshot::channel();
         self.replies.borrow_mut().push_back(receive);
         send
+    }
+    fn fail_next(&self, code: u16, message: &str) {
+        *self.mutation_error.borrow_mut() = Some(ServerFnError::ServerError {
+            code,
+            message: message.into(),
+            details: None,
+        });
     }
 }
 fn app(probe: Probe) -> Element {
@@ -95,6 +102,14 @@ impl Harness {
         let mut harness = Self { dom };
         harness.settle();
         harness
+    }
+    /// A harness showing `page`.
+    fn loaded(probe: &Probe, page: TaskCatalogPage) -> Self {
+        let reply = probe.reply();
+        let mut ui = Self::new(probe);
+        reply.send(Ok(page)).unwrap();
+        ui.settle();
+        ui
     }
     fn settle(&mut self) {
         for _ in 0..30 {
@@ -174,6 +189,26 @@ fn target(dom: &VirtualDom, vnode: &VNode, name: &str) -> Option<dioxus::core::E
     }
     None
 }
+
+fn entry(
+    name: &str,
+    common: bool,
+    active: bool,
+    has_time: bool,
+    rate: Option<i64>,
+) -> TaskCatalogEntry {
+    TaskCatalogEntry {
+        id: Uuid::now_v7(),
+        name: name.into(),
+        billable_default: true,
+        is_default: common,
+        active,
+        default_rate_cents: rate,
+        has_time,
+        synced_from_harvest: false,
+    }
+}
+
 fn catalog(edit: bool, rates: bool) -> TaskCatalogPage {
     TaskCatalogPage {
         requester: PermissionRequester {
@@ -183,16 +218,25 @@ fn catalog(edit: bool, rates: bool) -> TaskCatalogPage {
         can_edit: edit,
         can_read_rates: rates,
         can_edit_rates: edit && rates,
-        tasks: vec![TaskCatalogEntry {
-            id: Uuid::now_v7(),
-            name: "A private task".into(),
-            billable_default: true,
-            is_default: false,
-            active: true,
-            default_rate_cents: rates.then_some(8000),
-            synced_from_harvest: false,
-        }],
-        next_after: None,
+        can_add_to_projects: edit,
+        tasks: vec![entry(
+            "A private task",
+            false,
+            true,
+            false,
+            rates.then_some(8000),
+        )],
+    }
+}
+
+fn saved_task(page: &TaskCatalogPage, name: &str) -> Task {
+    Task {
+        id: Uuid::now_v7(),
+        org_id: page.requester.org_id,
+        name: name.into(),
+        billable_default: true,
+        default_rate_cents: None,
+        active: true,
     }
 }
 
@@ -207,14 +251,11 @@ fn element<'a>(html: &'a str, id: &str) -> &'a str {
 }
 
 #[tokio::test]
-async fn an_editor_gets_one_actions_menu_per_row_with_edit_then_archive() {
+async fn an_editor_gets_one_actions_menu_per_row_in_order() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let page = catalog(true, false);
     let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
+    let ui = Harness::loaded(&probe, page);
     let html = ui.html();
     let trigger = element(&html, &format!("task-actions-{id}-trigger"));
     assert!(
@@ -222,49 +263,116 @@ async fn an_editor_gets_one_actions_menu_per_row_with_edit_then_archive() {
             && trigger.contains("aria-haspopup=\"menu\""),
         "{trigger}"
     );
-    let edit = element(&html, &format!("tasks-edit-{id}"));
-    let archive = element(&html, &format!("task-activity-{id}"));
-    assert!(
-        edit.contains("role=\"menuitem\"") && edit.ends_with(">Edit"),
-        "{edit}"
-    );
-    assert!(
-        archive.contains("role=\"menuitem\"") && archive.ends_with(">Archive"),
-        "{archive}"
-    );
-    assert!(html.find(edit).unwrap() < html.find(archive).unwrap());
-    // Status is a badge, not plain text.
-    assert!(
-        html.contains("class=\"badge badge-success\">Active</span>"),
-        "{html}"
-    );
+    let items = [
+        (format!("task-edit-{id}"), ">Edit"),
+        (format!("task-add-all-{id}"), ">Add to all projects…"),
+        (format!("task-archive-{id}"), ">Archive"),
+        (format!("task-delete-{id}"), ">Delete…"),
+    ];
+    let mut last = 0;
+    for (item, text) in &items {
+        let found = element(&html, item);
+        assert!(
+            found.contains("role=\"menuitem\"") && found.ends_with(text),
+            "{found}"
+        );
+        let at = html.find(found).unwrap();
+        assert!(at > last, "{item} out of order");
+        last = at;
+    }
+    // A task without time can be deleted.
+    assert!(!element(&html, &format!("task-delete-{id}")).contains("disabled"));
 }
 
 #[tokio::test]
-async fn an_archived_task_offers_restore_and_shows_an_archived_badge() {
+async fn delete_is_disabled_with_its_reason_for_a_task_with_time() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let mut page = catalog(true, false);
-    page.tasks[0].active = false;
+    page.tasks[0].has_time = true;
     let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
+    let mut ui = Harness::loaded(&probe, page);
+    let html = ui.html();
+    let delete = &html[html.find(&format!("id=\"task-delete-{id}\"")).unwrap()..];
+    let delete = &delete[..delete.find("</button>").unwrap()];
+    // Focusable, so keyboard and screen readers reach the reason.
+    assert!(
+        delete.contains("aria-disabled=\"true\"") && !delete.contains(" disabled="),
+        "{delete}"
+    );
+    assert!(
+        delete.contains("It has tracked time: archive it instead."),
+        "{delete}"
+    );
+    ui.click(&format!("task-delete-{id}"));
+    assert!(!ui.html().contains("Delete this task?"));
+}
+
+#[tokio::test]
+async fn the_archived_list_restores_at_once() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks
+        .push(entry("An old task", false, false, true, None));
+    let requester = page.requester;
+    let archived = page.tasks[1].id;
+    let mut ui = Harness::loaded(&probe, page.clone());
+    assert!(ui.html().contains("Active tasks (1)"));
+    assert!(!ui.html().contains("An old task"));
+    ui.click("tasks-status-archived");
     let html = ui.html();
     assert!(
-        element(&html, &format!("task-activity-{id}")).ends_with(">Restore"),
+        html.contains("An old task") && !html.contains("A private task"),
         "{html}"
     );
+    let restore = element(&html, &format!("task-restore-{archived}"));
     assert!(
-        html.contains("class=\"badge badge-neutral\">Archived</span>"),
+        restore.contains("aria-label=\"Restore An old task\""),
+        "{restore}"
+    );
+    // Archived rows have no selection or menu.
+    assert!(!html.contains(&format!("task-select-{archived}")));
+    let reload = probe.reply();
+    ui.click(&format!("task-restore-{archived}"));
+    assert_eq!(
+        &*probe.calls.borrow(),
+        &[(
+            "set_task_active:true",
+            vec![archived.to_string()],
+            requester
+        )]
+    );
+    assert!(
+        !ui.html().contains("Restore this task?"),
+        "restoring asks nothing"
+    );
+    assert!(ui.html().contains(
+        "Task restored to the catalog. Its project links stay archived: use Add to all projects"
+    ));
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+}
+
+/// Someone who may not add to all projects is not pointed to it.
+#[tokio::test]
+async fn the_restore_notice_names_add_to_all_only_when_allowed() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.can_add_to_projects = false;
+    page.tasks
+        .push(entry("An old task", false, false, true, None));
+    let archived = page.tasks[1].id;
+    let mut ui = Harness::loaded(&probe, page.clone());
+    ui.click("tasks-status-archived");
+    let reload = probe.reply();
+    ui.click(&format!("task-restore-{archived}"));
+    let html = ui.html();
+    assert!(
+        html.contains("Task restored to the catalog. Its project links stay archived.")
+            && !html.contains("Add to all projects"),
         "{html}"
     );
-    ui.click(&format!("task-activity-{id}"));
-    assert!(ui.html().contains("Restore this task?"));
-    assert!(
-        probe.activity.borrow().is_empty(),
-        "restoring still asks first"
-    );
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
 }
 
 #[tokio::test]
@@ -275,12 +383,9 @@ async fn a_rate_is_a_template_without_a_currency() {
         (None, "No rate"),
     ] {
         let probe = Probe::default();
-        let reply = probe.reply();
-        let mut ui = Harness::new(&probe);
         let mut page = catalog(false, true);
         page.tasks[0].default_rate_cents = cents;
-        reply.send(Ok(page)).unwrap();
-        ui.settle();
+        let ui = Harness::loaded(&probe, page);
         let html = ui.html();
         assert!(html.contains(&format!(">{shown}</td>")), "{html}");
         assert!(
@@ -291,91 +396,298 @@ async fn a_rate_is_a_template_without_a_currency() {
 }
 
 #[tokio::test]
-async fn a_reader_gets_no_row_menu() {
+async fn a_reader_gets_no_row_menu_selection_or_new_task() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let page = catalog(false, false);
     let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
-    assert!(
-        !ui.html().contains(&format!("task-actions-{id}")),
-        "{}",
-        ui.html()
-    );
+    let ui = Harness::loaded(&probe, page);
+    let html = ui.html();
+    for absent in [
+        format!("task-actions-{id}"),
+        format!("task-select-{id}"),
+        "tasks-other-select".into(),
+        "tasks-new".into(),
+        "Default hourly rate".into(),
+    ] {
+        assert!(!html.contains(&absent), "{absent}: {html}");
+    }
+    assert!(html.contains("read-only") && html.contains("id=\"tasks-export\""));
 }
 
 #[tokio::test]
-async fn pending_denied_and_read_only_catalogs_do_not_offer_mutations_or_hidden_rates() {
+async fn loading_shows_skeleton_rows_and_a_refusal_shows_only_the_header_and_state() {
     let probe = Probe::default();
     let reply = probe.reply();
     let mut ui = Harness::new(&probe);
-    assert!(ui.html().contains("Loading tasks"));
-    assert!(!ui.html().contains("tasks-new"));
-    assert!(!ui.html().contains("Task catalog</"));
-    reply.send(Ok(catalog(false, false))).unwrap();
-    ui.settle();
     let html = ui.html();
-    assert!(html.contains("A private task") && html.contains("read-only"));
-    assert!(!html.contains("tasks-edit-") && !html.contains("Default hourly rate"));
-    assert!(!html.contains("tasks-new"));
-    let reply = probe.reply();
-    ui.click("tasks-refresh");
-    assert!(!ui.html().contains("A private task"));
-    // The pinned read and the unpinned one are both refused: a real refusal.
-    let unpinned = probe.reply();
-    for reply in [reply, unpinned] {
-        reply
-            .send(Err(ServerFnError::ServerError {
-                code: 403,
-                message: "private SQL detail".into(),
-                details: None,
-            }))
-            .unwrap();
-        ui.settle();
-    }
-    assert_eq!(probe.requests.borrow().last().unwrap().2, None);
+    assert!(
+        html.contains("Loading tasks") && html.contains("table-skeleton"),
+        "{html}"
+    );
+    assert!(!html.contains("id=\"tasks-new\"") && !html.contains("id=\"tasks-export\""));
+    reply
+        .send(Err(ServerFnError::ServerError {
+            code: 403,
+            message: "private SQL detail".into(),
+            details: None,
+        }))
+        .unwrap();
+    ui.settle();
     let html = ui.html();
     assert!(html.contains("Access unavailable"));
     assert!(!html.contains("private SQL detail"));
-    // Only the header and the state: no filter, refresh or pager around it.
     for control in [
-        "tasks-activity",
-        "tasks-refresh",
-        "tasks-previous",
-        "tasks-next",
+        "id=\"tasks-status",
+        "id=\"tasks-search\"",
+        "id=\"tasks-export\"",
+        "table-container",
     ] {
         assert!(!html.contains(control), "{control}: {html}");
     }
 }
 
+/// The whole catalog arrives at once: no pager and no refresh button.
 #[tokio::test]
-async fn creation_without_rates_keeps_validation_input_and_refreshes_after_success() {
+async fn the_list_has_no_pager_or_refresh() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
+    let ui = Harness::loaded(&probe, catalog(true, true));
+    let html = ui.html();
+    for control in [
+        "tasks-refresh",
+        "tasks-previous",
+        "tasks-next",
+        "Refresh tasks",
+    ] {
+        assert!(!html.contains(control), "{control}: {html}");
+    }
+    assert_eq!(*probe.requests.borrow(), [None]);
+}
+
+#[tokio::test]
+async fn search_narrows_both_groups_and_says_when_nothing_matches() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks
+        .insert(0, entry("Design review", true, true, false, None));
+    let mut ui = Harness::loaded(&probe, page);
+    ui.form_event("tasks-search", "input", "design");
+    let html = ui.html();
+    assert!(
+        html.contains("Design review") && !html.contains("A private task"),
+        "{html}"
+    );
+    assert!(
+        html.contains("Common tasks") && !html.contains("Other tasks"),
+        "{html}"
+    );
+    ui.form_event("tasks-search", "input", "nothing like it");
+    let html = ui.html();
+    assert!(html.contains("No tasks match “nothing like it”"), "{html}");
+    ui.click_button_named("Clear search");
+    assert!(ui.html().contains("A private task"));
+}
+
+impl Harness {
+    /// Clicks the first button whose text is exactly `text`.
+    fn click_button_named(&mut self, text: &str) {
+        let html = self.html();
+        let end = html
+            .find(&format!(">{text}</button>"))
+            .unwrap_or_else(|| panic!("no {text} button: {html}"));
+        let start = html[..end].rfind("<button").unwrap();
+        let tag = &html[start..end];
+        let id = tag
+            .split("id=\"")
+            .nth(1)
+            .and_then(|rest| rest.split('"').next())
+            .map(str::to_owned);
+        match id {
+            Some(id) => self.click(&id),
+            None => panic!("{text} has no id: {tag}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_refused_selection_closes_and_loads_the_list_again() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks
+        .push(entry("Tracked task", false, true, true, None));
+    let mut ui = Harness::loaded(&probe, page.clone());
+    ui.click("tasks-other-select");
+    ui.click("tasks-bulk-remove");
+    probe.fail_next(409, "A task to be deleted has tracked time now.");
+    let reload = probe.reply();
+    ui.click("task-action-dialog-confirm");
+    let html = ui.html();
+    assert!(!html.contains("Archive or delete 2 tasks?"), "{html}");
+    assert!(
+        html.contains("A task to be deleted has tracked time now."),
+        "{html}"
+    );
+    assert!(
+        html.contains("aria-busy=\"true\""),
+        "the list reloads: {html}"
+    );
+    assert!(html.contains("2 selected"), "the selection is kept: {html}");
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+}
+
+#[tokio::test]
+async fn selecting_tasks_offers_archive_or_delete_with_the_rule() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks
+        .push(entry("Tracked task", false, true, true, None));
+    page.tasks
+        .insert(0, entry("Common task", true, true, false, None));
+    let requester = page.requester;
+    let (common, unused, tracked) = (page.tasks[0].id, page.tasks[1].id, page.tasks[2].id);
+    let mut ui = Harness::loaded(&probe, page.clone());
+    assert!(!ui.html().contains("bulk-bar"));
+    // The group's box selects every task of that group, and only those.
+    ui.click("tasks-other-select");
+    let html = ui.html();
+    assert!(html.contains("2 selected"), "{html}");
+    assert!(element(&html, "tasks-common-select").contains("aria-checked=\"false\""));
+    ui.click(&format!("task-select-{common}"));
+    assert!(ui.html().contains("3 selected"));
+    ui.click(&format!("task-select-{common}"));
+    ui.click("tasks-bulk-remove");
+    let html = ui.html();
+    assert!(html.contains("Archive or delete 2 tasks?"), "{html}");
+    assert!(
+        html.contains("Tasks with tracked time are archived"),
+        "{html}"
+    );
+    assert!(
+        element(&html, "task-bulk-archived").ends_with("1 task has time and will be archived.")
+    );
+    assert!(
+        element(&html, "task-bulk-deleted").ends_with("1 task has no time and will be deleted.")
+    );
+    let reload = probe.reply();
+    ui.click("task-action-dialog-confirm");
+    let calls = probe.calls.borrow().clone();
+    let (name, ids, who) = calls[0].clone();
+    // The split the dialog showed is the one sent.
+    let expected = vec![format!("archive:{tracked}"), format!("delete:{unused}")];
+    assert_eq!(
+        (name, ids, who),
+        ("archive_or_delete_tasks", expected, requester)
+    );
+    let html = ui.html();
+    assert!(html.contains("1 archived, 1 deleted."), "{html}");
+    assert!(
+        !html.contains("bulk-bar"),
+        "the selection is emptied: {html}"
+    );
+    // The reload keeps the rows on screen, dimmed.
+    assert!(
+        html.contains("aria-busy=\"true\"") && html.contains("Tracked task"),
+        "{html}"
+    );
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+    assert!(!ui.html().contains("aria-busy=\"true\""));
+}
+
+#[tokio::test]
+async fn add_to_all_projects_asks_first_and_reports_the_count() {
+    let probe = Probe::default();
+    let page = catalog(true, false);
+    let requester = page.requester;
+    let id = page.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, page.clone());
+    ui.click(&format!("task-add-all-{id}"));
+    let html = ui.html();
+    assert!(html.contains("Add this task to all projects?"), "{html}");
+    assert!(html.contains("every active project"), "{html}");
+    assert!(probe.calls.borrow().is_empty());
+    let reload = probe.reply();
+    ui.click("task-action-dialog-confirm");
+    assert_eq!(
+        &*probe.calls.borrow(),
+        &[("add_task_to_all_projects", vec![id.to_string()], requester)]
+    );
+    // Links turned back on are counted apart from new ones, in one sentence.
+    assert!(
+        ui.html()
+            .contains("Task added to 3 projects and turned back on in 1 where it was archived.")
+    );
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+}
+
+#[tokio::test]
+async fn delete_asks_first_and_a_refusal_stays_in_the_dialog() {
+    let probe = Probe::default();
+    let page = catalog(true, false);
+    let requester = page.requester;
+    let id = page.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, page);
+    ui.click(&format!("task-delete-{id}"));
+    assert!(ui.html().contains("Delete this task?"));
+    assert!(ui.html().contains("This cannot be undone."));
+    probe.fail_next(409, "This task has tracked time. Archive it instead.");
+    ui.click("task-action-dialog-confirm");
+    assert_eq!(
+        &*probe.calls.borrow(),
+        &[("delete_task", vec![id.to_string()], requester)]
+    );
+    let html = ui.html();
+    assert!(
+        html.contains("Delete this task?") && html.contains("Archive it instead."),
+        "{html}"
+    );
+    assert!(!html.contains("Task deleted."));
+}
+
+#[tokio::test]
+async fn archive_asks_first_and_a_denied_write_closes_the_dialog() {
+    let probe = Probe::default();
+    let page = catalog(true, false);
+    let requester = page.requester;
+    let id = page.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, page);
+    ui.click(&format!("task-archive-{id}"));
+    assert!(probe.calls.borrow().is_empty());
+    assert!(ui.html().contains("every project"));
+    probe.fail_next(403, "Access revoked");
+    let reload = probe.reply();
+    ui.click("task-action-dialog-confirm");
+    assert_eq!(
+        &*probe.calls.borrow(),
+        &[("set_task_active:false", vec![id.to_string()], requester)]
+    );
+    let html = ui.html();
+    assert!(
+        html.contains("Your session or task permissions changed"),
+        "{html}"
+    );
+    reload.send(Err(ServerFnError::new("unavailable"))).unwrap();
+    ui.settle();
+    assert!(!ui.html().contains("Task archived."));
+}
+
+#[tokio::test]
+async fn creation_validates_keeps_input_and_reloads_after_success() {
+    let probe = Probe::default();
     let mut page = catalog(true, false);
     page.tasks.clear();
     let requester = page.requester;
-    reply.send(Ok(page.clone())).unwrap();
-    ui.settle();
-    let archived = probe.reply();
-    ui.click("tasks-activity-archived");
-    archived.send(Ok(page.clone())).unwrap();
-    ui.settle();
+    let mut ui = Harness::loaded(&probe, page.clone());
+    assert!(ui.html().contains("No active tasks"));
     ui.click("tasks-new");
     assert!(ui.html().contains("New task"));
-    assert!(!ui.html().contains("task-rate") && !ui.html().contains(">Archive<"));
+    assert!(!ui.html().contains("task-rate"));
     ui.form_event("task-edit-form", "submit", "");
     assert!(probe.creations.borrow().is_empty());
     assert!(ui.html().contains("Enter a task name"));
     ui.form_event("task-name", "input", "New consulting task");
-    *probe.mutation_error.borrow_mut() = Some(ServerFnError::ServerError {
-        code: 409,
-        message: "Reload and retry".into(),
-        details: None,
-    });
+    probe.fail_next(409, "Reload and retry");
     ui.form_event("task-edit-form", "submit", "");
     assert_eq!(
         probe.creations.borrow()[0],
@@ -392,35 +704,82 @@ async fn creation_without_rates_keeps_validation_input_and_refreshes_after_succe
     *probe.creation_reply.borrow_mut() = Some(receive);
     let reload = probe.reply();
     ui.form_event("task-edit-form", "submit", "");
-    send.send(Ok(Task {
-        id: Uuid::now_v7(),
-        org_id: requester.org_id,
-        name: "New consulting task".into(),
-        billable_default: true,
-        default_rate_cents: None,
-        active: true,
-    }))
-    .unwrap();
+    send.send(Ok(saved_task(&page, "New consulting task")))
+        .unwrap();
     ui.settle();
-    assert!(!ui.html().contains("task-name"));
+    assert!(!ui.html().contains("id=\"task-name\""));
     assert!(ui.html().contains("Task created."));
-    assert_eq!(
-        probe.requests.borrow().last().unwrap(),
-        &(TaskActivity::Active, None, Some(requester))
+    assert!(
+        probe.calls.borrow().is_empty(),
+        "not added to projects unless asked"
     );
+    assert_eq!(probe.requests.borrow().last().unwrap(), &Some(requester));
     reload.send(Ok(page)).unwrap();
     ui.settle();
 }
 
 #[tokio::test]
+async fn creation_can_add_the_task_to_all_existing_projects() {
+    let probe = Probe::default();
+    let page = catalog(true, false);
+    let requester = page.requester;
+    let mut ui = Harness::loaded(&probe, page.clone());
+    ui.click("tasks-new");
+    ui.form_event("task-name", "input", "Support");
+    ui.click("task-add-all");
+    let (send, receive) = oneshot::channel();
+    *probe.creation_reply.borrow_mut() = Some(receive);
+    let reload = probe.reply();
+    ui.form_event("task-edit-form", "submit", "");
+    let created = saved_task(&page, "Support");
+    send.send(Ok(created.clone())).unwrap();
+    ui.settle();
+    assert_eq!(
+        &*probe.calls.borrow(),
+        &[(
+            "add_task_to_all_projects",
+            vec![created.id.to_string()],
+            requester
+        )]
+    );
+    assert!(ui.html().contains("Task created and added to 3 projects."));
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+}
+
+#[tokio::test]
+async fn the_editor_offers_add_to_all_only_when_creating() {
+    let probe = Probe::default();
+    let page = catalog(true, false);
+    let id = page.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, page);
+    ui.click(&format!("task-edit-{id}"));
+    assert!(ui.html().contains("Edit task") && !ui.html().contains("task-add-all\""));
+}
+
+/// Someone who edits tasks but not every project is not offered either way
+/// to add a task to all projects.
+#[tokio::test]
+async fn add_to_all_is_hidden_without_project_writing() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.can_add_to_projects = false;
+    let id = page.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, page);
+    let html = ui.html();
+    assert!(html.contains(&format!("id=\"task-edit-{id}\"")));
+    assert!(!html.contains(&format!("id=\"task-add-all-{id}\"")));
+    ui.click("tasks-new");
+    let html = ui.html();
+    assert!(html.contains("id=\"task-name\"") && !html.contains("id=\"task-add-all\""));
+}
+
+#[tokio::test]
 async fn creation_validates_exact_rate_blocks_duplicate_submit_and_discards_revoked_form() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let page = catalog(true, true);
     let requester = page.requester;
-    reply.send(Ok(page.clone())).unwrap();
-    ui.settle();
+    let mut ui = Harness::loaded(&probe, page.clone());
     ui.click("tasks-new");
     assert!(!ui.html().contains("Current default") && !ui.html().contains("task-rate-action"));
     ui.form_event("task-name", "input", "Exact initial rate");
@@ -459,153 +818,54 @@ async fn creation_validates_exact_rate_blocks_duplicate_submit_and_discards_revo
     }))
     .unwrap();
     ui.settle();
-    assert!(!ui.html().contains("task-name"));
+    assert!(!ui.html().contains("id=\"task-name\""));
     assert!(!ui.html().contains("Task created."));
     let mut read_only = page;
     read_only.can_edit = false;
     read_only.can_edit_rates = false;
     reload.send(Ok(read_only)).unwrap();
     ui.settle();
-    assert!(!ui.html().contains("tasks-new"));
+    assert!(!ui.html().contains("id=\"tasks-new\""));
 }
 
+/// After a change, the reload answers for another account: the page reads
+/// again unpinned, shows that account's catalog and pins later reads to it.
 #[tokio::test]
-async fn refresh_discards_new_form_and_re_pins_another_account() {
+async fn a_reload_for_another_account_re_pins_the_catalog() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let first = catalog(true, true);
-    reply.send(Ok(first.clone())).unwrap();
-    ui.settle();
-    ui.click("tasks-new");
-    ui.form_event("task-name", "input", "Unsaved task");
+    let id = first.tasks[0].id;
+    let mut ui = Harness::loaded(&probe, first.clone());
     let reload = probe.reply();
-    ui.click("tasks-refresh");
-    assert!(!ui.html().contains("task-name"));
-    // Another account answers: the page reads again unpinned and keeps the
-    // new account's catalog, not a refusal.
+    ui.click(&format!("task-delete-{id}"));
+    ui.click("task-action-dialog-confirm");
     let unpinned = probe.reply();
-    let other = catalog(true, true);
+    let mut other = catalog(false, false);
+    other.tasks[0].name = "Task of the other account".into();
     reload.send(Ok(other.clone())).unwrap();
     ui.settle();
-    assert!(!ui.html().contains("A private task"), "{}", ui.html());
     unpinned.send(Ok(other.clone())).unwrap();
     ui.settle();
     let html = ui.html();
     assert!(!html.contains("Access unavailable"), "{html}");
-    assert!(
-        html.contains("A private task") && html.contains("tasks-new"),
-        "{html}"
-    );
-    assert!(!html.contains("task-name"), "{html}");
-    assert!(probe.creations.borrow().is_empty());
-    let requests = probe.requests.borrow();
-    assert_eq!(requests[1].2, Some(first.requester));
-    assert_eq!(requests[2].2, None);
-    drop(requests);
-
-    // Later reads are pinned to the new account.
-    let reply = probe.reply();
-    ui.click("tasks-refresh");
-    assert_eq!(
-        probe.requests.borrow().last().unwrap().2,
-        Some(other.requester)
-    );
-    reply.send(Ok(other)).unwrap();
-    ui.settle();
-}
-
-#[tokio::test]
-async fn a_refused_pin_reloads_as_the_account_now_signed_in() {
-    let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
-    let page = catalog(true, true);
-    let requester = page.requester;
-    let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
-    ui.click(&format!("tasks-edit-{id}"));
-    assert!(ui.html().contains("task-rate-action") && ui.html().contains("80.00 / h"));
-    let reply = probe.reply();
-    ui.click("tasks-refresh");
-    assert!(!ui.html().contains("task-name") && !ui.html().contains("A private task"));
-    assert_eq!(probe.requests.borrow().last().unwrap().2, Some(requester));
-    // The server refuses the old pin (the requester changed); the unpinned
-    // read admits the new account.
-    let unpinned = probe.reply();
-    reply
-        .send(Err(ServerFnError::ServerError {
-            code: 403,
-            message: "Project requester has changed".into(),
-            details: None,
-        }))
-        .unwrap();
-    ui.settle();
-    assert_eq!(probe.requests.borrow().last().unwrap().2, None);
-    let mut other = catalog(false, false);
-    other.tasks[0].name = "Task of the other account".into();
-    unpinned.send(Ok(other)).unwrap();
-    ui.settle();
-    let html = ui.html();
-    assert!(!html.contains("Access unavailable"), "{html}");
     assert!(html.contains("Task of the other account"), "{html}");
-    assert!(
-        !html.contains("task-name") && !html.contains("tasks-new"),
-        "{html}"
-    );
-}
-
-#[tokio::test]
-async fn archive_requires_confirmation_uses_loaded_identity_and_invalidates_denied_editor() {
-    let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
-    let page = catalog(true, false);
-    let requester = page.requester;
-    let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
-    // The row's menu archives; the editor no longer does.
-    ui.click(&format!("tasks-edit-{id}"));
-    assert!(!ui.html().contains("task-rate-action") && !ui.html().contains("Archive task"));
-    ui.click(&format!("task-activity-{id}"));
-    assert!(probe.activity.borrow().is_empty());
-    assert!(ui.html().contains("every project"));
-    *probe.mutation_error.borrow_mut() = Some(ServerFnError::ServerError {
-        code: 403,
-        message: "Access revoked".into(),
-        details: None,
-    });
-    let reload = probe.reply();
-    ui.click("task-activity-dialog-confirm");
+    assert!(!html.contains("id=\"tasks-new\""), "{html}");
     assert_eq!(
-        &*probe.activity.borrow(),
-        &[(id.to_string(), false, requester)]
+        *probe.requests.borrow(),
+        [None, Some(first.requester), None]
     );
-    assert!(!ui.html().contains("task-name"));
-    reload.send(Err(ServerFnError::new("unavailable"))).unwrap();
-    ui.settle();
-    assert!(!ui.html().contains("Task archived."));
 }
 
 #[tokio::test]
 async fn name_edit_preserves_rates_and_keeps_input_on_validation_failure() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let page = catalog(true, false);
     let requester = page.requester;
     let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
-    ui.click(&format!("tasks-edit-{id}"));
+    let mut ui = Harness::loaded(&probe, page);
+    ui.click(&format!("task-edit-{id}"));
     ui.form_event("task-name", "input", "Changed name");
-    *probe.mutation_error.borrow_mut() = Some(ServerFnError::ServerError {
-        code: 409,
-        message: "Task name already exists".into(),
-        details: None,
-    });
+    probe.fail_next(409, "Task name already exists");
     ui.form_event("task-edit-form", "submit", "");
     assert_eq!(
         &*probe.updates.borrow(),
@@ -618,24 +878,22 @@ async fn name_edit_preserves_rates_and_keeps_input_on_validation_failure() {
 #[tokio::test]
 async fn catalog_groups_common_tasks_and_editor_sends_the_common_flag() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let mut page = catalog(true, false);
     let requester = page.requester;
-    let mut common = page.tasks[0].clone();
-    common.id = Uuid::now_v7();
-    common.name = "A common task".into();
-    common.is_default = true;
+    let common = entry("A common task", true, true, false, None);
     page.tasks.insert(0, common.clone());
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
+    let mut ui = Harness::loaded(&probe, page);
     let html = ui.html();
     let at = |text: &str| html.find(text).unwrap_or_else(|| panic!("{text}: {html}"));
     assert!(at("Common tasks") < at("A common task"));
     assert!(at("A common task") < at("Other tasks"));
     assert!(at("Other tasks") < at("A private task"));
+    assert!(
+        html.contains("Active common tasks are added to every new project."),
+        "{html}"
+    );
 
-    ui.click(&format!("tasks-edit-{}", common.id));
+    ui.click(&format!("task-edit-{}", common.id));
     let html = ui.html();
     let checkbox = &html[html.find(r#"id="task-common""#).unwrap()..];
     let checkbox = &checkbox[..checkbox.find('>').unwrap()];
@@ -644,8 +902,6 @@ async fn catalog_groups_common_tasks_and_editor_sends_the_common_flag() {
         checkbox.contains(r#"aria-describedby="task-common-hint""#),
         "the hint is announced with the checkbox: {checkbox}"
     );
-    assert!(!checkbox.contains("aria-invalid"), "{checkbox}");
-    assert!(html.contains(r#"id="task-common-hint""#), "{html}");
 
     ui.click("tasks-new");
     ui.form_event("task-name", "input", "Meetings");
@@ -664,34 +920,13 @@ async fn catalog_groups_common_tasks_and_editor_sends_the_common_flag() {
 }
 
 #[tokio::test]
-async fn common_tasks_group_says_only_active_ones_join_new_projects() {
-    let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
-    let mut page = catalog(true, false);
-    page.tasks[0].is_default = true;
-    page.tasks[0].active = false;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
-    let html = ui.html();
-    assert!(
-        html.contains("Active common tasks are added to every new project."),
-        "{html}"
-    );
-    assert!(!html.contains(">Added to every new project."), "{html}");
-}
-
-#[tokio::test]
 async fn financial_editor_sends_a_template_and_clears_for_zero_or_clear() {
     let probe = Probe::default();
-    let reply = probe.reply();
-    let mut ui = Harness::new(&probe);
     let page = catalog(true, true);
     let requester = page.requester;
     let id = page.tasks[0].id;
-    reply.send(Ok(page)).unwrap();
-    ui.settle();
-    ui.click(&format!("tasks-edit-{id}"));
+    let mut ui = Harness::loaded(&probe, page);
+    ui.click(&format!("task-edit-{id}"));
     assert!(ui.html().contains("Current default: 80.00 / h"));
     ui.click("task-rate-action-option-set");
     ui.form_event("task-rate", "input", "80.5");
@@ -718,6 +953,57 @@ async fn financial_editor_sends_a_template_and_clears_for_zero_or_clear() {
     );
 }
 
+#[tokio::test]
+async fn export_links_to_the_chosen_status_and_format() {
+    let probe = Probe::default();
+    let page = catalog(true, false);
+    let requester = page.requester;
+    let mut ui = Harness::loaded(&probe, page);
+    ui.click("tasks-export");
+    let html = ui.html();
+    let pin = format!(
+        "expected_org_id={}&#38;expected_user_id={}",
+        requester.org_id, requester.user_id
+    );
+    let link = element(&html, "tasks-export-dialog-download");
+    assert!(
+        link.contains(&format!(
+            "href=\"/api/tasks/export/csv?status=active&#38;{pin}\""
+        )),
+        "{link}"
+    );
+    ui.click_button_named("Archived");
+    ui.click_button_named("Excel");
+    let html = ui.html();
+    let link = element(&html, "tasks-export-dialog-download");
+    assert!(
+        link.contains("href=\"/api/tasks/export/xlsx?status=archived&#38;"),
+        "{link}"
+    );
+    assert!(
+        html.contains("the search does not apply"),
+        "the dialog says what it exports: {html}"
+    );
+}
+
+/// Each opening starts at the list on screen, not at the last choice.
+#[tokio::test]
+async fn export_starts_at_the_status_on_screen() {
+    let probe = Probe::default();
+    let mut ui = Harness::loaded(&probe, catalog(true, false));
+    ui.click("tasks-status-archived");
+    ui.click("tasks-export");
+    let html = ui.html();
+    let link = element(&html, "tasks-export-dialog-download");
+    assert!(link.contains("?status=archived&#38;"), "{link}");
+    ui.click("tasks-export-dialog-cancel");
+    ui.click("tasks-status-active");
+    ui.click("tasks-export");
+    let html = ui.html();
+    let link = element(&html, "tasks-export-dialog-download");
+    assert!(link.contains("?status=active&#38;"), "{link}");
+}
+
 mod server_fns {
     use super::*;
 
@@ -727,6 +1013,21 @@ mod server_fns {
 
         pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
             Ok(false)
+        }
+    }
+
+    /// Records the call and answers with the configured failure, or `ok`.
+    fn mutation<T>(
+        name: &'static str,
+        ids: Vec<String>,
+        who: PermissionRequester,
+        ok: T,
+    ) -> Result<T, ServerFnError> {
+        let probe = consume_context::<Probe>();
+        probe.calls.borrow_mut().push((name, ids, who));
+        match probe.mutation_error.borrow_mut().take() {
+            Some(error) => Err(error),
+            None => Ok(ok),
         }
     }
 
@@ -752,16 +1053,9 @@ mod server_fns {
             .take()
             .unwrap_or_else(|| ServerFnError::new("Unexpected creation")))
     }
-    pub async fn load_task_catalog(
-        activity: TaskActivity,
-        cursor: Option<TaskCursor>,
-        requester: Option<PermissionRequester>,
-    ) -> Response {
+    pub async fn load_task_catalog(requester: Option<PermissionRequester>) -> Response {
         let probe = consume_context::<Probe>();
-        probe
-            .requests
-            .borrow_mut()
-            .push((activity, cursor, requester));
+        probe.requests.borrow_mut().push(requester);
         let receive = probe
             .replies
             .borrow_mut()
@@ -790,12 +1084,56 @@ mod server_fns {
         active: bool,
         requester: PermissionRequester,
     ) -> Result<Task, ServerFnError> {
-        let probe = consume_context::<Probe>();
-        probe.activity.borrow_mut().push((id, active, requester));
-        Err(probe
-            .mutation_error
-            .borrow_mut()
-            .take()
-            .expect("configured mutation failure"))
+        let name = if active {
+            "set_task_active:true"
+        } else {
+            "set_task_active:false"
+        };
+        let task = Task {
+            id: id.parse().unwrap(),
+            org_id: requester.org_id,
+            name: String::new(),
+            billable_default: true,
+            default_rate_cents: None,
+            active,
+        };
+        mutation(name, vec![id], requester, task)
+    }
+    pub async fn delete_task(
+        id: String,
+        requester: PermissionRequester,
+    ) -> Result<(), ServerFnError> {
+        mutation("delete_task", vec![id], requester, ())
+    }
+    pub async fn add_task_to_all_projects(
+        id: String,
+        requester: PermissionRequester,
+    ) -> Result<TaskLinksAdded, ServerFnError> {
+        let links = TaskLinksAdded {
+            added: 3,
+            reactivated: 1,
+        };
+        mutation("add_task_to_all_projects", vec![id], requester, links)
+    }
+    /// Records the split as `archive:<id>` and `delete:<id>`.
+    pub async fn archive_or_delete_tasks(
+        archive: Vec<Uuid>,
+        delete: Vec<Uuid>,
+        requester: PermissionRequester,
+    ) -> Result<TaskRemoval, ServerFnError> {
+        let ids = archive
+            .iter()
+            .map(|id| format!("archive:{id}"))
+            .chain(delete.iter().map(|id| format!("delete:{id}")))
+            .collect();
+        mutation(
+            "archive_or_delete_tasks",
+            ids,
+            requester,
+            TaskRemoval {
+                archived: 1,
+                deleted: 1,
+            },
+        )
     }
 }

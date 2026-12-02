@@ -3,23 +3,9 @@ use uuid::Uuid;
 
 use super::permission_editor::PermissionRequester;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TaskActivity {
-    Active,
-    Archived,
-    All,
-}
-
-/// Exclusive ordering bound, not a saved authorization decision.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct TaskCursor {
-    /// The catalog lists common tasks before the others.
-    pub is_default: bool,
-    pub name: String,
-    pub id: Uuid,
-}
+/// Why "add to all projects" was refused to someone who edits tasks: it also
+/// writes every active project, which needs `ProjectWriteAll`.
+pub const PROJECT_WRITE_REQUIRED: &str = "project_write_required";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -34,11 +20,14 @@ pub struct TaskCatalogEntry {
     /// in its own currency.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub default_rate_cents: Option<i64>,
+    /// Time was tracked on it: it can be archived, never deleted.
+    pub has_time: bool,
     /// From Harvest while its mirror runs: read only.
     #[serde(default)]
     pub synced_from_harvest: bool,
 }
 
+/// The whole catalog, active and archived, with what the viewer may do.
 /// Rows and affordances share the same current authorization transaction.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -47,8 +36,27 @@ pub struct TaskCatalogPage {
     pub can_edit: bool,
     pub can_read_rates: bool,
     pub can_edit_rates: bool,
+    /// Adding a task to every project also writes those projects.
+    pub can_add_to_projects: bool,
     pub tasks: Vec<TaskCatalogEntry>,
-    pub next_after: Option<TaskCursor>,
+}
+
+/// What "archive or delete" did to the selected tasks: the ones with time
+/// were archived, the others deleted.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskRemoval {
+    pub archived: u32,
+    pub deleted: u32,
+}
+
+/// What "add to all projects" changed: projects that gained the task, and
+/// projects where its archived link was turned back on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TaskLinksAdded {
+    pub added: u32,
+    pub reactivated: u32,
 }
 
 /// Explicit intent for a task's global default, independent of project overrides.

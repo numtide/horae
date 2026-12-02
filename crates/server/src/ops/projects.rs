@@ -25,6 +25,7 @@ pub mod form;
 pub mod managers;
 pub mod people;
 pub mod reads;
+pub mod task_actions;
 pub mod task_catalog;
 pub mod task_writes;
 

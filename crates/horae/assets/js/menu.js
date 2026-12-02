@@ -168,7 +168,8 @@
     const calendarButton = event.target.closest('[data-calendar="true"] .dp button:not(.dp-nav):not(:disabled)');
     const calendar = calendarButton?.closest(selector);
     if (calendar?.matches(':popover-open')) close(calendar, true);
-    const item = event.target.closest('[role="menuitem"]:not(:disabled), [data-select="true"] [role="option"]:not(:disabled)');
+    // A disabled menu item (`aria-disabled`) keeps focus and leaves the menu open.
+    const item = event.target.closest('[role="menuitem"]:not(:disabled):not([aria-disabled="true"]), [data-select="true"] [role="option"]:not(:disabled)');
     const menu = item?.closest(selector);
     if (menu?.matches(':popover-open')) close(menu, true);
   }, true);
