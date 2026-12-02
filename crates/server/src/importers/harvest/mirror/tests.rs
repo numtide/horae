@@ -22,6 +22,10 @@ struct Harvest {
     requests: HashMap<String, usize>,
     /// Collections answered with this status instead of records.
     refuse: HashMap<String, u16>,
+    /// `total_entries` a collection claims, whatever it returns.
+    totals: HashMap<String, u64>,
+    /// The `Date` header of every response.
+    date: Option<String>,
 }
 
 type Shared = Arc<Mutex<Harvest>>;
@@ -69,7 +73,16 @@ fn serve(harvest: Shared) -> Server {
             })
             .cloned()
             .collect();
-        Response::json(json!({ collection: records, "links": {"next": null} }))
+        let total = harvest.totals.get(&collection).copied();
+        let mut page = json!({ collection: records, "links": {"next": null} });
+        if let Some(total) = total {
+            page["total_entries"] = total.into();
+        }
+        let mut response = Response::json(page);
+        response
+            .headers
+            .extend(harvest.date.clone().map(|date| ("Date", date)));
+        response
     })
 }
 
@@ -129,8 +142,7 @@ async fn setup(pool: &PgPool) -> Org {
         "mirror-account",
         "access",
         "refresh",
-        // Far from expiry: a token within a day of it is refreshed, which
-        // would call Harvest's real OAuth endpoint.
+        // Far from expiry, so passes do not refresh it.
         Some(Utc::now() + Duration::days(30)),
         None,
     )
@@ -149,12 +161,7 @@ async fn setup(pool: &PgPool) -> Org {
 }
 
 fn config() -> crate::config::HarvestConfig {
-    crate::config::HarvestConfig {
-        client_id: "id".into(),
-        client_secret: "secret".into(),
-        redirect_url: "http://127.0.0.1/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    }
+    crate::config::HarvestConfig::for_tests(KEY)
 }
 
 async fn pass(
@@ -187,6 +194,14 @@ async fn mirrored(pool: &PgPool) -> (Org, Shared, Server) {
 
 fn counts(report: &MirrorPassReport, entity: MirrorEntity) -> MirrorEntityCounts {
     *report.counts(entity).unwrap()
+}
+
+async fn stored_mark(pool: &PgPool, org: &Org, entity: &str) -> DateTime<Utc> {
+    marks(pool, org).await[entity]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap()
 }
 
 async fn marks(pool: &PgPool, org: &Org) -> Value {
@@ -357,7 +372,8 @@ async fn an_entry_on_a_project_created_during_the_pass_waits_for_the_next(pool: 
         (entries.deferred, entries.errored, entries.created),
         (1, 0, 0)
     );
-    assert_eq!(marks(&pool, &org).await["time_entry"], mark);
+    // The mark stays before the deferred entry.
+    assert!(stored_mark(&pool, &org, "time_entry").await < now.parse::<DateTime<Utc>>().unwrap());
 
     {
         let mut harvest = harvest.lock().unwrap();
@@ -418,17 +434,30 @@ async fn a_stopped_pass_resumes_from_the_stored_watermarks(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn a_step_with_record_errors_keeps_its_watermark(pool: PgPool) {
+async fn a_step_with_record_errors_stores_its_mark_just_before_the_oldest(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
-    let mark = marks(&pool, &org).await["person"].clone();
-    harvest.lock().unwrap().put("users", json!({"id":5,"first_name":"No","last_name":"Email","is_active":true,"updated_at":at(Utc::now())}));
+    // Newer than the imported records, older than any step's start.
+    let failing = Utc::now() - Duration::minutes(30);
+    let failing = at(failing).parse::<DateTime<Utc>>().unwrap();
+    harvest.lock().unwrap().put("users", json!({"id":5,"first_name":"No","last_name":"Email","is_active":true,"updated_at":at(failing)}));
+    let report = pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(counts(&report, MirrorEntity::Person).errored, 1);
+    assert_eq!(report.errors[0].location, "person 5");
+    assert_eq!(
+        stored_mark(&pool, &org, "person").await,
+        failing - Duration::seconds(1)
+    );
+    let person = report
+        .watermarks
+        .iter()
+        .find(|mark| mark.entity == MirrorEntity::Person)
+        .unwrap();
+    assert!(person.held);
+    // The failing record is read, and fails, on every pass.
     let report = pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert_eq!(counts(&report, MirrorEntity::Person).errored, 1);
-    assert_eq!(report.errors[0].location, "person 5");
-    assert_eq!(marks(&pool, &org).await["person"], mark);
-    assert_ne!(marks(&pool, &org).await["client"], Value::Null);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -565,6 +594,17 @@ async fn membership_follows_harvest_and_each_change_is_audited(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(audited, ["added", "removed"]);
+    // What the removal took with it.
+    let taken = sqlx::query_scalar!(
+        r#"SELECT data -> 'changes' -> 0 ->> 'budget_minutes' AS "budget!" FROM audit_log
+            WHERE org_id = $1 AND action = 'harvest_mirror.assignments_changed'
+              AND data -> 'changes' -> 0 ->> 'change' = 'removed'"#,
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(taken, "600");
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -647,6 +687,26 @@ async fn a_lost_authority_or_a_refused_connection_pauses_the_mirror(pool: PgPool
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_expiring_token_is_refreshed_at_the_configured_host(pool: PgPool) {
+    let org = setup(&pool).await;
+    sqlx::query!(
+        "UPDATE harvest_credentials SET token_expires_at = now() + interval '1 hour'
+          WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let server = serve(Arc::new(Mutex::new(imported())));
+    // The configuration's identity host is a closed loopback port: the
+    // refresh fails there as unavailable, and the pass may be retried.
+    let error = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ApiImportError::Unavailable(_)), "{error}");
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_full_pass_reads_every_entity_whatever_its_watermark(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
     pass(&pool, &org, &server, PassScope::Full).await.unwrap();
@@ -659,4 +719,231 @@ async fn a_full_pass_reads_every_entity_whatever_its_watermark(pool: PgPool) {
         "{report:?}"
     );
     assert_eq!(counts(&report, MirrorEntity::Client).skipped, 1);
+}
+
+/// As after `invoices::forget_invoice_mark`, or an import with errors.
+async fn forget_invoice_mark(pool: &PgPool, org: &Org) {
+    sqlx::query!(
+        "UPDATE harvest_credentials SET synced_watermark = synced_watermark - 'invoice'
+          WHERE org_id = $1",
+        org.id
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_failing_invoice_is_read_again_without_full_entry_reads(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    forget_invoice_mark(&pool, &org).await;
+    // Newer than the imported records, older than any step's start.
+    let failing = Utc::now() - Duration::minutes(30);
+    let failing = at(failing).parse::<DateTime<Utc>>().unwrap();
+    // Client 999 is not in Horae: the invoice errors on every pass.
+    harvest.lock().unwrap().put("invoices", json!({"id":51,"client":{"id":999},"number":"1002","amount":10.0,"due_amount":10.0,
+        "currency":"USD","state":"open","issue_date":"2026-11-03","updated_at":at(failing),
+        "line_items":[{"id":2,"kind":"Service","description":"X","quantity":1,"unit_price":10,"amount":10.0,"project":{"id":2}}]}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(counts(&report, MirrorEntity::Invoice).errored, 1);
+    // Without an invoice mark the entries were read in full (entry 10 is
+    // unchanged), and the mark is stored just before the failing invoice.
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).skipped, 1);
+    assert_eq!(
+        stored_mark(&pool, &org, "invoice").await,
+        failing - Duration::seconds(1)
+    );
+    for _ in 0..2 {
+        let report = pass(&pool, &org, &server, PassScope::Incremental)
+            .await
+            .unwrap();
+        assert_eq!(counts(&report, MirrorEntity::Invoice).errored, 1);
+        assert_eq!(counts(&report, MirrorEntity::TimeEntry).skipped, 0);
+    }
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_running_timer_is_counted_and_holds_nothing(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let mark = marks(&pool, &org).await["time_entry"].clone();
+    harvest.lock().unwrap().put("time_entries", json!({"id":12,"spent_date":"2026-11-03","hours":0.5,"is_running":true,"billable":true,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    let entries = counts(&report, MirrorEntity::TimeEntry);
+    assert_eq!(
+        (entries.running, entries.deferred, entries.errored),
+        (1, 0, 0)
+    );
+    assert_ne!(marks(&pool, &org).await["time_entry"], mark);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_full_entry_read_stores_the_invoice_mark_whatever_its_record_errors(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    forget_invoice_mark(&pool, &org).await;
+    // Newer than the imported records, older than any step's start.
+    let failing = Utc::now() - Duration::minutes(30);
+    let failing = at(failing).parse::<DateTime<Utc>>().unwrap();
+    // Negative hours: an error of the entry, read only by the full read.
+    harvest.lock().unwrap().put("time_entries", json!({"id":12,"spent_date":"2026-11-03","hours":-1,"billable":true,"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"updated_at":at(failing)}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).errored, 1);
+    assert!(marks(&pool, &org).await.get("invoice").is_some());
+    // The entry mark moves back to just before the failing entry.
+    assert_eq!(
+        stored_mark(&pool, &org, "time_entry").await,
+        failing - Duration::seconds(1)
+    );
+    // The next pass reads entries from the entry mark, not in full: the
+    // failing entry again, but not the unchanged entry 10.
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    let entries = counts(&report, MirrorEntity::TimeEntry);
+    assert_eq!((entries.errored, entries.skipped), (1, 0));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_entry_whose_parent_step_read_past_it_is_an_error(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    // Client 77 is not in Horae, and the entry is older than the client
+    // step's mark: Horae should have had the client before it.
+    harvest.lock().unwrap().put("time_entries", json!({"id":13,"spent_date":"2026-11-03","hours":1,"billable":true,"client":{"id":77},"project":{"id":2},"task":{"id":3},"user":{"id":4},"updated_at":at(Utc::now() - Duration::hours(1))}));
+    let report = pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    let entries = counts(&report, MirrorEntity::TimeEntry);
+    assert_eq!((entries.errored, entries.deferred), (1, 0));
+    let error = report
+        .errors
+        .iter()
+        .find(|error| error.location == "time_entry 13")
+        .unwrap();
+    assert!(error.reason.contains("client 77"), "{}", error.reason);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn deferred_records_are_listed_with_what_they_wait_for(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    harvest.lock().unwrap().put("time_entries", json!({"id":11,"spent_date":"2026-11-03","hours":1,"billable":true,"client":{"id":1},"project":{"id":9},"task":{"id":3},"user":{"id":4},"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(report.deferred.len(), 1);
+    assert_eq!(report.deferred[0].location, "time_entry 11");
+    assert!(report.deferred[0].reason.contains("project 9"));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_skewed_clock_keeps_every_mark_and_fails_the_pass(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let before = marks(&pool, &org).await;
+    harvest.lock().unwrap().date = Some((Utc::now() + Duration::minutes(10)).to_rfc2822());
+    let error = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("clock"), "{error}");
+    assert_eq!(marks(&pool, &org).await, before);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn fewer_records_than_harvest_listed_hold_the_mark(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let mark = marks(&pool, &org).await["person"].clone();
+    harvest.lock().unwrap().totals.insert("users".into(), 5);
+    let report = pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(counts(&report, MirrorEntity::Person).errored, 1);
+    assert!(
+        report.errors[0]
+            .reason
+            .contains("received 1 of the 5 users"),
+        "{:?}",
+        report.errors
+    );
+    assert_eq!(marks(&pool, &org).await["person"], mark);
+
+    // The status says which marks the last pass held, and how old they are.
+    let job = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO horae_jobs (id, org_id, kind, payload, status, report)
+         VALUES ($1, $2, 'harvest_mirror_pass', '{}', 'succeeded', $3)",
+        job,
+        org.id,
+        serde_json::to_value(&report).unwrap(),
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE harvest_mirrors SET last_pass_job_id = $2 WHERE org_id = $1",
+        org.id,
+        job
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut read = crate::ops::begin_read(&pool, crate::ops::Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    let status = crate::ops::harvest_mirror::status(&mut read.tx, &read.actor)
+        .await
+        .unwrap();
+    let person = status
+        .watermarks
+        .iter()
+        .find(|mark| mark.entity == MirrorEntity::Person)
+        .unwrap();
+    assert!(person.held && person.age_secs.is_some());
+    let client = status
+        .watermarks
+        .iter()
+        .find(|mark| mark.entity == MirrorEntity::Client)
+        .unwrap();
+    assert!(!client.held);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_membership_holding_horae_only_data_stays_for_an_administrator(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    sqlx::query!(
+        "INSERT INTO project_member_costs (id, org_id, project_id, user_id, cost_rate_cents)
+         SELECT $1, $2, a.project_id, a.user_id, 5000 FROM assignments a
+           JOIN projects p ON p.id = a.project_id WHERE p.org_id = $2",
+        Uuid::now_v7(),
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    harvest.lock().unwrap().put("user_assignments", json!({"id":40,"project":{"id":2},"user":{"id":4},"is_active":false,"is_project_manager":false,"use_default_rates":true,"hourly_rate":null,"budget":10,"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(counts(&report, MirrorEntity::UserAssignment).unsupported, 1);
+    let assigned = sqlx::query_scalar!(
+        "SELECT count(*) FROM assignments a JOIN projects p ON p.id = a.project_id
+          WHERE p.org_id = $1",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(assigned, Some(1));
+    let difference = sqlx::query!(
+        "SELECT harvest_value, horae_value FROM harvest_mirror_differences
+          WHERE org_id = $1 AND kind = 'member'",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(difference.harvest_value, "false");
+    assert!(
+        difference.horae_value.contains("1 cost rates"),
+        "{}",
+        difference.horae_value
+    );
 }

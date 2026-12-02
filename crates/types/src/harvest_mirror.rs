@@ -79,9 +79,10 @@ pub enum PassScope {
     Full,
 }
 
-/// One entity's step in a pass. `deferred` records wait for a parent the pass
-/// has not seen yet (or a running timer): they hold the watermark back without
-/// being errors.
+/// One entity's step in a pass. `deferred` records wait for a parent Harvest
+/// created after the pass read that parent's step: the watermark stays
+/// before them, as before an error, without their being errors. `running` timers are left for the pass after
+/// they stop, which moves them in Harvest, so they hold nothing.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorEntityCounts {
     pub entity: MirrorEntity,
@@ -90,6 +91,8 @@ pub struct MirrorEntityCounts {
     pub skipped: u64,
     pub unsupported: u64,
     pub deferred: u64,
+    #[serde(default)]
+    pub running: u64,
     pub errored: u64,
 }
 
@@ -102,6 +105,7 @@ impl MirrorEntityCounts {
             skipped: 0,
             unsupported: 0,
             deferred: 0,
+            running: 0,
             errored: 0,
         }
     }
@@ -111,6 +115,12 @@ impl MirrorEntityCounts {
 pub struct MirrorWatermark {
     pub entity: MirrorEntity,
     pub at: DateTime<Utc>,
+    /// How old the mark is (status only), and whether the step stored it
+    /// before a failed or deferred record, or kept the old one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub age_secs: Option<i64>,
+    #[serde(default)]
+    pub held: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -131,6 +141,11 @@ pub struct MirrorPassReport {
     pub errors: Vec<MirrorRecordError>,
     /// Errors past the first [`MirrorPassReport::ERRORS_KEPT`].
     pub omitted_errors: u64,
+    /// The records deferred, and why, as many as errors are kept.
+    #[serde(default)]
+    pub deferred: Vec<MirrorRecordError>,
+    #[serde(default)]
+    pub omitted_deferred: u64,
     /// Set when the pass found the mirror off or paused and did nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<MirrorState>,
@@ -147,6 +162,8 @@ impl MirrorPassReport {
             watermarks: Vec::new(),
             errors: Vec::new(),
             omitted_errors: 0,
+            deferred: Vec::new(),
+            omitted_deferred: 0,
             idle: None,
         }
     }
@@ -183,6 +200,9 @@ pub struct MirrorJobError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DifferenceKind {
+    /// Harvest ended the person's membership of the project, but Horae holds
+    /// cost rates or task memberships for it that removing it would delete.
+    Member,
     /// Harvest's project manager flag differs from Horae's designation.
     Manager,
     Email,

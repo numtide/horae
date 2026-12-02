@@ -310,14 +310,6 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             server_switch: false,
         });
     };
-    let watermarks: Vec<MirrorWatermark> = MirrorEntity::PASS_ORDER
-        .into_iter()
-        .filter_map(|entity| {
-            let at = row.watermarks.as_ref()?.get(entity.as_str())?.as_str()?;
-            let at = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
-            Some(MirrorWatermark { entity, at })
-        })
-        .collect();
     let last_pass = match row.last_pass_job_id {
         Some(id) => sqlx::query!(
             r#"SELECT id, status, started_at AS "started_at: DateTime<Utc>",
@@ -339,6 +331,36 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         }),
         None => None,
     };
+    // A step the last pass ran held its mark when it stored none (a short
+    // read) or stored it before a failed or deferred record; the report says
+    // which.
+    let held = |entity| {
+        last_pass
+            .as_ref()
+            .and_then(|pass| pass.report.as_ref())
+            .is_some_and(|report| {
+                report.counts(entity).is_some()
+                    && report
+                        .watermarks
+                        .iter()
+                        .find(|mark| mark.entity == entity)
+                        .is_none_or(|mark| mark.held)
+            })
+    };
+    let now = Utc::now();
+    let watermarks: Vec<MirrorWatermark> = MirrorEntity::PASS_ORDER
+        .into_iter()
+        .filter_map(|entity| {
+            let at = row.watermarks.as_ref()?.get(entity.as_str())?.as_str()?;
+            let at = DateTime::parse_from_rfc3339(at).ok()?.with_timezone(&Utc);
+            Some(MirrorWatermark {
+                entity,
+                at,
+                age_secs: Some((now - at).num_seconds()),
+                held: held(entity),
+            })
+        })
+        .collect();
     let recent_errors = sqlx::query!(
         r#"SELECT id, COALESCE(finished_at, updated_at) AS "at!: DateTime<Utc>",
                   last_error AS "message!"
@@ -399,7 +421,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             .iter()
             .map(|mark| mark.at)
             .min()
-            .map(|oldest| (Utc::now() - oldest).num_seconds()),
+            .map(|oldest| (now - oldest).num_seconds()),
         watermarks,
         last_pass,
         last_success_at: row.last_success_at,

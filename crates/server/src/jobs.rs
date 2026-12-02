@@ -1331,12 +1331,7 @@ mod tests {
         .await
         .unwrap_err();
         assert_eq!(csv.to_string(), "job organization mismatch");
-        let cfg = crate::config::HarvestConfig {
-            client_id: "test".into(),
-            client_secret: "test".into(),
-            redirect_url: "http://localhost/auth/harvest/callback".into(),
-            encryption_key_hex: "11".repeat(32),
-        };
+        let cfg = crate::config::HarvestConfig::for_tests(&"11".repeat(32));
         let api = crate::importers::harvest::run_api_import_with_lease(
             &pool,
             foreign,

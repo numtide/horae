@@ -13,7 +13,7 @@ use crate::models::harvest_mirror::{DifferenceKind, MirrorEntity, MirrorEntityCo
 use super::super::api_source::{ApiClient, ApiProject, ApiTask, ApiUser, decimal};
 use super::super::resolve::fields::{ClientFields, ProjectFields, TaskFields};
 use super::super::resolve::{self, OrgDefaults, PersonFields, RowFailure, RunCache};
-use super::{Applied, Billing, Pass, cents, count, differences, known, remember};
+use super::{Applied, Billing, Pass, Seen, cents, count, differences, known, remember};
 use crate::importers::harvest::ApiImportError;
 
 impl Pass<'_> {
@@ -28,9 +28,18 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = person(&mut sp, self.org_id, user).await;
                 finish_record(sp, &result).await?;
-                count(&mut self.report, &mut counts, result, || {
-                    format!("person {}", user.id)
-                });
+                let seen = Seen {
+                    marks: &self.marks,
+                    updated_at: user.updated_at,
+                };
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("person {}", user.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -56,9 +65,18 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = client(&mut sp, org, source).await;
                 finish_record(sp, &result).await?;
-                count(&mut self.report, &mut counts, result, || {
-                    format!("client {}", source.id)
-                });
+                let seen = Seen {
+                    marks: &self.marks,
+                    updated_at: source.updated_at,
+                };
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("client {}", source.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -85,9 +103,18 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = project(&mut sp, org, source).await;
                 finish_record(sp, &result).await?;
-                count(&mut self.report, &mut counts, result, || {
-                    format!("project {}", source.id)
-                });
+                let seen = Seen {
+                    marks: &self.marks,
+                    updated_at: source.updated_at,
+                };
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("project {}", source.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -111,9 +138,18 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = task(&mut sp, org, source).await;
                 finish_record(sp, &result).await?;
-                count(&mut self.report, &mut counts, result, || {
-                    format!("task {}", source.id)
-                });
+                let seen = Seen {
+                    marks: &self.marks,
+                    updated_at: source.updated_at,
+                };
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("task {}", source.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -312,7 +348,7 @@ async fn project(
 ) -> Result<Applied, RowFailure> {
     let Some(client) = known(conn, org.org_id, MirrorEntity::Client, source.client.id).await?
     else {
-        return Ok(Applied::Deferred);
+        return Ok(Applied::Deferred(MirrorEntity::Client, source.client.id));
     };
     let fields = ProjectFields {
         harvest_project_id: Some(source.id),

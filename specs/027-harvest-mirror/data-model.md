@@ -132,10 +132,10 @@ audit entry listing the changes. Deleted assignments are PR 5's reconciliation.
 | Column | Type | Notes |
 | --- | --- | --- |
 | `org_id` | uuid | |
-| `kind` | text | `manager`, `email`, `active` |
-| `harvest_id` | bigint | The user assignment for `manager`, the person otherwise; `PRIMARY KEY (org_id, kind, harvest_id)` |
+| `kind` | text | `member` (Harvest ended a membership that holds cost rates or task memberships only Horae has, so it is kept), `manager`, `email`, `active` |
+| `harvest_id` | bigint | The user assignment for `member` and `manager`, the person otherwise; `PRIMARY KEY (org_id, kind, harvest_id)` |
 | `user_id` | uuid | FK to `users` |
-| `project_id` | uuid, null | Set for `manager` only (`CHECK`); FK to `projects` |
+| `project_id` | uuid, null | Set for `member` and `manager` only (`CHECK`); FK to `projects` |
 | `harvest_value`, `horae_value` | text | `true`/`false`, or the two emails |
 | `seen_at` | timestamptz | When the values last changed |
 

@@ -126,13 +126,17 @@ impl horae_jobs::Handler for PassJob {
 
 async fn run(state: &AppState, ctx: &JobContext, scope: PassScope) -> anyhow::Result<Completed> {
     let org_id = ctx.org_id();
-    sqlx::query!(
-        "UPDATE harvest_mirrors SET last_pass_job_id = $2 WHERE org_id = $1",
-        org_id,
-        ctx.id(),
-    )
-    .execute(&state.db)
-    .await?;
+    // The status shows this pass as the last one, unless it found the
+    // mirror paused or off and did nothing.
+    let last_pass = async {
+        sqlx::query!(
+            "UPDATE harvest_mirrors SET last_pass_job_id = $2 WHERE org_id = $1",
+            org_id,
+            ctx.id(),
+        )
+        .execute(&state.db)
+        .await
+    };
     let Some(cfg) =
         super::super::client_settings::resolve(&state.db, &state.harvest, org_id).await?
     else {
@@ -146,8 +150,12 @@ async fn run(state: &AppState, ctx: &JobContext, scope: PassScope) -> anyhow::Re
         .await?;
         anyhow::bail!(super::ApiImportError::ReconnectRequired);
     };
-    let http = super::ApiHttp::new()?;
-    let report = super::run_pass(&state.db, org_id, &cfg, http, scope, Some(ctx)).await?;
+    let http = super::ApiHttp::at(&cfg.api_base)?;
+    let result = super::run_pass(&state.db, org_id, &cfg, http, scope, Some(ctx)).await;
+    if !matches!(&result, Ok(report) if report.idle.is_some()) {
+        last_pass.await?;
+    }
+    let report = result?;
     let processed = report
         .entities
         .iter()

@@ -94,6 +94,8 @@ pub async fn resolve<'e, E: sqlx::PgExecutor<'e>>(
         client_secret,
         redirect_url,
         encryption_key_hex: key.clone(),
+        id_host: horae_harvest::oauth::ID_HOST.into(),
+        api_base: horae_harvest::http::API_BASE.into(),
     }))
 }
 

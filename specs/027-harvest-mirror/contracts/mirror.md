@@ -32,8 +32,12 @@ As built in PR 4:
   `scope` and `job_id`), `.interval_changed`.
 - Project membership follows Harvest: a user assignment creates or removes the person's
   `assignments` row and sets its rate (null with default rates); each batch of membership changes
-  writes a `harvest_mirror.assignments_changed` audit entry. While mirrored, Horae is read only, so
-  membership only lets people see the projects Harvest already gives them (decided 2026-12-01).
+  writes a `harvest_mirror.assignments_changed` audit entry, a removal listing the budget it took.
+  While mirrored, Horae is read only, so membership only lets people see the projects Harvest already
+  gives them (decided 2026-12-01). A membership Harvest ends that holds cost rates or task
+  memberships only Horae has is kept and recorded as a `member` difference.
+- `resume` after `connection_refused` needs renewed credentials; a pause because no OAuth client is
+  configured is resumed the same way, once the client is configured and Harvest reconnected.
 - Access beyond that never follows Harvest: a user assignment's project manager flag and a person's
   email and active flag are counted as unsupported and recorded in `harvest_mirror_differences`
   (data-model.md), which `status` lists as `differences` for an administrator to settle by hand.
@@ -84,8 +88,10 @@ cut_over: Option<{ at, by, parity_run_id }>
 
 PR 4 returns the fields it can fill (`crates/types/src/harvest_mirror.rs`): `state`, `pause_reason`,
 `interval_secs`, `authority`, `enabled_at`, `last_pass` (with the pass report, below),
-`last_success_at`, `lag_secs`, `watermarks`, `recent_errors`, `next_pass_at`,
-`rate_limit_wait_until`, `clock_skew_secs` and `differences: [{ kind: manager | email | active, person_id, person_name, project_id, project_name, harvest_value, horae_value, seen_at }]`. The
+`last_success_at`, `lag_secs`, `watermarks` (each with `age_secs` and `held`, true when the last pass
+ran the step and stored its mark before a failed or deferred record, or kept the old one after a
+short read; the pass report says why), `recent_errors`, `next_pass_at`,
+`rate_limit_wait_until`, `clock_skew_secs` and `differences: [{ kind: member | manager | email | active, person_id, person_name, project_id, project_name, harvest_value, horae_value, seen_at }]`. The
 reconcile, parity and cutover fields arrive with their PRs. `rate_limit_wait_until` and
 `clock_skew_secs` come from the server's limiter for the connected account
 (`horae_harvest::http::limiter`), so they are empty until a request of this process reached Harvest.
