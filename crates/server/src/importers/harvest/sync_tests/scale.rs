@@ -50,9 +50,9 @@ async fn http_pages_preview_commit_and_reimport(pool: PgPool) {
         assert!(report.reconciles());
         assert_eq!(report.summary.time_entries.processed(), 205);
         assert_eq!(report.summary.time_entries.errored, 1);
-        // Six catalog pages with the invoices, then three entry pages.
-        assert_eq!(server.count.load(Ordering::Acquire) - before, 9);
-        if before < 18 {
+        // Seven catalog pages with the invoices, then three entry pages.
+        assert_eq!(server.count.load(Ordering::Acquire) - before, 10);
+        if before < 20 {
             assert_eq!(report.summary.time_entries.created, 204);
         } else {
             assert_eq!(report.summary.time_entries.skipped, 204);
@@ -104,7 +104,7 @@ fn scale_server_with_invoices(records: u64, invalid_every: u64, invoices: u64) -
             "tasks" => json!([{"id":3,"name":"Task"}]),
             // Person 5 is not listed, so each of their entries is an error.
             "users" => json!([{"id":4,"email":"known@example.com"}]),
-            "user_assignments" => json!([]),
+            "task_assignments" | "user_assignments" => json!([]),
             "invoices" => json!(
                 (offset..(offset + 100).min(invoices))
                     .map(|k| {

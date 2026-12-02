@@ -7,12 +7,16 @@ use super::*;
 use crate::ops::{Caller, begin_read};
 
 /// Harvest projects 20–23 bill by Project, Tasks, People and none. Every
-/// entry's own rate (which becomes the project's task rate) is 40, the
-/// project rates 100, people's default rates 50 and 60, and one assignment 80,
-/// so a wrong precedence shows in the amounts.
+/// entry's own rate is 40, the task's rate on project 21 is 45, the project
+/// rates 100, people's default rates 50 and 60, and one assignment 80, so a
+/// wrong precedence shows in the amounts.
 fn billing_data() -> HarvestData {
     let entry = |id: i64, project: i64, user: i64| {
         json!({"id":id,"spent_date":"2026-01-01","hours":1,"billable":true,"billable_rate":40,
+               "project":{"id":project},"task":{"id":3},"user":{"id":user},"updated_at":day(3)})
+    };
+    let unbilled = |id: i64, project: i64, user: i64| {
+        json!({"id":id,"spent_date":"2026-01-01","hours":1,"billable":false,
                "project":{"id":project},"task":{"id":3},"user":{"id":user},"updated_at":day(3)})
     };
     HarvestData {
@@ -32,6 +36,10 @@ fn billing_data() -> HarvestData {
         .unwrap(),
         tasks: serde_json::from_value(json!([{"id":3,"name":"Task","default_hourly_rate":40}]))
             .unwrap(),
+        task_assignments: serde_json::from_value(json!([
+            {"id":50,"project":{"id":21},"task":{"id":3},"billable":true,"hourly_rate":45}
+        ]))
+        .unwrap(),
         users: serde_json::from_value(json!([
             {"id":4,"email":"known@example.com","default_hourly_rate":50,"cost_rate":30},
             {"id":5,"email":"second@example.com","default_hourly_rate":60}
@@ -46,12 +54,13 @@ fn billing_data() -> HarvestData {
         time_entries: serde_json::from_value(json!([
             entry(40, 20, 4),
             entry(41, 20, 5),
+            // The task's first entry is not billable; the task stays billable.
+            unbilled(48, 21, 5),
             entry(42, 21, 4),
             entry(43, 22, 4),
             entry(44, 22, 5),
             entry(45, 23, 4),
-            {"id":46,"spent_date":"2026-01-01","hours":1,"billable":false,
-             "project":{"id":24},"task":{"id":3},"user":{"id":4},"updated_at":day(3)},
+            unbilled(46, 24, 4),
             entry(47, 25, 4)
         ]))
         .unwrap(),
@@ -116,17 +125,43 @@ async fn reported(pool: &PgPool, org: Uuid) -> HashMap<i64, Option<i64>> {
     by_harvest
 }
 
-async fn settings(pool: &PgPool, org: Uuid, harvest_id: i64) -> (String, Option<i64>) {
+/// The project's rate mode (none without settings), rate and currency.
+async fn settings(
+    pool: &PgPool,
+    org: Uuid,
+    harvest_id: i64,
+) -> (Option<String>, Option<i64>, String) {
     let project = project_id(pool, org, harvest_id).await;
     let row = sqlx::query!(
-        "SELECT ps.rate_mode, p.rate_cents FROM projects p
-         JOIN project_settings ps ON ps.project_id = p.id WHERE p.id = $1",
+        r#"SELECT ps.rate_mode AS "rate_mode?", p.rate_cents, p.currency FROM projects p
+           LEFT JOIN project_settings ps ON ps.project_id = p.id WHERE p.id = $1"#,
         project,
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    (row.rate_mode, row.rate_cents)
+    (row.rate_mode, row.rate_cents, row.currency)
+}
+
+fn configured(
+    mode: &str,
+    rate: Option<i64>,
+    currency: &str,
+) -> (Option<String>, Option<i64>, String) {
+    (Some(mode.to_owned()), rate, currency.to_owned())
+}
+
+/// Whether the project's task 3 is billable, and its rate.
+async fn task_link(pool: &PgPool, org: Uuid, harvest_id: i64) -> (bool, Option<i64>) {
+    let project = project_id(pool, org, harvest_id).await;
+    let row = sqlx::query!(
+        "SELECT billable, rate_cents FROM project_tasks WHERE project_id = $1",
+        project,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (row.billable, row.rate_cents)
 }
 
 async fn members(pool: &PgPool, org: Uuid, harvest_id: i64) -> Vec<(String, Option<i64>)> {
@@ -144,6 +179,16 @@ async fn members(pool: &PgPool, org: Uuid, harvest_id: i64) -> Vec<(String, Opti
     .collect()
 }
 
+fn errors(report: &ImportReport) -> Vec<(&str, &str)> {
+    let mut errors = report
+        .row_errors
+        .iter()
+        .map(|error| (error.source_location.as_str(), error.reason.as_str()))
+        .collect::<Vec<_>>();
+    errors.sort();
+    errors
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn each_project_prices_by_its_harvest_billing_method(pool: PgPool) {
     let org = setup(&pool).await;
@@ -159,24 +204,30 @@ async fn each_project_prices_by_its_harvest_billing_method(pool: PgPool) {
     .unwrap();
     assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
 
+    // No rate is a zero project rate, which the project editor accepts.
     for (harvest_id, expected) in [
-        (20, ("project", Some(10_000))),
-        (21, ("task", None)),
-        (22, ("person", None)),
-        (23, ("project", None)),
-        (24, ("project", None)),
-        (25, ("project", Some(1_200_000))),
+        (20, configured("project", Some(10_000), "EUR")),
+        (21, configured("task", None, "EUR")),
+        (22, configured("person", None, "EUR")),
+        (23, configured("project", Some(0), "EUR")),
+        (24, configured("project", Some(0), "EUR")),
+        (25, configured("project", Some(1_200_000), "JPY")),
     ] {
-        let (mode, rate) = settings(&pool, org, harvest_id).await;
-        assert_eq!((mode.as_str(), rate), expected, "project {harvest_id}");
+        assert_eq!(
+            settings(&pool, org, harvest_id).await,
+            expected,
+            "project {harvest_id}"
+        );
     }
-    // By project: 100 for both people, not the task's 40. By task: 40. By
-    // person: the assignment's 80 for one, the default 60 for the other (not
-    // the assignment's ignored 77). No rate and non-billable: nothing. Yen:
-    // 12,000 an hour.
+    // The task assignment, not the task's first (non-billable) entry, prices it.
+    assert_eq!(task_link(&pool, org, 21).await, (true, Some(4_500)));
+    // By project: 100 for both people, not the task's 40. By task: the
+    // assignment's 45. By person: the assignment's 80 for one, the default 60
+    // for the other (not the assignment's ignored 77). No rate and
+    // non-billable: nothing. Yen: 12,000 an hour.
     let expected = HashMap::from([
         (20, (120, Some(20_000))),
-        (21, (60, Some(4_000))),
+        (21, (120, Some(4_500))),
         (22, (120, Some(14_000))),
         (23, (60, Some(0))),
         (24, (60, Some(0))),
@@ -256,9 +307,16 @@ async fn a_reimport_follows_harvest_billing_changes(pool: PgPool) {
     .await
     .unwrap();
 
+    data.clients[1].currency = Some("USD".into());
     data.projects[0].bill_by = Some("Tasks".into());
     data.projects[1].bill_by = Some("Project".into());
     data.projects[1].hourly_rate = Some("120.5".parse().unwrap());
+    data.task_assignments.extend(
+        serde_json::from_value::<Vec<_>>(json!([
+            {"id":51,"project":{"id":20},"task":{"id":3},"billable":true,"hourly_rate":70}
+        ]))
+        .unwrap(),
+    );
     data.users[0].default_hourly_rate = Some("55".parse().unwrap());
     data.user_assignments[0].hourly_rate = Some("90".parse().unwrap());
     data.user_assignments[1].use_default_rates = false;
@@ -269,11 +327,16 @@ async fn a_reimport_follows_harvest_billing_changes(pool: PgPool) {
 
     assert_eq!(
         settings(&pool, org, 20).await,
-        ("task".to_owned(), Some(10_000))
+        configured("task", Some(10_000), "EUR")
     );
     assert_eq!(
         settings(&pool, org, 21).await,
-        ("project".to_owned(), Some(12_050))
+        configured("project", Some(12_050), "EUR")
+    );
+    // No time of the project is invoiced, so it follows its client's currency.
+    assert_eq!(
+        settings(&pool, org, 25).await,
+        configured("project", Some(1_200_000), "USD")
     );
     let visibility = sqlx::query_scalar!(
         "SELECT report_visibility FROM project_settings WHERE project_id = $1",
@@ -283,6 +346,8 @@ async fn a_reimport_follows_harvest_billing_changes(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(visibility, "managers");
+    // The link the entries made takes the assignment's rate.
+    assert_eq!(task_link(&pool, org, 20).await, (true, Some(7_000)));
     assert_eq!(
         members(&pool, org, 22).await,
         [
@@ -297,44 +362,145 @@ async fn a_reimport_follows_harvest_billing_changes(pool: PgPool) {
         .unwrap();
     assert_eq!(rate, Some(5_500));
     let spent = spent(&pool, org).await;
-    assert_eq!(spent[&20], (120, Some(8_000)));
-    assert_eq!(spent[&21], (60, Some(12_050)));
+    assert_eq!(spent[&20], (120, Some(14_000)));
+    assert_eq!(spent[&21], (120, Some(12_050)));
     assert_eq!(spent[&22], (120, Some(16_700)));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn rates_import_exactly_or_fail_their_record(pool: PgPool) {
+async fn a_rate_horae_cannot_keep_is_left_out_on_its_own(pool: PgPool) {
     let org = setup(&pool).await;
     let mut data = billing_data();
     data.projects[0].hourly_rate = Some("100.005".parse().unwrap());
     data.projects[1].bill_by = Some("Milestones".into());
+    data.task_assignments[0].hourly_rate = Some("45.001".parse().unwrap());
     data.users[1].default_hourly_rate = Some("60.001".parse().unwrap());
     data.user_assignments[0].hourly_rate = Some("80.125".parse().unwrap());
     let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
         .await
         .unwrap();
-    let mut failed = report
-        .row_errors
-        .iter()
-        .filter(|error| !error.source_location.starts_with("time_entry"))
-        .map(|error| (error.source_location.as_str(), error.reason.as_str()))
-        .collect::<Vec<_>>();
-    failed.sort();
     assert_eq!(
-        failed,
+        errors(&report),
         [
-            ("person 5", "rate 60.001 has more than two decimals"),
-            ("project 20", "rate 100.005 has more than two decimals"),
             (
-                "project 21",
+                "person 5 default_hourly_rate",
+                "rate 60.001 has more than two decimals"
+            ),
+            (
+                "project 20 hourly_rate",
+                "rate 100.005 has more than two decimals"
+            ),
+            (
+                "project 21 bill_by",
                 "unknown Harvest billing method \"Milestones\""
             ),
             (
-                "user_assignment 30",
+                "task_assignment 50 hourly_rate",
+                "rate 45.001 has more than two decimals"
+            ),
+            (
+                "user_assignment 30 hourly_rate",
                 "rate 80.125 has more than two decimals"
             ),
         ]
     );
-    // A failed membership leaves its project to the entries.
-    assert_eq!(spent(&pool, org).await[&22].0, 60);
+    assert!(report.reconciles());
+    // Every record and entry imported; only the rates are missing.
+    assert_eq!(
+        settings(&pool, org, 20).await,
+        configured("project", None, "EUR")
+    );
+    assert_eq!(
+        settings(&pool, org, 21).await,
+        (None, None, "EUR".to_owned())
+    );
+    assert_eq!(task_link(&pool, org, 21).await, (true, None));
+    assert_eq!(
+        members(&pool, org, 22).await,
+        [
+            ("known@example.com".to_owned(), None),
+            ("second@example.com".to_owned(), None),
+        ]
+    );
+    let spent = spent(&pool, org).await;
+    assert_eq!(
+        [20, 21, 22, 23, 24, 25].map(|id| spent[&id].0),
+        [120, 120, 120, 60, 60, 60]
+    );
+    // The person's default rate, as their assignment's is left out.
+    assert_eq!(spent[&22], (120, Some(5_000)));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_horae_project_matched_by_code_keeps_its_billing(pool: PgPool) {
+    let org = setup(&pool).await;
+    let (client, project) = (Uuid::now_v7(), Uuid::now_v7());
+    sqlx::query!(
+        "INSERT INTO clients (id, org_id, name, currency) VALUES ($1, $2, 'Native', 'EUR')",
+        client,
+        org,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO projects (id, org_id, client_id, code, name, currency)
+         VALUES ($1, $2, $3, 'NAT', 'Native project', 'EUR')",
+        project,
+        org,
+        client,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO project_settings (id, org_id, project_id, creator_id, rate_mode)
+         VALUES ($1, $2, $3, $2, 'task')",
+        Uuid::now_v7(),
+        org,
+        project,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let entry = |id: i64| {
+        json!({"id":id,"spent_date":"2026-01-01","hours":1,"billable":true,"billable_rate":40,
+               "project":{"id":20},"task":{"id":3},"user":{"id":4},"updated_at":day(3)})
+    };
+    let data = HarvestData {
+        clients: serde_json::from_value(json!([{"id":1,"name":"Native","currency":"USD"}]))
+            .unwrap(),
+        projects: serde_json::from_value(json!([
+            {"id":20,"name":"Native project","code":"NAT","client":{"id":1},
+             "bill_by":"Project","hourly_rate":100}
+        ]))
+        .unwrap(),
+        tasks: serde_json::from_value(json!([{"id":3,"name":"Task"}])).unwrap(),
+        task_assignments: serde_json::from_value(json!([
+            {"id":50,"project":{"id":20},"task":{"id":3},"billable":true,"hourly_rate":45}
+        ]))
+        .unwrap(),
+        users: serde_json::from_value(json!([{"id":4,"email":"known@example.com"}])).unwrap(),
+        time_entries: serde_json::from_value(json!([entry(40), entry(41)])).unwrap(),
+        ..HarvestData::default()
+    };
+    let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    // The difference is reported once, and both entries import.
+    assert_eq!(
+        errors(&report),
+        [(
+            "project 20 currency",
+            "Harvest bills the project in USD; Horae keeps EUR because the project was made in Horae"
+        )]
+    );
+    assert_eq!(project_id(&pool, org, 20).await, project);
+    assert_eq!(
+        settings(&pool, org, 20).await,
+        configured("task", None, "EUR")
+    );
+    // Neither the assignment's rate nor the entries' USD rate prices it.
+    assert_eq!(task_link(&pool, org, 20).await, (true, None));
+    assert_eq!(spent(&pool, org).await[&20].0, 120);
 }

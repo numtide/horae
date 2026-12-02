@@ -124,6 +124,7 @@ impl ApiHttp {
                     | "users"
                     | "invoices"
                     | "time_entries"
+                    | "task_assignments"
                     | "user_assignments"
             ),
             "unsupported Harvest collection"

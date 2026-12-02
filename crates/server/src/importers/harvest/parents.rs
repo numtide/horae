@@ -1,6 +1,6 @@
 //! Import API catalog records independently of time entries, in FK order:
-//! clients, projects, tasks, people, then people's project assignments, so
-//! entries find all of them.
+//! clients, projects, tasks, the tasks of each project, people, then people's
+//! project assignments, so entries find all of them.
 
 use std::collections::{HashMap, HashSet};
 
@@ -10,8 +10,10 @@ use horae_core::importers::harvest::types::{
 };
 use sqlx::{Acquire, Postgres, Transaction};
 
-use super::api_source::{ApiClient, ApiProject, ApiTask, ApiUser, ApiUserAssignment, HarvestData};
-use super::billing::{self, ProjectBilling};
+use super::api_source::{
+    ApiClient, ApiProject, ApiTask, ApiTaskAssignment, ApiUser, ApiUserAssignment, HarvestData,
+};
+use super::billing::{self, ProjectBilling, RateWrite, Skipped};
 use super::report::ImportReport;
 use super::resolve::fields::{ClientFields, ProjectFields, TaskFields};
 use super::resolve::{
@@ -22,9 +24,10 @@ enum Parent<'a> {
     Client(&'a ApiClient),
     Project(&'a ApiProject, Option<&'a ApiClient>),
     Task(&'a ApiTask),
+    /// Task links and memberships have no entity of their own in the report;
+    /// a failure is reported with the project's.
+    TaskAssignment(&'a ApiTaskAssignment),
     Person(&'a ApiUser),
-    /// Membership has no entity of its own in the report; a failure is
-    /// reported with the project's.
     Assignment(&'a ApiUserAssignment),
 }
 
@@ -34,13 +37,20 @@ impl Parent<'_> {
             Self::Client(c) => (EntityType::Client, c.id),
             Self::Project(p, _) => (EntityType::Project, p.id),
             Self::Task(t) => (EntityType::Task, t.id),
+            Self::TaskAssignment(a) => (EntityType::Project, a.project.id),
             Self::Person(u) => (EntityType::Person, u.id),
             Self::Assignment(a) => (EntityType::Project, a.project.id),
         }
     }
 
+    /// Whether a failure leaves the record's dependents without it.
+    fn is_record(&self) -> bool {
+        !matches!(self, Self::TaskAssignment(_) | Self::Assignment(_))
+    }
+
     fn source_location(&self) -> String {
         match self {
+            Self::TaskAssignment(a) => format!("task_assignment {}", a.id),
             Self::Assignment(a) => format!("user_assignment {}", a.id),
             _ => {
                 let (entity, id) = self.identity();
@@ -54,7 +64,7 @@ impl Parent<'_> {
 enum Applied {
     Parents(Vec<(EntityType, Resolved)>),
     Person(resolve::UserKey, ReportPerson, Option<IdNotice>),
-    /// A membership, or one skipped because its project or person failed.
+    /// A task link or membership, or one left out.
     Assignment,
 }
 
@@ -111,16 +121,33 @@ pub(super) async fn apply_batch(
                 .map(|p| Parent::Project(p, clients.get(&p.client.id).copied())),
         )
         .chain(data.tasks.iter().map(Parent::Task))
+        .chain(data.task_assignments.iter().map(Parent::TaskAssignment))
         .chain(data.users.iter().map(Parent::Person))
         .chain(data.user_assignments.iter().map(Parent::Assignment));
     let shared = shared_emails(&data.users);
     for parent in parents.skip(range.start).take(range.len()) {
         let (entity, id) = parent.identity();
         let source_location = parent.source_location();
-        // A failed membership leaves its project usable by the entries.
-        let parent_record = !matches!(parent, Parent::Assignment(_));
+        let is_record = parent.is_record();
+        let mut skipped = Vec::new();
         let mut sp = tx.begin().await?;
-        match resolve_parent(&mut sp, cache, org, &shared, parent).await {
+        let resolved = resolve_parent(&mut sp, cache, org, &shared, parent, &mut skipped).await;
+        // A value the record left out is reported as not imported, unless the
+        // record itself failed.
+        if resolved.is_ok() {
+            for Skipped { field, reason } in skipped {
+                report.record(
+                    entity,
+                    &RowOutcome::Errored {
+                        source_location: format!("{source_location} {field}"),
+                        reason,
+                        person: None,
+                        entry_kind: None,
+                    },
+                );
+            }
+        }
+        match resolved {
             Ok(Applied::Parents(resolved)) => {
                 sp.commit().await?;
                 let mut outcomes = Vec::new();
@@ -157,7 +184,7 @@ pub(super) async fn apply_batch(
             Ok(Applied::Assignment) => sp.commit().await?,
             Err(failure) => {
                 sp.rollback().await?;
-                if parent_record {
+                if is_record {
                     cache.mark_failed(entity, id);
                 }
                 report.record(
@@ -176,6 +203,7 @@ pub(super) async fn apply_batch(
     let catalog = data.clients.len()
         + data.projects.len()
         + data.tasks.len()
+        + data.task_assignments.len()
         + data.users.len()
         + data.user_assignments.len();
     if range.end >= catalog {
@@ -190,6 +218,7 @@ async fn resolve_person(
     org: OrgDefaults<'_>,
     shared: &HashSet<String>,
     user: &ApiUser,
+    skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     let name = user.full_name();
     let email = user.email.as_deref().map(keys::trim_ws).unwrap_or_default();
@@ -218,13 +247,17 @@ async fn resolve_person(
     };
     let (key, horae_id, outcome, notice) =
         resolve::resolve_person(conn, org.org_id, &fields).await?;
-    billing::apply_person_rates(
-        conn,
-        horae_id,
-        user.default_hourly_rate.as_ref(),
-        user.cost_rate.as_ref(),
-    )
-    .await?;
+    let mut person_rate = |field, value: Option<&serde_json::Number>| match RateWrite::of(
+        field,
+        value,
+        &mut *skipped,
+    ) {
+        RateWrite::Set(cents) => cents,
+        RateWrite::Keep => None,
+    };
+    let billable = person_rate("default_hourly_rate", user.default_hourly_rate.as_ref());
+    let cost = person_rate("cost_rate", user.cost_rate.as_ref());
+    billing::apply_person_rates(conn, horae_id, billable, cost).await?;
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -252,6 +285,7 @@ async fn resolve_assignment(
     cache: &RunCache,
     org: OrgDefaults<'_>,
     assignment: &ApiUserAssignment,
+    skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     let (project, person) = (assignment.project.id, assignment.user.id);
     // The failed project or person is reported already.
@@ -261,13 +295,8 @@ async fn resolve_assignment(
     {
         return Ok(Applied::Assignment);
     }
-    let rate = billing::assignment_rate(assignment)?;
-    let project_id = match cache.project_by_harvest_id(project) {
-        Some(id) => Some(id),
-        None => {
-            super::provenance::lookup(&mut *conn, org.org_id, EntityType::Project, project).await?
-        }
-    };
+    let rate = billing::assignment_rate(assignment, skipped);
+    let project_id = project_id(conn, cache, org, project).await?;
     let user_id =
         super::provenance::lookup(&mut *conn, org.org_id, EntityType::Person, person).await?;
     let (Some(project_id), Some(user_id)) = (project_id, user_id) else {
@@ -279,17 +308,118 @@ async fn resolve_assignment(
     Ok(Applied::Assignment)
 }
 
+async fn project_id(
+    conn: &mut sqlx::PgConnection,
+    cache: &RunCache,
+    org: OrgDefaults<'_>,
+    harvest_id: i64,
+) -> sqlx::Result<Option<uuid::Uuid>> {
+    match cache.project_by_harvest_id(harvest_id) {
+        Some(id) => Ok(Some(id)),
+        None => {
+            super::provenance::lookup(&mut *conn, org.org_id, EntityType::Project, harvest_id).await
+        }
+    }
+}
+
+/// Harvest prices a project's task by its assignment, active or not: an
+/// archived task still prices the time tracked on it. Only the projects the
+/// import created take it; on a Horae project the import matched, entries
+/// link their tasks as before.
+async fn resolve_task_assignment(
+    conn: &mut sqlx::PgConnection,
+    cache: &RunCache,
+    org: OrgDefaults<'_>,
+    assignment: &ApiTaskAssignment,
+    skipped: &mut Vec<Skipped>,
+) -> Result<Applied, RowFailure> {
+    let (project, task) = (assignment.project.id, assignment.task.id);
+    // The failed project or task is reported already.
+    if cache.parent_failed(EntityType::Project, project)
+        || cache.parent_failed(EntityType::Task, task)
+    {
+        return Ok(Applied::Assignment);
+    }
+    let project_id = project_id(conn, cache, org, project).await?;
+    let task_id = super::provenance::lookup(&mut *conn, org.org_id, EntityType::Task, task).await?;
+    let (Some(project_id), Some(task_id)) = (project_id, task_id) else {
+        return Err(RowFailure::new(format!(
+            "project {project} or task {task} of the assignment was not imported"
+        )));
+    };
+    if !billing::created_by_import(conn, org.org_id, project_id).await? {
+        return Ok(Applied::Assignment);
+    }
+    let rate = RateWrite::of("hourly_rate", assignment.hourly_rate.as_ref(), skipped);
+    billing::link_task(conn, project_id, task_id, assignment, rate).await?;
+    Ok(Applied::Assignment)
+}
+
+/// Carries Harvest's billing and currency onto a project the import created.
+/// A Horae project the import matched keeps both; a currency it prices in
+/// that differs from Harvest's is reported once here, and its entries link
+/// their tasks without Harvest's rates.
+async fn project_billing(
+    conn: &mut sqlx::PgConnection,
+    org: OrgDefaults<'_>,
+    project: &ApiProject,
+    currency: Option<&str>,
+    project_id: uuid::Uuid,
+    skipped: &mut Vec<Skipped>,
+) -> sqlx::Result<()> {
+    let mismatch = |kept: &str, currency: &str, why: &str| Skipped {
+        field: "currency",
+        reason: format!("Harvest bills the project in {currency}; Horae keeps {kept} {why}"),
+    };
+    if !billing::created_by_import(conn, org.org_id, project_id).await? {
+        if let Some(currency) = currency
+            && let Some(kept) = billing::configured_currency(conn, project_id).await?
+            && !kept.trim().eq_ignore_ascii_case(currency)
+        {
+            skipped.push(mismatch(
+                &kept,
+                currency,
+                "because the project was made in Horae",
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(currency) = currency
+        && let Some(kept) = billing::follow_client_currency(conn, project_id, currency).await?
+    {
+        skipped.push(mismatch(
+            &kept,
+            currency,
+            "because some of its time is invoiced",
+        ));
+    }
+    if let Some(billing) = ProjectBilling::of(
+        project.bill_by.as_deref(),
+        project.hourly_rate.as_ref(),
+        skipped,
+    ) && let Some(left_out) =
+        billing::apply_project_billing(conn, org.org_id, project_id, billing).await?
+    {
+        skipped.push(left_out);
+    }
+    Ok(())
+}
+
 async fn resolve_parent(
     conn: &mut sqlx::PgConnection,
     cache: &RunCache,
     org: OrgDefaults<'_>,
     shared: &HashSet<String>,
     parent: Parent<'_>,
+    skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     Ok(Applied::Parents(match parent {
-        Parent::Person(user) => return resolve_person(conn, org, shared, user).await,
+        Parent::Person(user) => return resolve_person(conn, org, shared, user, skipped).await,
+        Parent::TaskAssignment(assignment) => {
+            return resolve_task_assignment(conn, cache, org, assignment, skipped).await;
+        }
         Parent::Assignment(assignment) => {
-            return resolve_assignment(conn, cache, org, assignment).await;
+            return resolve_assignment(conn, cache, org, assignment, skipped).await;
         }
         Parent::Client(client) => vec![(
             EntityType::Client,
@@ -302,6 +432,9 @@ async fn resolve_parent(
                     project.client.id
                 )));
             }
+            // Harvest bills a project in its client's currency.
+            let currency =
+                client.map(|c| resolve::currency_or(c.currency.as_deref(), org.default_currency));
             // An embedded client name can recover a missing collection record,
             // but an ID alone must resolve existing provenance or fail visibly.
             let client = client.map(client_fields).unwrap_or(ClientFields {
@@ -323,14 +456,10 @@ async fn resolve_parent(
                 project_ends_on: project.ends_on,
                 harvest_updated_at: project.updated_at,
             };
-            let billing =
-                ProjectBilling::of(project.bill_by.as_deref(), project.hourly_rate.as_ref())?;
             let resolved_project =
                 resolve::resolve_project(conn, cache, org, resolved_client.id, &fields).await?;
-            if let Some(billing) = billing {
-                billing::apply_project_billing(conn, org.org_id, resolved_project.id, billing)
-                    .await?;
-            }
+            let project_id = resolved_project.id;
+            project_billing(conn, org, project, currency.as_deref(), project_id, skipped).await?;
             vec![
                 (EntityType::Client, resolved_client),
                 (EntityType::Project, resolved_project),

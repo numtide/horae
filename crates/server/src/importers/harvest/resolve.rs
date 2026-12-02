@@ -82,12 +82,6 @@ impl From<convert::ConvertError> for RowFailure {
     }
 }
 
-impl From<convert::MoneyError> for RowFailure {
-    fn from(e: convert::MoneyError) -> Self {
-        RowFailure::new(e.to_string())
-    }
-}
-
 /// The three cacheable parent levels. A time entry is never cached (each row is a
 /// distinct entry), so it cannot be represented here — making a stray cache write
 /// against it impossible by construction.
@@ -741,12 +735,15 @@ pub async fn ensure_project_task(
     row: &SourceRow,
 ) -> Result<(), RowFailure> {
     // A cached link must not hide a malformed rate on a later source row.
-    let rate = rate_cents(row.billable_rate.as_deref())?;
+    let mut rate = rate_cents(row.billable_rate.as_deref())?;
     if cache.project_tasks.contains(&(project_id, task_id)) {
         return Ok(());
     }
-    // Configured overrides are denominated in the project currency. Existing
-    // links ignore incoming rates, and legacy projects keep their import rules.
+    // Configured overrides are denominated in the project currency. An API
+    // row in another currency gets the link without its rate, as its project
+    // reported the difference once; a CSV row has no project record to report
+    // it, so the row fails. Existing links ignore incoming rates, and legacy
+    // projects keep their import rules.
     if rate.is_some()
         && let Some(project) = sqlx::query!(
             "SELECT p.currency, o.default_currency FROM projects p
@@ -768,9 +765,12 @@ pub async fn ensure_project_task(
             .unwrap_or(&project.default_currency)
             .eq_ignore_ascii_case(&project.currency)
     {
-        return Err(RowFailure::new(
-            "imported task rate currency differs from the configured project currency",
-        ));
+        if row.harvest_project_id.is_none() {
+            return Err(RowFailure::new(
+                "imported task rate currency differs from the configured project currency",
+            ));
+        }
+        rate = None;
     }
     sqlx::query!(
         "INSERT INTO project_tasks (project_id, task_id, billable, rate_cents, active)
@@ -1067,7 +1067,7 @@ pub async fn resolve_user(
 }
 
 /// The row's currency when it is a plausible 3-letter code, else the org default.
-fn currency_or(row_currency: Option<&str>, default: &str) -> String {
+pub(super) fn currency_or(row_currency: Option<&str>, default: &str) -> String {
     match row_currency.map(str::trim).filter(|c| c.len() == 3) {
         Some(c) => c.to_uppercase(),
         None => default.to_string(),

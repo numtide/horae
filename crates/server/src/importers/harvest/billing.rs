@@ -1,74 +1,141 @@
-//! How Harvest prices time, carried into Horae: a project's billing mode and
-//! rate, people's default and cost rates, and the rate of each person's
-//! assignment to a project. Shared by the import and the mirror.
+//! How Harvest prices time, carried into Horae: a project's billing mode,
+//! rate and currency, the rate and billability of each task on a project,
+//! people's default and cost rates, and the rate of each person's assignment
+//! to a project. Shared by the import and the mirror.
 //!
 //! | Harvest `bill_by` | `project_settings.rate_mode` | `projects.rate_cents` |
 //! |-------------------|------------------------------|-----------------------|
-//! | `Project`         | `project`                    | `hourly_rate`         |
+//! | `Project`         | `project`                    | `hourly_rate`, or 0   |
 //! | `Tasks`           | `task`                       | unchanged             |
 //! | `People`          | `person`                     | unchanged             |
-//! | `none`            | `project`                    | none                  |
+//! | `none`            | `project`                    | 0                     |
 //!
 //! `none` is Harvest's "no billable rate": the hours stay billable and carry
-//! no amount. Horae's project mode with no project rate prices them at zero;
-//! the task and person modes would fall back to the client's default rate.
+//! no amount. Horae's project mode at a zero rate prices them at zero; the task
+//! and person modes would fall back to the client's default rate. Zero rather
+//! than no rate, because the project editor requires a rate in project mode.
+//!
+//! Billing belongs to Harvest only on the projects the import created. A
+//! Horae project the import matched by code or name keeps its own.
+//!
+//! A rate Horae cannot keep exactly is left out on its own: the record it
+//! belongs to imports, and the rate is reported.
 
 use horae_core::importers::harvest::convert;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::api_source::{ApiUserAssignment, decimal};
-use super::resolve::RowFailure;
+use super::api_source::{ApiTaskAssignment, ApiUserAssignment, decimal};
+
+/// A Harvest rate in hundredths, exactly, or why Horae cannot keep it.
+pub fn rate(value: Option<&serde_json::Number>) -> Result<Option<i64>, String> {
+    value
+        .map(|value| convert::rate_exact(&decimal(value)))
+        .transpose()
+        .map_err(|error| error.to_string())
+}
+
+/// A rate to write, or the one already there when Harvest's could not be
+/// taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RateWrite {
+    Set(Option<i64>),
+    Keep,
+}
+
+/// A Harvest value the import leaves out while its record imports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub field: &'static str,
+    pub reason: String,
+}
+
+impl RateWrite {
+    /// The rate to write for a Harvest rate field; a rate Horae cannot keep
+    /// is kept out and noted in `skipped`.
+    pub fn of(
+        field: &'static str,
+        value: Option<&serde_json::Number>,
+        skipped: &mut Vec<Skipped>,
+    ) -> Self {
+        match rate(value) {
+            Ok(cents) => Self::Set(cents),
+            Err(reason) => {
+                skipped.push(Skipped { field, reason });
+                Self::Keep
+            }
+        }
+    }
+}
 
 /// A project's rate mode and, in project mode, its rate.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectBilling {
     pub rate_mode: &'static str,
-    /// Written only in project mode, where it is the rate (or none).
-    pub rate_cents: Option<i64>,
+    /// Written only in project mode.
+    pub rate: RateWrite,
 }
 
 impl ProjectBilling {
     /// What a Harvest project's `bill_by` and `hourly_rate` mean in Horae, or
-    /// `None` when the record does not say how it bills.
+    /// `None` when the record does not say how it bills or says it in a way
+    /// Horae does not know (noted in `skipped`).
     pub fn of(
         bill_by: Option<&str>,
         hourly_rate: Option<&serde_json::Number>,
-    ) -> Result<Option<Self>, RowFailure> {
-        let Some(bill_by) = bill_by else {
-            return Ok(None);
-        };
-        Ok(Some(match bill_by {
+        skipped: &mut Vec<Skipped>,
+    ) -> Option<Self> {
+        Some(match bill_by? {
             "Project" => Self {
                 rate_mode: "project",
-                rate_cents: rate(hourly_rate)?,
+                rate: match RateWrite::of("hourly_rate", hourly_rate, skipped) {
+                    RateWrite::Set(cents) => RateWrite::Set(Some(cents.unwrap_or(0))),
+                    RateWrite::Keep => RateWrite::Keep,
+                },
             },
             "Tasks" => Self {
                 rate_mode: "task",
-                rate_cents: None,
+                rate: RateWrite::Keep,
             },
             "People" => Self {
                 rate_mode: "person",
-                rate_cents: None,
+                rate: RateWrite::Keep,
             },
             "none" => Self {
                 rate_mode: "project",
-                rate_cents: None,
+                rate: RateWrite::Set(Some(0)),
             },
             other => {
-                return Err(RowFailure::new(format!(
-                    "unknown Harvest billing method {other:?}"
-                )));
+                skipped.push(Skipped {
+                    field: "bill_by",
+                    reason: format!("unknown Harvest billing method {other:?}"),
+                });
+                return None;
             }
-        }))
+        })
     }
 }
 
-/// An optional Harvest rate in hundredths, exactly.
-pub fn rate(value: Option<&serde_json::Number>) -> Result<Option<i64>, RowFailure> {
-    Ok(value
-        .map(|value| convert::rate_exact(&decimal(value)))
-        .transpose()?)
+/// Whether the import created the project. Its provenance was recorded in the
+/// transaction that inserted it, so both rows carry that transaction's
+/// `now()`; a Horae project the import matched by code or name existed before
+/// its provenance.
+pub async fn created_by_import(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project_id: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+             SELECT 1 FROM harvest_import_map m JOIN projects p ON p.id = m.horae_id
+             WHERE m.org_id = $1 AND m.harvest_entity_type = 'project' AND m.horae_id = $2
+               AND m.created_at = p.created_at
+           ) AS "created!""#,
+        org_id,
+        project_id,
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// Gives the project the rate mode (and, in project mode, the rate) Harvest
@@ -76,13 +143,14 @@ pub fn rate(value: Option<&serde_json::Number>) -> Result<Option<i64>, RowFailur
 /// organization's first administrator, with the defaults that keep what a
 /// project without settings shows: members see its reports, and an hours
 /// budget counts non-billable time. A project with settings keeps all of them
-/// but the rate mode.
+/// but the rate mode. When the organization has no administrator to own new
+/// settings, the billing is left out and returned.
 pub async fn apply_project_billing(
     conn: &mut PgConnection,
     org_id: Uuid,
     project_id: Uuid,
     billing: ProjectBilling,
-) -> Result<(), RowFailure> {
+) -> sqlx::Result<Option<Skipped>> {
     let written = sqlx::query!(
         "WITH owner AS (
            SELECT u.id FROM users u
@@ -111,32 +179,107 @@ pub async fn apply_project_billing(
         .fetch_one(&mut *conn)
         .await?
     {
-        return Err(RowFailure::new(
-            "the organization has no administrator to own the project's billing settings",
-        ));
+        return Ok(Some(Skipped {
+            field: "bill_by",
+            reason: "the organization has no administrator to own the project's billing settings"
+                .into(),
+        }));
     }
-    if billing.rate_mode == "project" {
+    if let ("project", RateWrite::Set(cents)) = (billing.rate_mode, billing.rate) {
         sqlx::query!(
             "UPDATE projects SET rate_cents = $2
              WHERE id = $1 AND rate_cents IS DISTINCT FROM $2",
             project_id,
-            billing.rate_cents,
+            cents,
         )
         .execute(&mut *conn)
         .await?;
     }
+    Ok(None)
+}
+
+/// Bills the project in its Harvest client's currency while none of its time
+/// is invoiced. Returns the currency the project keeps when it differs.
+pub async fn follow_client_currency(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    currency: &str,
+) -> sqlx::Result<Option<String>> {
+    let kept = sqlx::query_scalar!(
+        r#"WITH moved AS (
+             UPDATE projects SET currency = $2
+             WHERE id = $1 AND upper(currency) <> upper($2) AND NOT EXISTS (
+               SELECT 1 FROM time_entries WHERE project_id = $1 AND invoice_id IS NOT NULL
+             )
+             RETURNING currency
+           )
+           SELECT COALESCE((SELECT currency FROM moved), p.currency) AS "currency!"
+           FROM projects p WHERE p.id = $1"#,
+        project_id,
+        currency,
+    )
+    .fetch_one(conn)
+    .await?;
+    Ok((!kept.trim().eq_ignore_ascii_case(currency)).then_some(kept))
+}
+
+/// The currency a project with settings prices in; a project without them
+/// prices in its client's.
+pub async fn configured_currency(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+) -> sqlx::Result<Option<String>> {
+    sqlx::query_scalar!(
+        "SELECT p.currency FROM projects p JOIN project_settings ps ON ps.project_id = p.id
+         WHERE p.id = $1",
+        project_id,
+    )
+    .fetch_optional(conn)
+    .await
+}
+
+/// Links the task to the project with Harvest's billability and rate. A new
+/// link is active when the assignment and the task are; an existing one keeps
+/// its state, as an entry's link does.
+pub async fn link_task(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    task_id: Uuid,
+    assignment: &ApiTaskAssignment,
+    rate: RateWrite,
+) -> sqlx::Result<()> {
+    let (keep_rate, cents) = match rate {
+        RateWrite::Set(cents) => (false, cents),
+        RateWrite::Keep => (true, None),
+    };
+    sqlx::query!(
+        "INSERT INTO project_tasks (project_id, task_id, billable, rate_cents, active)
+         SELECT $1, $2, $3, $4, $5 AND t.active FROM tasks t WHERE t.id = $2
+         ON CONFLICT (project_id, task_id) DO UPDATE
+           SET billable = EXCLUDED.billable,
+               rate_cents = CASE WHEN $6 THEN project_tasks.rate_cents ELSE EXCLUDED.rate_cents END
+           WHERE project_tasks.billable IS DISTINCT FROM EXCLUDED.billable
+             OR (NOT $6 AND project_tasks.rate_cents IS DISTINCT FROM EXCLUDED.rate_cents)",
+        project_id,
+        task_id,
+        assignment.billable,
+        cents,
+        assignment.is_active,
+        keep_rate,
+    )
+    .execute(conn)
+    .await?;
     Ok(())
 }
 
 /// Sets the person's billable and cost rates to Harvest's, each only when
-/// Harvest has one.
+/// Harvest has one Horae can keep.
 pub async fn apply_person_rates(
     conn: &mut PgConnection,
     user_id: Uuid,
-    billable: Option<&serde_json::Number>,
-    cost: Option<&serde_json::Number>,
-) -> Result<(), RowFailure> {
-    let (billable, cost) = (rate(billable)?, rate(cost)?);
+    billable: Option<i64>,
+    cost: Option<i64>,
+) -> sqlx::Result<()> {
     if billable.is_none() && cost.is_none() {
         return Ok(());
     }
@@ -149,18 +292,18 @@ pub async fn apply_person_rates(
         billable,
         cost,
     )
-    .execute(&mut *conn)
+    .execute(conn)
     .await?;
     Ok(())
 }
 
 /// The rate of a person's assignment: its own when it does not use the
 /// person's default rates, else none, so the person's rate applies.
-pub fn assignment_rate(assignment: &ApiUserAssignment) -> Result<Option<i64>, RowFailure> {
+pub fn assignment_rate(assignment: &ApiUserAssignment, skipped: &mut Vec<Skipped>) -> RateWrite {
     if assignment.use_default_rates {
-        Ok(None)
+        RateWrite::Set(None)
     } else {
-        rate(assignment.hourly_rate.as_ref())
+        RateWrite::of("hourly_rate", assignment.hourly_rate.as_ref(), skipped)
     }
 }
 
@@ -173,12 +316,13 @@ pub enum Membership {
 }
 
 /// Makes the person a member of the project at `rate`, or sets the rate of
-/// the membership they have. `None` when nothing changed.
+/// the membership they have. A new membership whose rate is kept has none.
+/// `None` when nothing changed.
 pub async fn add_member(
     conn: &mut PgConnection,
     project_id: Uuid,
     user_id: Uuid,
-    rate: Option<i64>,
+    rate: RateWrite,
 ) -> sqlx::Result<Option<Membership>> {
     let current = sqlx::query_scalar!(
         r#"SELECT rate_cents FROM assignments WHERE project_id = $1 AND user_id = $2"#,
@@ -187,30 +331,34 @@ pub async fn add_member(
     )
     .fetch_optional(&mut *conn)
     .await?;
-    Ok(match current {
-        None => {
+    Ok(match (current, rate) {
+        (None, rate) => {
+            let cents = match rate {
+                RateWrite::Set(cents) => cents,
+                RateWrite::Keep => None,
+            };
             sqlx::query!(
                 "INSERT INTO assignments (id, project_id, user_id, rate_cents) VALUES ($1, $2, $3, $4)",
                 Uuid::now_v7(),
                 project_id,
                 user_id,
-                rate,
+                cents,
             )
             .execute(&mut *conn)
             .await?;
             Some(Membership::Added)
         }
-        Some(current) if current != rate => {
+        (Some(current), RateWrite::Set(cents)) if current != cents => {
             sqlx::query!(
                 "UPDATE assignments SET rate_cents = $3 WHERE project_id = $1 AND user_id = $2",
                 project_id,
                 user_id,
-                rate,
+                cents,
             )
             .execute(&mut *conn)
             .await?;
             Some(Membership::Rerated)
         }
-        Some(_) => None,
+        (Some(_), _) => None,
     })
 }

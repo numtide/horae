@@ -27,31 +27,49 @@ Data base host: Harvest's API v2 data host (`api.harvestapp.com/v2`).
 |---|---|---|
 | 1 | `GET /clients` | `clients` |
 | 2 | `GET /projects` | `projects` (references `client`) |
-| 3 | `GET /tasks` and `GET /task_assignments` (or per-project `GET /projects/{id}/task_assignments`) | `tasks` + `project_tasks` |
+| 3 | `GET /tasks` and `GET /task_assignments` | `tasks` + `project_tasks`: on a project the import created, each assignment, active or not, sets the link's `billable` and `rate_cents` (`hourly_rate`); a new link is active when the assignment and the task are |
 | 4 | `GET /users` | match or create each person (FR-010, superseded by spec 019); `default_hourly_rate` → `users.billable_rate_cents` and `cost_rate` → `users.cost_rate_cents`, each only when Harvest has one |
 | 5 | `GET /user_assignments` | `assignments`: active assignments only, with `rate_cents` from `hourly_rate` when `use_default_rates` is false (none otherwise); an inactive assignment removes nothing |
 | 6 | `GET /time_entries` | `time_entries` (references user/client/project/task by id) |
 
 ### Project billing
 
-A project's `bill_by` and `hourly_rate` set its rate mode (`project_settings.rate_mode`) and, when it
-bills by project, its rate (`projects.rate_cents`). Every import does this, for new and existing
-projects:
+On a project the import created, a project's `bill_by` and `hourly_rate` set its rate mode
+(`project_settings.rate_mode`) and, when it bills by project, its rate (`projects.rate_cents`).
+Every import does this, so Harvest's billing wins on re-import:
 
 | Harvest `bill_by` | `rate_mode` | `projects.rate_cents` |
 |---|---|---|
-| `Project` | `project` | `hourly_rate` |
+| `Project` | `project` | `hourly_rate` (0 when Harvest has none) |
 | `Tasks` | `task` | unchanged |
 | `People` | `person` | unchanged |
-| `none` | `project` | none |
+| `none` | `project` | 0 |
 
-`none` is Harvest's "no billable rate": hours stay billable and carry no amount. Project mode with no
-rate prices them at zero; the task and person modes would fall back to the client's default rate. A
+`none` is Harvest's "no billable rate": hours stay billable and carry no amount. Project mode at a
+zero rate prices them at zero, and the project editor, which requires a rate in project mode, still
+saves the project; the task and person modes would fall back to the client's default rate. A
 project without settings gets them with the values that keep what it showed before (members see its
 reports, an hours budget counts non-billable time, Net 30), owned by the organization's first
-administrator. A project with settings keeps all of them except the rate mode. An unknown `bill_by`
-fails the project. Rates convert exactly to hundredths: a third non-zero decimal fails the record
-instead of rounding. The CSV source has no billing method, so its projects keep the legacy precedence.
+administrator. A project with settings keeps all of them except the rate mode. The CSV source has
+no billing method, so its projects keep the legacy precedence.
+
+A Horae project the import matched by code or name, rather than created, keeps its own rate mode,
+project rate, task rates and currency. A project counts as created by the import when its
+provenance was recorded in the transaction that inserted it.
+
+**Currency.** Harvest projects have no currency: a project bills in its client's. On every import,
+a project the import created moves to its Harvest client's currency while none of its time is
+invoiced. Otherwise, and for a matched Horae project with settings (which prices in its own
+currency), a differing currency is reported once per project as a `currency` error on the project,
+and entries whose task link they create get the link without the entry's rate, which is in the
+other currency. The entries themselves import. The CSV source has no project record to report
+the difference on, so a CSV row whose rate would create such a link still fails.
+
+**Rates.** Rates convert exactly to hundredths in every currency. A rate with a third non-zero
+decimal (or an unknown `bill_by`) is left out and reported as a not-imported value of its record,
+for example `person 5 cost_rate` or `project 20 hourly_rate`. The record and its entries import,
+and the column keeps what it had (none on a new record). Currencies with three decimals (KWD, BHD,
+JOD, OMR, TND) have no rates finer than hundredths in Horae; a production account has none.
 
 Known difference: Harvest applies a person's default rate as a plain number in the project's
 currency. Horae applies it to a project with settings only when the project's currency is the

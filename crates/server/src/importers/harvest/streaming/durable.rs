@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::super::api_source::http::{ApiHttp, PageCursor};
 use super::super::api_source::{
-    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser,
-    ApiUserAssignment, EntryWindow, HarvestData, RowLookup, invoice_mark,
+    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTaskAssignment, ApiTimeEntry,
+    ApiUser, ApiUserAssignment, EntryWindow, HarvestData, RowLookup, invoice_mark,
 };
 use super::super::report::ImportReport;
 use super::super::resolve::{OrgDefaults, RunCache, preview::forget_lost_people};
@@ -44,6 +44,7 @@ enum Collection {
     Clients,
     Projects,
     Tasks,
+    TaskAssignments,
     Users,
     UserAssignments,
     Invoices,
@@ -56,6 +57,7 @@ impl Collection {
             Self::Clients => "clients",
             Self::Projects => "projects",
             Self::Tasks => "tasks",
+            Self::TaskAssignments => "task_assignments",
             Self::Users => "users",
             Self::UserAssignments => "user_assignments",
             Self::Invoices => "invoices",
@@ -67,7 +69,8 @@ impl Collection {
         match self {
             Self::Clients => Some(Self::Projects),
             Self::Projects => Some(Self::Tasks),
-            Self::Tasks => Some(Self::Users),
+            Self::Tasks => Some(Self::TaskAssignments),
+            Self::TaskAssignments => Some(Self::Users),
             Self::Users => Some(Self::UserAssignments),
             Self::UserAssignments => Some(Self::Invoices),
             Self::Invoices => Some(Self::TimeEntries),
@@ -119,6 +122,7 @@ impl Checkpoint {
         self.catalog.clients.len()
             + self.catalog.projects.len()
             + self.catalog.tasks.len()
+            + self.catalog.task_assignments.len()
             + self.catalog.users.len()
             + self.catalog.user_assignments.len()
             + self.catalog.invoices.len()
@@ -169,6 +173,7 @@ enum Rows {
     Clients(Vec<ApiClient>),
     Projects(Vec<ApiProject>),
     Tasks(Vec<ApiTask>),
+    TaskAssignments(Vec<ApiTaskAssignment>),
     Users(Vec<ApiUser>),
     UserAssignments(Vec<ApiUserAssignment>),
     Invoices(Vec<ApiInvoice>),
@@ -303,6 +308,13 @@ fn fetch(
                 pages,
                 Rows::Tasks,
             )?,
+            Collection::TaskAssignments => fetch_pages(
+                &mut http,
+                (access, account),
+                &mut download,
+                pages,
+                Rows::TaskAssignments,
+            )?,
             Collection::Users => fetch_pages(
                 &mut http,
                 (access, account),
@@ -395,6 +407,7 @@ pub(super) async fn apply(
                     Rows::Clients(rows) => checkpoint.catalog.clients.extend(rows),
                     Rows::Projects(rows) => checkpoint.catalog.projects.extend(rows),
                     Rows::Tasks(rows) => checkpoint.catalog.tasks.extend(rows),
+                    Rows::TaskAssignments(rows) => checkpoint.catalog.task_assignments.extend(rows),
                     Rows::Users(rows) => checkpoint.catalog.users.extend(rows),
                     Rows::UserAssignments(rows) => checkpoint.catalog.user_assignments.extend(rows),
                     Rows::Invoices(rows) => checkpoint.catalog.invoices.extend(rows),

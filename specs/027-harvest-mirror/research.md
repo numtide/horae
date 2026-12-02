@@ -96,12 +96,15 @@ import can never run together.
 *Update 2026-12-01:* the import now brings how each project bills
 (`importers/harvest/billing.rs`, shared with the mirror). `bill_by` becomes the project's rate mode
 (`Project` → `project` with `hourly_rate` as the project rate, `Tasks` → `task`, `People` → `person`,
-`none` → `project` with no rate), people's `default_hourly_rate` and `cost_rate` become their
-billable and cost rates, and each active user assignment becomes an `assignments` row whose rate is
-the assignment's `hourly_rate` when it does not use the default rates. With that, the person's rate
-on a project has a Horae column (`assignments.rate_cents`), and people-billed projects price as
-Harvest prices them. A project billed by project no longer needs its rate copied into its task
-rates. One difference remains for parity to classify: Horae applies a person's default rate only
+`none` → `project` at a zero rate), each task assignment sets its project task's billability and
+rate, and the project follows its client's currency while none of its time is invoiced. All of
+this applies only to projects the import created; a Horae project matched by code or name keeps
+its own. People's `default_hourly_rate` and `cost_rate` become their billable and cost rates, and
+each active user assignment becomes an `assignments` row whose rate is the assignment's
+`hourly_rate` when it does not use the default rates. With that, the person's rate on a project has
+a Horae column (`assignments.rate_cents`), and people-billed projects price as Harvest prices them.
+A project billed by project no longer needs its rate copied into its task rates. A rate Horae
+cannot keep exactly is reported and left out without failing its record. One difference remains for parity to classify: Horae applies a person's default rate only
 when the project's currency is the organization's default, while Harvest applies it as a plain
 number in any currency. No production project was affected as of 2026-12-01 (the one person-billed
 project outside the default currency has per-project rates for everyone).
