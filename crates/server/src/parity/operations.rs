@@ -191,7 +191,6 @@ async fn pattern_finding(
 
 fn rule_of(text: &str) -> anyhow::Result<Rule> {
     match text {
-        "owner_refused" => Ok(Rule::OwnerRefused),
         "approval_lock" => Ok(Rule::ApprovalLock),
         other => anyhow::bail!("unknown replay rule {other:?}"),
     }

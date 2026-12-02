@@ -49,7 +49,7 @@ pub mod time;
 pub mod time_reads;
 
 pub use actor::{Actor, Channel, OrganizationSettings};
-pub use error::{ACCOUNT_NOT_ACTIVE, OpError};
+pub use error::{ACCOUNT_NOT_ACTIVE, LOST_RACE, OpError};
 
 pub type Tx = Transaction<'static, Postgres>;
 
@@ -405,11 +405,11 @@ pub struct ReplayTx {
 pub enum ReplayAccount {
     /// As stored: an inactive person is refused as signed out.
     AsStored,
-    /// A person who has never been activated (`activated_at` is null), as
-    /// imported people are until someone activates them, is active for the
-    /// replay, with the permissions their stored profile gives them. They
-    /// will be active after the cutover, and the replay predicts how Horae
-    /// will treat them then. Anyone deactivated in Horae stays inactive.
+    /// A person the import created and nobody has activated since
+    /// (`activated_at` is null) is active for the replay, with the
+    /// permissions their stored profile gives them. They will be active after
+    /// the cutover, and the replay predicts how Horae will treat them then.
+    /// Anyone deactivated or created inactive in Horae stays inactive.
     TreatNeverActivatedAsActive,
 }
 
@@ -429,14 +429,24 @@ pub async fn begin_replay(
 }
 
 async fn mark_replay(tx: &mut Tx, caller: Caller, account: ReplayAccount) -> Result<(), OpError> {
-    sqlx::query!("SELECT set_config('horae.replay', 'on', true)")
+    // The transaction's own id, so a value that outlives it on the session
+    // never matches a later transaction (the read-only guard compares it).
+    sqlx::query!("SELECT set_config('horae.replay', txid_current()::text, true)")
         .fetch_one(&mut **tx)
         .await?;
     if account == ReplayAccount::TreatNeverActivatedAsActive {
+        // Organization before person, as Actor::load and access changes lock,
+        // so a replay cannot deadlock an administrator changing this person.
+        lock_organization(tx, caller.org_id, OrganizationLock::Shared).await?;
         // Inside this transaction only, which never commits.
+        // Only someone the import created, which inserts them with their map
+        // row at one now(); a person created in Horae stays as stored.
         sqlx::query!(
-            "UPDATE users SET active = true
-              WHERE id = $1 AND org_id = $2 AND NOT active AND activated_at IS NULL",
+            "UPDATE users u SET active = true
+              WHERE u.id = $1 AND u.org_id = $2 AND NOT u.active AND u.activated_at IS NULL
+                AND EXISTS (SELECT 1 FROM harvest_import_map m
+                             WHERE m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                               AND m.horae_id = u.id AND m.created_at = u.created_at)",
             caller.user_id,
             caller.org_id,
         )
@@ -461,7 +471,7 @@ impl ReplayTx {
 /// (spec 027, PR 6) lets a replay through, since it never commits.
 pub async fn replaying(connection: &mut PgConnection) -> Result<bool, OpError> {
     Ok(sqlx::query_scalar!(
-        "SELECT COALESCE(current_setting('horae.replay', true) = 'on', false) AS \"on!\""
+        "SELECT COALESCE(current_setting('horae.replay', true) = txid_current()::text, false) AS \"on!\""
     )
     .fetch_one(connection)
     .await?)

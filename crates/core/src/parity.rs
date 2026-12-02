@@ -49,9 +49,6 @@ pub enum Rule {
     /// An aggregate over a period that a record changed after the snapshot
     /// touches.
     Stale,
-    /// A replay refused for permission as the entry's owner: Harvest does
-    /// not say who made the change, and a manager may have made it.
-    OwnerRefused,
     /// A replay refused under Horae's approval or billing coverage, which
     /// Harvest does not have.
     ApprovalLock,
@@ -89,7 +86,6 @@ impl Rule {
             Self::DeletionPending => "deletion_pending",
             Self::InFlight => "in_flight",
             Self::Stale => "stale",
-            Self::OwnerRefused => "owner_refused",
             Self::ApprovalLock => "approval_lock",
         }
     }

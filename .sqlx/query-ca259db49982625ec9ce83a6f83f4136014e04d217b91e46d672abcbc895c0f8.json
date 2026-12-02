@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT COALESCE(current_setting('horae.replay', true) = 'on', false) AS \"on!\"",
+  "query": "SELECT COALESCE(current_setting('horae.replay', true) = txid_current()::text, false) AS \"on!\"",
   "describe": {
     "columns": [
       {
@@ -16,5 +16,5 @@
       null
     ]
   },
-  "hash": "bae80adc01f6d34e1e8e966ae1723b552da0ee9a30b5abd5e4139881e47338f4"
+  "hash": "ca259db49982625ec9ce83a6f83f4136014e04d217b91e46d672abcbc895c0f8"
 }

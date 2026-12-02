@@ -240,6 +240,11 @@ fn LatestRun(run: ParityRunSummary) -> Element {
                 p { class: "text-sm text-secondary m-0",
                     {tr.harvest_parity_rounding(run.harvest_rounding.clone(), run.horae_rounding.clone())}
                 }
+                if let Some(skipped) = run.counts.get("operations").map(|counts| counts.skipped).filter(|&skipped| skipped > 0) {
+                    p { class: "text-sm text-secondary m-0", "data-testid": "parity-skipped",
+                        {tr.harvest_parity_skipped(skipped)}
+                    }
+                }
                 if !run.not_imported.is_empty() {
                     h3 { class: "text-sm font-semibold m-0", {tr.harvest_parity_not_imported_title()} }
                     ul { class: "text-sm m-0", "data-testid": "parity-not-imported",

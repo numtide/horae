@@ -784,6 +784,10 @@ harvest-parity-different = Different
 harvest-parity-refused = Refused by { -brand }
 harvest-parity-explained = Explained
 harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
+harvest-parity-skipped = { $count ->
+    [one] 1 change was skipped instead of replayed. The download says why.
+   *[other] { $count } changes were skipped instead of replayed. The download says why for each.
+}
 harvest-parity-not-imported-title = Fields the import does not bring in yet
 harvest-parity-not-imported-row = { $entity } { $field }: { $count ->
     [one] 1 record

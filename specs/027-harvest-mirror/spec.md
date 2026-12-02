@@ -121,18 +121,19 @@ own write path.
   operations, as the entry's person, in a transaction that is always rolled back. The outcome is
   compared with what Harvest stored and kept; then the pass applies Harvest's version as before.
   Harvest stays the source of truth.
-- Scope v1 is time entries: create and update, and delete once PR 5 finds deletions. Harvest does
-  not say who made a change, so a refusal for permission as the owner is classified apart ("refused
-  for the owner; may have been made by a manager"), not as a plain difference.
+- Scope v1 is time entries: create and update, and delete once PR 5 finds deletions. A refusal for
+  permission as the owner stays unexplained: every profile grants writing one's own time, so it can
+  only mean broken permission state, which parity must surface (changed after review, 2026-12-02;
+  the first draft classified it apart).
 - The outcomes become findings of a fourth parity layer, `operations`. Each pass stores its replays;
   the next parity run turns the replays since the previous run into findings, one per pattern
   (action, outcome, refusal code, names of the differing fields), with the pattern's first and last
   sighting, its count and a sample of records. The CSV lists every replay of the run.
 - The import creates people inactive until someone activates them. Inside a replay, and only
-  there, a person who was never activated is treated as active with their stored profile: they will
-  be active after the cutover, and being active is an account state, not one of the rules observed.
-  People deactivated in Horae or inactive in Harvest are skipped, and findings say when a person
-  was treated as active (FR-049).
+  there, a person the import created and nobody activated is treated as active with their stored
+  profile: they will be active after the cutover, and being active is an account state, not one of
+  the rules observed. People deactivated or created inactive in Horae, or inactive in Harvest, are
+  skipped, and findings say when a person was treated as active (FR-049).
 - An operations finding is confirmed the first time it appears, unless its pattern is a known class.
   The two-run rule exists because a snapshot comparison can catch data in flux; a replay is one
   deterministic observation of Horae's rules against a change Harvest accepted, and it cannot be
@@ -411,9 +412,9 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
 1. **Given** an entry Harvest stores as billable on a task Horae treats as non-billable, **When** the
    pass replays it, **Then** the replay is accepted but stored differently, naming `billable` with
    both values.
-1. **Given** an entry whose person lacks permission to write their own time in Horae, **When** the
-   pass replays it, **Then** the replay is refused for the owner and classified as known
-   (`owner_refused`), not as an unexplained difference.
+1. **Given** an entry whose person lacks permission to write their own time in Horae (broken
+   permission state, since every profile grants it), **When** the pass replays it, **Then** the
+   refusal is an unexplained finding.
 1. **Given** an entry whose week has an approval in Horae, **When** Harvest's edit to it is replayed,
    **Then** the refusal is known (`approval_lock`), because Horae refuses edits in approval coverage
    and Harvest does not.
@@ -421,7 +422,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
    pattern is one unexplained finding at once, with its count, first and last sighting and sample
    records, and the CSV lists every replay behind it.
 1. **Given** a pass that changes more entries than the replay cap, **When** it runs, **Then** it
-   replays the first entries up to the cap and counts the rest as not replayed.
+   replays the first entries up to the cap and counts the rest as not replayed; skips do not count
+   against the cap.
 1. **Given** any replay, **When** it ends, **Then** no time entry, plugin event, audit entry, outbox
    row or notification it caused remains.
 
@@ -464,8 +466,12 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   its invoice link, its rate): the replay is skipped and counted, since there is no edit to replay.
 - A replay of an entry whose person the import created and nobody has activated yet (every Harvest
   person, until they are activated): the person is active inside the replay only, with their stored
-  profile, and the findings say so (FR-049). Someone deactivated in Horae, or inactive in Harvest,
-  is skipped with that reason.
+  profile, and the findings say so (FR-049). Someone deactivated or created inactive in Horae, or
+  inactive in Harvest, is skipped with that reason.
+- A replay that fails for a transient reason (a lost connection, a timeout, a serialization failure
+  or deadlock) is retried once; if it fails again it is counted as errored and raises no finding.
+- An administrator changing a person while a pass replays one of their entries: the replay takes the
+  organization before the person, as access changes do, so it waits instead of deadlocking.
 - A running timer or an entry whose parent the pass has not mirrored yet: deferred by the pass and
   not replayed until it is applied.
 
@@ -670,31 +676,37 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
 - **FR-044**: Each replay MUST end in one outcome: accepted and equal; accepted but stored
   differently, naming each differing field (project, task, date, minutes after Horae's
   normalization, billable, notes) with both values; refused, with the `OpError` kind and message; or
-  skipped, with the reason (the person has no Horae account, was deactivated in Horae, or is
-  inactive in Harvest; only fields the operation does not edit changed).
-- **FR-045**: A refusal for permission (`Forbidden`, or a signed-out owner) MUST be classified as the
-  known rule `owner_refused`, because Harvest does not say who made the change. A refusal by a Horae
-  rule that Harvest does not have MUST be classified by a known rule named in the contract
-  (contracts/parity.md, Operations layer). Any other refusal or difference stays unexplained.
+  skipped, with the reason (the person has no Horae account, is inactive in Horae or in Harvest, or
+  stopped being active before the replay; only fields the operation does not edit changed). A
+  replay that fails for a transient reason MUST be retried once, and otherwise counted as errored,
+  never stored as a finding.
+- **FR-045**: A refusal by a Horae rule that Harvest does not have MUST be classified by a known rule
+  named in the contract (contracts/parity.md, Operations layer). Any other refusal or difference,
+  including a refusal for permission as the owner, stays unexplained.
 - **FR-046**: A pass MUST replay at most a fixed number of entries (500) and count the rest as not
-  replayed, and MUST store each replay with its pattern, outcome, ids and values for the next parity
-  run. The pass's report MUST count the outcomes.
+  replayed; only replays that run the operation count against the cap, not skips. It MUST store each
+  replay with its pattern, outcome, ids and values for the next parity run. The pass's report MUST count the outcomes, and the mirror's status MUST say when a pass last
+  hit the cap.
 - **FR-047**: Each parity run MUST take every replay stored since the previous run into a fourth
   layer, `operations`: one finding per pattern (action, outcome, refusal code, names of the differing
   fields) with its first and last sighting, its number of replays and a sample of records. A
   non-known operations finding MUST count as unexplained the first time it appears (the two-run rule
   of FR-032 does not apply: a replay is one deterministic observation, not data in flux). The CSV
-  MUST list every replay of the run, one row per differing field.
-- **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs report` and the CSV, like the other layers.
+  MUST list every replay of the run that was not equal, one row per differing field, and each
+  skipped replay with its reason.
+- **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs report` and the CSV, like the other layers. The panel MUST show how many replays were skipped
+  without adding a column for them.
 - **FR-049**: The import creates Harvest's people inactive in Horae, and they become active when
-  someone activates them. A replay MUST treat a person who has never been activated
-  (`users.activated_at` is null) and whom Harvest has active as active, with the permissions of
+  someone activates them. A replay MUST treat a person the import created, who has never been
+  activated (`users.activated_at` is null) and whom Harvest has active as active, with the
+  permissions of
   their stored profile, because the replay predicts how Horae will treat them after the cutover,
   when they will be active. Being active is an account state, not one of the rules the replay
   observes. This MUST happen only inside a replay context, by changing the person within the
   replay's own transaction, never for a session or a pooled connection; a transaction after a
-  replay MUST still refuse the person. Someone deactivated in Horae, or inactive in Harvest, MUST
-  be skipped with that reason (counted, no finding). Every replay that treated its person as
+  replay MUST still refuse the person. Someone deactivated or created inactive in Horae, or
+  inactive in Harvest, MUST be skipped with that reason (counted, no finding). The replay MUST lock
+  the organization before the person, in the order access changes use. Every replay that treated its person as
   active MUST record it, and its findings group apart and say so (decided with the maintainer,
   2026-12-01).
 

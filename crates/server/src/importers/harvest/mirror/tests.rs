@@ -825,7 +825,9 @@ async fn a_validation_refusal_stays_unexplained(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn a_permission_refusal_is_the_owners(pool: PgPool) {
+async fn a_permission_refusal_as_the_owner_stays_unexplained(pool: PgPool) {
+    // Every valid profile grants writing one's own time, so only broken
+    // permission state gets here: exactly what parity should surface.
     let (org, harvest, server) = mirrored(&pool).await;
     let dana = dana(&pool, &org).await;
     sqlx::query!(
@@ -844,7 +846,7 @@ async fn a_permission_refusal_is_the_owners(pool: PgPool) {
     let stored = last_replay(&pool, &org).await;
     assert_eq!(
         (stored.outcome.as_str(), stored.rule.as_deref()),
-        ("refused", Some("owner_refused"))
+        ("refused", None)
     );
     assert!(stored.code.unwrap().starts_with("forbidden: "));
 }
@@ -912,8 +914,35 @@ async fn a_person_deactivated_in_horae_is_skipped(pool: PgPool) {
     edited_entry(&harvest, true);
     assert_eq!(
         skipped_because(&pool, &org, &server).await.as_deref(),
-        Some("person deactivated in Horae")
+        Some("person inactive in Horae")
     );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_person_the_import_matched_but_did_not_create_is_not_treated_as_active(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    // Created inactive in Horae before the import matched her by email.
+    sqlx::query!(
+        "UPDATE users SET created_at = created_at - interval '1 day' WHERE id = $1",
+        dana
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    edited_entry(&harvest, true);
+    assert_eq!(
+        skipped_because(&pool, &org, &server).await.as_deref(),
+        Some("person inactive in Horae")
+    );
+    // begin_replay keeps her as stored too.
+    let replay = crate::ops::begin_replay(
+        &pool,
+        crate::ops::Caller::session(org.id, dana),
+        crate::ops::ReplayAccount::TreatNeverActivatedAsActive,
+    )
+    .await;
+    assert_eq!(replay.err(), Some(crate::ops::OpError::unauthenticated()));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -937,25 +966,56 @@ async fn entries_past_the_cap_are_counted_not_replayed(pool: PgPool) {
         equal: replay::CAP,
         ..ReplayCounts::default()
     };
+    replay::page(
+        &pool,
+        org.id,
+        None,
+        std::slice::from_ref(&entry),
+        &mut counts,
+    )
+    .await
+    .unwrap();
+    assert_eq!(counts.not_replayed, 1);
+    assert_eq!(replays(&pool, &org).await.len(), before);
+
+    // Skips cost no transaction, so they leave the cap alone.
+    let mut counts = ReplayCounts {
+        skipped: replay::CAP,
+        ..ReplayCounts::default()
+    };
     replay::page(&pool, org.id, None, &[entry], &mut counts)
         .await
         .unwrap();
-    assert_eq!(counts.not_replayed, 1);
-    assert_eq!(replays(&pool, &org).await.len(), before);
+    assert_eq!(counts.not_replayed, 0);
+    assert_eq!(replays(&pool, &org).await.len(), before + 1);
 }
 
-/// Every table a time write, its events or its notifications could reach.
-async fn footprint(pool: &PgPool) -> [i64; 4] {
+/// Every table a time write, its events or its notifications could reach,
+/// and the person's row, which the replay activates in its transaction.
+async fn footprint(pool: &PgPool, person: Uuid) -> ([i64; 5], String) {
     let row = sqlx::query!(
         r#"SELECT (SELECT count(*) FROM time_entries) AS "entries!",
                   (SELECT count(*) FROM audit_log) AS "audit!",
                   (SELECT count(*) FROM horae_outbox) AS "outbox!",
-                  (SELECT count(*) FROM project_budget_notifications) AS "notifications!""#
+                  (SELECT count(*) FROM project_budget_notifications) AS "notifications!",
+                  (SELECT count(*) FROM harvest_import_map) AS "map!",
+                  (SELECT format('%s %s %s', active, updated_at, activated_at)
+                     FROM users WHERE id = $1) AS "person!""#,
+        person
     )
     .fetch_one(pool)
     .await
     .unwrap();
-    [row.entries, row.audit, row.outbox, row.notifications]
+    (
+        [
+            row.entries,
+            row.audit,
+            row.outbox,
+            row.notifications,
+            row.map,
+        ],
+        row.person,
+    )
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -974,9 +1034,15 @@ async fn a_replay_leaves_nothing_behind(pool: PgPool) {
     .await
     .map(|row| (row.project_id, row.task_id))
     .unwrap();
-    let before = footprint(&pool).await;
+    let before = footprint(&pool, dana).await;
     let caller = crate::ops::Caller::session(org.id, dana);
     let signed_out = Some(crate::ops::OpError::unauthenticated());
+    // One connection, so every transaction below reuses the replay's.
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
 
     // As stored, a never-activated person is refused, replay or not.
     let as_stored =
@@ -1014,7 +1080,7 @@ async fn a_replay_leaves_nothing_behind(pool: PgPool) {
     assert_eq!(done.events.len(), 1);
     replay.finish().await;
 
-    assert_eq!(footprint(&pool).await, before);
+    assert_eq!(footprint(&pool, dana).await, before);
     // Outside the replay she is as the import left her, and refused.
     let (active, activated) = sqlx::query!(
         "SELECT active, activated_at IS NOT NULL AS \"activated!\" FROM users WHERE id = $1",
@@ -1031,6 +1097,66 @@ async fn a_replay_leaves_nothing_behind(pool: PgPool) {
         .await
         .unwrap();
     assert!(!crate::ops::replaying(&mut write.tx).await.unwrap());
+    // A value naming another transaction, as one left on the session would.
+    sqlx::query!("SELECT set_config('horae.replay', (txid_current() - 1)::text, true)")
+        .fetch_one(&mut *write.tx)
+        .await
+        .unwrap();
+    assert!(!crate::ops::replaying(&mut write.tx).await.unwrap());
+}
+
+/// An administrator changes an imported person while a pass replays one of
+/// her entries. Both take the organization before the person, so the replay
+/// waits instead of deadlocking the administrator's request.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_replay_waits_behind_an_access_change_instead_of_deadlocking(pool: PgPool) {
+    let (org, _, _) = mirrored(&pool).await;
+    let dana = dana(&pool, &org).await;
+    let mut access = pool.begin().await.unwrap();
+    crate::db::lock_organization(
+        &mut access,
+        org.id,
+        crate::db::OrganizationLock::AccessChange,
+    )
+    .await
+    .unwrap();
+    let replay = tokio::spawn({
+        let pool = pool.clone();
+        let caller = crate::ops::Caller::session(org.id, dana);
+        async move {
+            let replay = crate::ops::begin_replay(
+                &pool,
+                caller,
+                crate::ops::ReplayAccount::TreatNeverActivatedAsActive,
+            )
+            .await
+            .unwrap();
+            replay.finish().await;
+        }
+    });
+    // Until the replay is blocked on a lock.
+    let mut waiting = 0;
+    for _ in 0..200 {
+        waiting = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "n!" FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'"#
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if waiting > 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    assert_eq!(waiting, 1);
+    // The access change then writes the person, as ops::people does.
+    sqlx::query!("UPDATE users SET name = name WHERE id = $1", dana)
+        .execute(&mut *access)
+        .await
+        .unwrap();
+    access.commit().await.unwrap();
+    replay.await.unwrap();
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -1046,4 +1172,73 @@ async fn a_deactivated_person_stays_refused_inside_a_replay(pool: PgPool) {
     )
     .await;
     assert_eq!(replay.err(), Some(crate::ops::OpError::unauthenticated()));
+}
+
+/// Migration 0022 marks as activated everyone with a trace of having been
+/// active, and everyone the import did not create; only an imported person
+/// nobody activated stays never activated (research R-12).
+#[sqlx::test(migrations = false)]
+async fn the_migration_leaves_only_untouched_imported_people_never_activated(pool: PgPool) {
+    let at = crate::db::MIGRATOR
+        .iter()
+        .position(|migration| migration.description == "harvest operation replays")
+        .expect("migration 0022");
+    let (before, replays) = crate::db::MIGRATOR.migrations.split_at(at);
+    for migration in before {
+        sqlx::raw_sql(&migration.sql).execute(&pool).await.unwrap();
+    }
+    let org = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO organizations (id, name) VALUES ($1, 'Backfill')",
+        org
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // (name, OIDC binding, map row created this long after the person)
+    let people = [
+        ("imported", false, Some(Duration::zero())),
+        ("imported and signed in", true, Some(Duration::zero())),
+        ("matched by email", false, Some(Duration::days(1))),
+        ("created inactive in Horae", false, None),
+    ];
+    for (index, (name, bound, mapped_after)) in people.into_iter().enumerate() {
+        let id = Uuid::now_v7();
+        let subject = bound.then(|| format!("subject-{index}"));
+        sqlx::query!(
+            "INSERT INTO users (id, org_id, email, name, active, oidc_subject)
+             VALUES ($1, $2, $3, $4, false, $5)",
+            id,
+            org,
+            format!("{index}@example.com"),
+            name,
+            subject,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        if let Some(after) = mapped_after {
+            sqlx::query!(
+                "INSERT INTO harvest_import_map
+                   (org_id, harvest_entity_type, harvest_import_id, horae_id, created_at)
+                 SELECT $1, 'person', $2, id, created_at + $4 FROM users WHERE id = $3",
+                org,
+                index as i64 + 1,
+                id,
+                sqlx::postgres::types::PgInterval::try_from(after).unwrap(),
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    }
+    sqlx::raw_sql(&replays[0].sql).execute(&pool).await.unwrap();
+    let never: Vec<String> = sqlx::query_scalar!(
+        "SELECT name FROM users WHERE org_id = $1 AND activated_at IS NULL",
+        org
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(never, ["imported"]);
 }

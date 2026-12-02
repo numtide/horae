@@ -209,7 +209,7 @@ findings (90 days).
 | `replayed_at` | timestamptz | |
 | `action` | text | `create`, `update`, `delete`; `CHECK` |
 | `outcome` | text | `equal`, `different`, `refused`, `skipped`; `CHECK` |
-| `rule` | text, null | A known class: `owner_refused`, `approval_lock` |
+| `rule` | text, null | A known class: `approval_lock` |
 | `code` | text, null | For a refusal, the `OpError` kind and message (`conflict: …`); for a skip, its reason |
 | `harvest_id` | bigint | The Harvest time entry |
 | `horae_id` | uuid, null | The Horae entry, for an update or a delete |
@@ -223,10 +223,15 @@ first sighting. Migration `0022_harvest_operation_replays.sql` (the next free nu
 which also widens the findings' checks below and adds `users.activated_at`.
 
 `users.activated_at` (timestamptz, null): when the person was first active. A trigger sets it
-whenever `active` becomes true and it is still null; the migration sets it to `created_at` for
-everyone active then. The import creates Harvest's people inactive, so it stays null until someone
-activates them, which is how a replay tells a person never activated from one deactivated in Horae
-(FR-049). A person activated and deactivated before this migration reads as never activated.
+whenever `active` becomes true and it is still null. The import creates Harvest's people inactive,
+so it stays null until someone activates them, which is how a replay tells a person never activated
+from one deactivated in Horae (FR-049). No row records an activation, so the migration sets it to
+`created_at` for everyone with a trace of having been active (active now, an OIDC binding, an API
+token, an OAuth grant, an audit entry or an approval of theirs) and for everyone the import did not
+create (no `harvest_import_map` person row with the same `created_at`, since the import inserts the
+person and that row in one transaction). The one case it cannot see: a person the import created
+whom an administrator activated and deactivated before the migration, and who never signed in,
+made a token, approved or acted. A replay treats them as active.
 
 ### `harvest_parity_findings` (PR 7)
 
@@ -247,8 +252,7 @@ activates them, which is how a replay tells a person never activated from one de
 | `confirmed` | boolean | The fingerprint was in the previous completed run |
 | `first_seen_run_id` | uuid | |
 
-PR 11 adds the layer `operations`, the class `refused` and the rules `owner_refused` and
-`approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
+PR 11 adds the layer `operations`, the class `refused` and the rule `approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
 and `aggregate_key` is:
 
 ```text

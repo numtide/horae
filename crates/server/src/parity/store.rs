@@ -258,9 +258,14 @@ pub(super) async fn retain(pool: &PgPool) -> anyhow::Result<()> {
     )
     .execute(pool)
     .await?;
-    // Unclaimed ones too: a mirror whose parity never runs keeps 90 days.
+    // Claimed replays go with their run's findings, which the CSV lists them
+    // under; unclaimed ones after 90 days, for a mirror whose parity never runs.
     sqlx::query!(
-        "DELETE FROM harvest_operation_replays WHERE replayed_at < now() - interval '90 days'"
+        r#"DELETE FROM harvest_operation_replays o
+            WHERE CASE WHEN o.run_id IS NULL THEN o.replayed_at < now() - interval '90 days'
+                       ELSE EXISTS (SELECT 1 FROM harvest_parity_runs r
+                                     WHERE r.id = o.run_id
+                                       AND r.started_at < now() - interval '90 days') END"#
     )
     .execute(pool)
     .await?;
@@ -360,6 +365,33 @@ pub async fn findings_per_record(
             fields: serde_json::from_value(row.fields)?,
             confirmed: row.confirmed,
             first_seen_run_id: row.first_seen_run_id,
+        });
+    }
+    // Skipped replays raise no finding; the CSV still names each one and why.
+    let skipped = sqlx::query!(
+        r#"SELECT id, harvest_id, horae_id,
+                  jsonb_build_object('action', action, 'outcome', outcome, 'code', code) AS "aggregate_key!"
+             FROM harvest_operation_replays
+            WHERE org_id = $1 AND run_id = $2 AND outcome = 'skipped'
+            ORDER BY replayed_at, id"#,
+        org_id,
+        run_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in skipped {
+        findings.push(ParityFinding {
+            id: row.id,
+            layer: Layer::Operations.as_str().to_owned(),
+            entity: "time_entry".to_owned(),
+            harvest_id: Some(row.harvest_id),
+            horae_id: row.horae_id,
+            aggregate_key: Some(row.aggregate_key),
+            class: "skipped".to_owned(),
+            rule: None,
+            fields: Vec::new(),
+            confirmed: false,
+            first_seen_run_id: run_id,
         });
     }
     Ok(findings)

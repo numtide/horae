@@ -1,6 +1,9 @@
 /// What a signed-out session is told, here and before any transaction.
 pub const ACCOUNT_NOT_ACTIVE: &str = "Account is not active";
 
+/// A serialization failure or deadlock: retrying the same request can succeed.
+pub const LOST_RACE: &str = "The record changed while saving. Reload and try again.";
+
 /// Why an operation did not complete, independent of any wire format. Each
 /// adapter maps it: server functions to `ServerFnError` status codes, HTTP
 /// adapters to their own responses.
@@ -136,7 +139,7 @@ impl From<sqlx::Error> for OpError {
         // Serialization failures and deadlocks are a lost race, not a fault:
         // the same request can succeed when retried.
         if matches!(code.as_deref(), Some("40001" | "40P01")) {
-            return Self::conflict("The record changed while saving. Reload and try again.");
+            return Self::conflict(LOST_RACE);
         }
         tracing::error!(%error, "Operation storage failed");
         Self::Internal("Could not complete the request. Please retry.".into())

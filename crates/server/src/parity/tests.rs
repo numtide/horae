@@ -791,15 +791,16 @@ async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
     }
     let billable = [FieldDiff::new("billable", "true", "false")];
     stage(&pool, org, 4, "different", None, None, &billable).await;
-    let forbidden = [FieldDiff::new("outcome", "accepted", "forbidden: No")];
+    let locked = format!("conflict: {}", crate::ops::time::APPROVAL_COVERAGE);
+    let lock = [FieldDiff::new("outcome", "accepted", &locked)];
     stage(
         &pool,
         org,
         5,
         "refused",
-        Some(Rule::OwnerRefused),
-        Some("forbidden: No"),
-        &forbidden,
+        Some(Rule::ApprovalLock),
+        Some(&locked),
+        &lock,
     )
     .await;
     stage(&pool, org, 6, "equal", None, None, &[]).await;
@@ -829,7 +830,7 @@ async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
         ),
         (1, 1, 3, 1)
     );
-    assert_eq!(counts.known.get("owner_refused"), Some(&1));
+    assert_eq!(counts.known.get("approval_lock"), Some(&1));
     // Two unexplained patterns at once: no second run needed.
     assert_eq!((summary.unexplained, summary.pending), (2, 0));
 
@@ -843,19 +844,25 @@ async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
     assert_eq!(key["treated_as_active"], true);
     assert_eq!(key["sample"].as_array().unwrap().len(), 3);
     let known = find(&findings, "time_entry", |f| f.class == "known");
-    assert_eq!(class(known), ("known", Some("owner_refused")));
+    assert_eq!(class(known), ("known", Some("approval_lock")));
     assert!(!known.confirmed);
     let different = find(&findings, "time_entry", |f| f.class == "different");
     assert_eq!(field(different, "billable"), ("true", "false"));
 
-    // The CSV lists each replay behind a pattern.
+    // The CSV lists each replay behind a pattern, and each skipped one with why.
     let mut conn = pool.acquire().await.unwrap();
     let rows = store::findings_per_record(&mut conn, org, run_id)
         .await
         .unwrap();
     let mut ids: Vec<_> = rows.iter().filter_map(|row| row.harvest_id).collect();
     ids.sort_unstable();
-    assert_eq!(ids, [1, 2, 3, 4, 5]);
+    assert_eq!(ids, [1, 2, 3, 4, 5, 7]);
+    let skipped = rows.iter().find(|row| row.class == "skipped").unwrap();
+    assert_eq!(skipped.harvest_id, Some(7));
+    assert_eq!(
+        skipped.aggregate_key.as_ref().unwrap()["code"],
+        "nothing the operation edits changed"
+    );
     assert!(
         rows.iter()
             .all(|row| row.aggregate_key.as_ref().unwrap().get("sample").is_none())

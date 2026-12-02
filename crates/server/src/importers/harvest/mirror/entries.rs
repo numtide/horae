@@ -38,7 +38,9 @@ impl Pass<'_> {
         let mut fetch = self.harvest.fetch::<ApiTimeEntry>("time_entries", since)?;
         while let Some(page) = fetch.pages.recv().await {
             // Read outside the page's transaction: the import lock keeps any
-            // other writer of Harvest data out meanwhile.
+            // other writer of Harvest data out meanwhile. Horae's own access
+            // changes are not excluded, but these are id lookups that the
+            // page's transaction checks again under its locks.
             let parents = parents(&mut *self.conn, self.org_id, &page)
                 .await
                 .map_err(anyhow::Error::from)?;

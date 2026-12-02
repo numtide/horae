@@ -104,7 +104,7 @@ rates are not compared.
   - `stale`: an aggregate whose period contains a day touched by a record in flight, by a record
     deleted after the snapshot, or by a project, client, task or person changed after it (moving
     a project to another client moves only the project);
-  - `owner_refused` and `approval_lock` (operations layer only): see Operations layer.
+  - `approval_lock` (operations layer only): see Operations layer.
 
 Rules are applied in that order; the first that matches wins. A finding is `confirmed` when its
 fingerprint was in the previous completed run, or, in the operations layer, from its first run.
@@ -115,7 +115,8 @@ Unexplained = confirmed and not `known`; pending = first seen and not `known`.
 The fourth layer holds the mirror's replays of time entries through Horae's own operations
 (research R-12). It is empty while the mirror is off.
 
-Each pass replays every time entry it is about to create or update (at most 500 per pass) through
+Each pass replays every time entry it is about to create or update (at most 500 replays that run
+the operation per pass; skips do not count) through
 `ops::time::apply` as the entry's person, in a `ReplayTx` that always rolls back, and stores one
 `harvest_operation_replays` row per replay. A parity run claims every row no run has taken yet, in
 the same transaction that stores its findings, so a failed run leaves them for the next one.
@@ -126,8 +127,12 @@ Outcomes, by replay:
 | --- | --- | --- |
 | `equal` | Accepted, and the saved entry has Harvest's project, task, date, minutes, billable and notes | `equal` |
 | `different` | Accepted, and one of those fields differs; `fields` names each with both values | `different` |
-| `refused` | The operation returned an `OpError`; `code` is its kind and message | `refused` |
-| `skipped` | No Horae person for the entry, the person was deactivated in Horae or is inactive in Harvest, or only fields the operation does not edit changed | `skipped` |
+| `refused` | The operation returned an `OpError` other than a transient one; `code` is its kind and message | `refused` |
+| `skipped` | No Horae person for the entry, the person is inactive in Horae (deactivated, or created inactive there) or in Harvest, the account stopped being active before the replay (`Unauthenticated`), or only fields the operation does not edit changed | `skipped` |
+
+A transient failure (`Internal`, from a lost connection or a timeout, or the lost-race conflict
+from a serialization failure or deadlock) is retried once. If it fails again, the pass counts it as
+`errored` and stores no row, so it never becomes a finding.
 
 A person the import created and nobody has activated yet replays as active, with their stored
 profile, inside the replay only (FR-049). The replay records `treated_as_active`, and the pattern
@@ -139,8 +144,6 @@ Rates are not compared: the operation never sets one (research R-12).
 
 Known classes (`known`, with the rule), decided by reading `ops::time`:
 
-- `owner_refused`: `Forbidden` or `Unauthenticated`. The replay runs as the entry's person, and
-  Harvest does not say who made the change; a manager or administrator may have made it.
 - `approval_lock`: the conflict "Approval or billing coverage requires the approval editing
   integration". Horae refuses any edit while an approval covers the day or the entry is submitted,
   approved or invoiced; Harvest lets approvers edit submitted time, and unlocks an entry when its
@@ -150,7 +153,10 @@ Deliberately unexplained: "cannot currently track this project/task" (archived p
 task, an inactive task on the project, no assignment, a restricted task), the daily limit, a
 `billable` stored differently, minutes clamped at midnight, and anything else. Harvest has the same
 rules for the first two, and the mirror copies what decides the third, so each points at something
-to look at.
+to look at. A `Forbidden` as the owner stays unexplained too: every valid profile grants writing
+one's own time (`MEMBER_FLOOR`), so it means broken permission state, which would stop the person
+tracking any time after the cutover. What a manager may do and the owner may not comes back as
+the "cannot currently track" conflict.
 
 Findings: one per pattern per run. The pattern is the SHA-256 of action, outcome, rule, code,
 `treated_as_active` and the names of the differing fields, and it is the finding's fingerprint. The
@@ -171,7 +177,12 @@ rule); the run's `unexplained` and `pending` count findings, so a pattern counts
 
 In the CSV, an `operations` finding becomes one row per replay of its pattern in the run (one per
 differing field), with that replay's `harvest_id` and `horae_id`, the pattern's `aggregate_key`
-without its sample, and the finding's class, rule and confirmation.
+without its sample, and the finding's class, rule and confirmation. Each skipped replay is one more
+row with class `skipped`, no rule, `confirmed` false, no field columns and `aggregate_key`
+`{"action", "outcome": "skipped", "code": reason}`. Equal replays are counted only.
+
+The panel shows the skipped count as a line under the run's table ("N changes were skipped instead
+of replayed"), not as a column, so the table keeps its width on phones.
 
 ## Months compared
 

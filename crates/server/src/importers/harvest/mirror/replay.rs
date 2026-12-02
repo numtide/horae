@@ -43,22 +43,28 @@ struct Mapped {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Account {
     Active,
-    /// Imported and never activated, and active in Harvest: active for the
-    /// replay only.
+    /// Created by the import, never activated, and active in Harvest: active
+    /// for the replay only.
     NeverActivated,
-    DeactivatedInHorae,
+    /// Deactivated in Horae, or created there inactive.
+    InactiveInHorae,
     /// Never activated, and Harvest does not have them active either: the
     /// mirror records Harvest's flag only where it differs from Horae's.
     InactiveInHarvest,
 }
 
 impl Account {
-    fn of(active: bool, ever_activated: bool, active_in_harvest: bool) -> Self {
-        match (active, ever_activated, active_in_harvest) {
-            (true, _, _) => Self::Active,
-            (false, true, _) => Self::DeactivatedInHorae,
-            (false, false, true) => Self::NeverActivated,
-            (false, false, false) => Self::InactiveInHarvest,
+    fn of(
+        active: bool,
+        ever_activated: bool,
+        import_created: bool,
+        active_in_harvest: bool,
+    ) -> Self {
+        match (active, ever_activated, import_created, active_in_harvest) {
+            (true, ..) => Self::Active,
+            (false, true, ..) | (false, false, false, _) => Self::InactiveInHorae,
+            (false, false, true, true) => Self::NeverActivated,
+            (false, false, true, false) => Self::InactiveInHarvest,
         }
     }
 }
@@ -112,33 +118,50 @@ pub(super) async fn page(
     counts: &mut ReplayCounts,
 ) -> anyhow::Result<()> {
     for entry in entries {
-        let replayed = counts.equal + counts.different + counts.refused + counts.skipped;
-        if replayed >= CAP {
+        // Skips cost a read or two, so only replays that ran count.
+        if counts.ran() >= CAP {
             counts.not_replayed += 1;
             continue;
         }
-        let mapped = mapped(pool, org_id, entry).await?;
-        let action = if mapped.entry.is_some() {
-            "update"
-        } else {
-            "create"
-        };
-        let outcome = replay(pool, org_id, entry, &mapped).await?;
-        match &outcome {
-            Outcome::Equal => counts.equal += 1,
-            Outcome::Different(_) => counts.different += 1,
-            Outcome::Refused { .. } => counts.refused += 1,
-            Outcome::Skipped(_) => counts.skipped += 1,
+        // The replay only observes: its failure must not stop the pass that
+        // applies Harvest's data, and it raises no finding.
+        if let Err(error) = replay_one(pool, org_id, pass_job_id, entry, counts).await {
+            tracing::warn!(%error, harvest_id = entry.id, "Replaying a Harvest time entry failed");
+            counts.errored += 1;
         }
-        let treated_as_active =
-            mapped.account == Account::NeverActivated && !matches!(outcome, Outcome::Skipped(_));
-        let replayed = Replayed {
-            harvest_id: entry.id,
-            action,
-            treated_as_active,
-        };
-        store(pool, org_id, pass_job_id, &mapped, replayed, outcome).await?;
     }
+    Ok(())
+}
+
+async fn replay_one(
+    pool: &PgPool,
+    org_id: Uuid,
+    pass_job_id: Option<Uuid>,
+    entry: &ApiTimeEntry,
+    counts: &mut ReplayCounts,
+) -> anyhow::Result<()> {
+    let mapped = mapped(pool, org_id, entry).await?;
+    let action = if mapped.entry.is_some() {
+        "update"
+    } else {
+        "create"
+    };
+    let outcome = replay(pool, org_id, entry, &mapped).await?;
+    let tally = match &outcome {
+        Outcome::Equal => &mut counts.equal,
+        Outcome::Different(_) => &mut counts.different,
+        Outcome::Refused { .. } => &mut counts.refused,
+        Outcome::Skipped(_) => &mut counts.skipped,
+    };
+    let treated_as_active =
+        mapped.account == Account::NeverActivated && !matches!(outcome, Outcome::Skipped(_));
+    let replayed = Replayed {
+        harvest_id: entry.id,
+        action,
+        treated_as_active,
+    };
+    store(pool, org_id, pass_job_id, &mapped, replayed, outcome).await?;
+    *tally += 1;
     Ok(())
 }
 
@@ -156,6 +179,8 @@ async fn mapped(pool: &PgPool, org_id: Uuid, entry: &ApiTimeEntry) -> sqlx::Resu
                WHERE m.org_id = $1 AND m.harvest_entity_type = 'time_entry'
                  AND m.harvest_import_id = $5) AS "entry?",
              u.active AS "active?", u.activated_at IS NOT NULL AS "ever_activated?",
+             -- The import inserts the person and the map row at one now().
+             pm.created_at = u.created_at AS "import_created?",
              EXISTS (SELECT 1 FROM harvest_mirror_differences d
                       WHERE d.org_id = $1 AND d.kind = 'active' AND d.harvest_id = $2
                         AND d.harvest_value = 'true') AS "active_in_harvest!"
@@ -180,6 +205,7 @@ async fn mapped(pool: &PgPool, org_id: Uuid, entry: &ApiTimeEntry) -> sqlx::Resu
         account: Account::of(
             row.active.unwrap_or(false),
             row.ever_activated.unwrap_or(false),
+            row.import_created.unwrap_or(false),
             row.active_in_harvest,
         ),
     })
@@ -220,27 +246,54 @@ async fn replay(
     let account = match mapped.account {
         Account::Active => ReplayAccount::AsStored,
         Account::NeverActivated => ReplayAccount::TreatNeverActivatedAsActive,
-        Account::DeactivatedInHorae => return Ok(Outcome::Skipped("person deactivated in Horae")),
+        Account::InactiveInHorae => return Ok(Outcome::Skipped("person inactive in Horae")),
         Account::InactiveInHarvest => return Ok(Outcome::Skipped("person inactive in Harvest")),
     };
     let caller = Caller::session(org_id, person);
+    let mut saved = attempt(pool, caller, account, mapped.entry, &harvest).await?;
+    if saved.as_ref().is_err_and(transient) {
+        saved = attempt(pool, caller, account, mapped.entry, &harvest).await?;
+    }
+    Ok(match saved {
+        Err(error) if transient(&error) => anyhow::bail!("failed twice: {error}"),
+        Err(error) => outcome_of(&error),
+        Ok(saved) => {
+            let fields = harvest.diff(&saved);
+            if fields.is_empty() {
+                Outcome::Equal
+            } else {
+                Outcome::Different(fields)
+            }
+        }
+    })
+}
+
+/// Runs the operation once in a [`ReplayTx`](ops::ReplayTx), and returns what
+/// it saved or why it refused.
+async fn attempt(
+    pool: &PgPool,
+    caller: Caller,
+    account: ReplayAccount,
+    entry: Option<Uuid>,
+    harvest: &Editable,
+) -> anyhow::Result<Result<Editable, OpError>> {
     let mut replay = match ops::begin_replay(pool, caller, account).await {
         Ok(replay) => replay,
-        Err(error) => return Ok(refused(&error)),
+        Err(error) => return Ok(Err(error)),
     };
     let (tx, actor) = replay.parts();
     let context = TimesheetWriteContext {
         expected_requester: actor.requester(),
-        subject_id: person,
+        subject_id: caller.user_id,
     };
-    let result = match mapped.entry {
+    let result = match entry {
         None => {
             let command = TimesheetCommand::Create {
                 entry: TimesheetEntryInput {
-                    project_id: project,
-                    task_id: task,
+                    project_id: harvest.project,
+                    task_id: harvest.task,
                     spent_date: harvest.date,
-                    minutes,
+                    minutes: harvest.minutes,
                     notes: harvest.notes.clone(),
                     billable: harvest.billable,
                     start_minute: None,
@@ -250,10 +303,10 @@ async fn replay(
         }
         Some(id) => {
             let patch = ops::time::EntryPatch {
-                project_id: Some(project),
-                task_id: Some(task),
+                project_id: Some(harvest.project),
+                task_id: Some(harvest.task),
                 spent_date: Some(harvest.date),
-                minutes: Some(minutes),
+                minutes: Some(harvest.minutes),
                 notes: Some(harvest.notes.clone()),
                 billable: Some(harvest.billable),
                 start_minute: None,
@@ -263,27 +316,31 @@ async fn replay(
     };
     // Never committed: the replay's rows and events go with it.
     replay.finish().await;
-    Ok(match result {
-        Err(error) => refused(&error),
-        Ok(done) => {
-            let Some(saved) = done.value.entry else {
-                anyhow::bail!("the replayed operation returned no entry");
-            };
-            let fields = harvest.diff(&Editable {
-                project: saved.project_id,
-                task: saved.task_id,
-                date: saved.spent_date,
-                minutes: saved.minutes,
-                billable: saved.billable,
-                notes: saved.notes,
-            });
-            if fields.is_empty() {
-                Outcome::Equal
-            } else {
-                Outcome::Different(fields)
-            }
-        }
-    })
+    let done = match result {
+        Ok(done) => done,
+        Err(error) => return Ok(Err(error)),
+    };
+    let Some(saved) = done.value.entry else {
+        anyhow::bail!("the replayed operation returned no entry");
+    };
+    Ok(Ok(Editable {
+        project: saved.project_id,
+        task: saved.task_id,
+        date: saved.spent_date,
+        minutes: saved.minutes,
+        billable: saved.billable,
+        notes: saved.notes,
+    }))
+}
+
+/// A lost connection, a timeout or a lost race: the same replay can succeed
+/// again, so it says nothing about Horae's rules.
+fn transient(error: &OpError) -> bool {
+    match error.kind() {
+        OpError::Internal(_) => true,
+        OpError::Conflict(message) => message == ops::LOST_RACE,
+        _ => false,
+    }
 }
 
 async fn current(pool: &PgPool, org_id: Uuid, id: Uuid) -> sqlx::Result<Option<Editable>> {
@@ -300,11 +357,13 @@ async fn current(pool: &PgPool, org_id: Uuid, id: Uuid) -> sqlx::Result<Option<E
 }
 
 /// A refusal with its known class, if one explains it (contracts/parity.md,
-/// Operations layer).
-fn refused(error: &OpError) -> Outcome {
+/// Operations layer). The owner's `Forbidden` stays unexplained: every
+/// profile grants writing one's own time, so it means broken permission state.
+fn outcome_of(error: &OpError) -> Outcome {
     let (kind, rule) = match error.kind() {
-        OpError::Forbidden(_) => ("forbidden", Some(Rule::OwnerRefused)),
-        OpError::Unauthenticated(_) => ("unauthenticated", Some(Rule::OwnerRefused)),
+        // Deactivated or gone between the read and the replay.
+        OpError::Unauthenticated(_) => return Outcome::Skipped("person not active at replay"),
+        OpError::Forbidden(_) => ("forbidden", None),
         OpError::Conflict(message) => (
             "conflict",
             (message == ops::time::APPROVAL_COVERAGE).then_some(Rule::ApprovalLock),
@@ -388,37 +447,61 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_never_activated_person_active_in_harvest_is_treated_as_active() {
-        assert_eq!(Account::of(true, false, false), Account::Active);
-        assert_eq!(Account::of(false, false, true), Account::NeverActivated);
-        assert_eq!(Account::of(false, true, true), Account::DeactivatedInHorae);
-        assert_eq!(Account::of(false, false, false), Account::InactiveInHarvest);
+    fn only_an_imported_never_activated_person_active_in_harvest_is_treated_as_active() {
+        assert_eq!(Account::of(true, false, false, false), Account::Active);
+        assert_eq!(
+            Account::of(false, false, true, true),
+            Account::NeverActivated
+        );
+        assert_eq!(
+            Account::of(false, true, true, true),
+            Account::InactiveInHorae
+        );
+        // Created inactive in Horae, then matched by the import.
+        assert_eq!(
+            Account::of(false, false, false, true),
+            Account::InactiveInHorae
+        );
+        assert_eq!(
+            Account::of(false, false, true, false),
+            Account::InactiveInHarvest
+        );
     }
 
     #[test]
-    fn permission_refusals_are_the_owners() {
-        for error in [OpError::forbidden("No"), OpError::unauthenticated()] {
-            assert!(matches!(
-                refused(&error),
-                Outcome::Refused {
-                    rule: Some(Rule::OwnerRefused),
-                    ..
-                }
-            ));
-        }
+    fn the_owners_permission_refusal_stays_unexplained() {
+        assert_eq!(
+            outcome_of(&OpError::forbidden("No")),
+            Outcome::Refused {
+                rule: None,
+                code: "forbidden: No".into(),
+            }
+        );
+        assert_eq!(
+            outcome_of(&OpError::unauthenticated()),
+            Outcome::Skipped("person not active at replay")
+        );
+    }
+
+    #[test]
+    fn only_lost_races_and_storage_failures_are_transient() {
+        assert!(transient(&OpError::Internal("Down".into())));
+        assert!(transient(&OpError::conflict(ops::LOST_RACE)));
+        assert!(!transient(&OpError::conflict(ops::time::APPROVAL_COVERAGE)));
+        assert!(!transient(&OpError::forbidden("No")));
     }
 
     #[test]
     fn only_the_coverage_conflict_is_an_approval_lock() {
         assert_eq!(
-            refused(&OpError::conflict(ops::time::APPROVAL_COVERAGE)),
+            outcome_of(&OpError::conflict(ops::time::APPROVAL_COVERAGE)),
             Outcome::Refused {
                 rule: Some(Rule::ApprovalLock),
                 code: format!("conflict: {}", ops::time::APPROVAL_COVERAGE),
             }
         );
         assert_eq!(
-            refused(&OpError::conflict("Daily hours cannot exceed 240.")),
+            outcome_of(&OpError::conflict("Daily hours cannot exceed 240.")),
             Outcome::Refused {
                 rule: None,
                 code: "conflict: Daily hours cannot exceed 240.".into(),

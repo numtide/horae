@@ -141,13 +141,24 @@ pub struct MirrorPassReport {
 
 /// Outcomes of a pass's replays (spec 027, research R-12).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ReplayCounts {
     pub equal: u64,
     pub different: u64,
     pub refused: u64,
     pub skipped: u64,
+    /// Replays that failed for a transient reason twice (a lost connection,
+    /// a timeout, a serialization failure); they raise no finding.
+    pub errored: u64,
     /// Entries past the pass's replay cap.
     pub not_replayed: u64,
+}
+
+impl ReplayCounts {
+    /// The replays that ran the operation, which is what the cap limits.
+    pub fn ran(&self) -> u64 {
+        self.equal + self.different + self.refused + self.errored
+    }
 }
 
 impl MirrorPassReport {
@@ -234,4 +245,7 @@ pub struct MirrorStatus {
     pub rate_limit_wait_until: Option<DateTime<Utc>>,
     pub clock_skew_secs: Option<i64>,
     pub differences: Vec<MirrorDifference>,
+    /// When a pass last left time entries unreplayed because it hit its replay cap.
+    #[serde(default)]
+    pub replay_cap_reached_at: Option<DateTime<Utc>>,
 }

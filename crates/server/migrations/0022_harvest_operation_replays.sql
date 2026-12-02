@@ -12,7 +12,7 @@ CREATE TABLE harvest_operation_replays (
     replayed_at timestamptz NOT NULL DEFAULT now(),
     action text NOT NULL CHECK (action IN ('create', 'update', 'delete')),
     outcome text NOT NULL CHECK (outcome IN ('equal', 'different', 'refused', 'skipped')),
-    rule text CHECK (rule IN ('owner_refused', 'approval_lock')),
+    rule text CHECK (rule IN ('approval_lock')),
     -- A refusal's kind and message, or why it was skipped.
     code text,
     harvest_id bigint NOT NULL,
@@ -41,13 +41,27 @@ ALTER TABLE harvest_parity_findings
     DROP CONSTRAINT harvest_parity_findings_rule_check,
     ADD CONSTRAINT harvest_parity_findings_rule_check
         CHECK (rule IN ('rounding', 'unsupported', 'not_imported', 'deletion_pending',
-                        'in_flight', 'stale', 'owner_refused', 'approval_lock'));
+                        'in_flight', 'stale', 'approval_lock'));
 
 -- When a person was first active. The import creates Harvest's people
 -- inactive; a replay treats one who was never activated as active (they will
 -- be after the cutover), but skips one an administrator deactivated.
 ALTER TABLE users ADD COLUMN activated_at timestamptz;
-UPDATE users SET activated_at = created_at WHERE active;
+-- No row records an activation, so anyone with a trace of having been active
+-- counts as activated: an OIDC binding (bound only to active accounts), a
+-- token, a grant, an audit entry or an approval of theirs. Only people the
+-- import created can stay never activated: it inserts the person and their
+-- map row in one transaction, so both carry the same now().
+UPDATE users u SET activated_at = u.created_at
+ WHERE u.active
+    OR u.oidc_subject IS NOT NULL
+    OR EXISTS (SELECT 1 FROM api_tokens t WHERE t.org_id = u.org_id AND t.user_id = u.id)
+    OR EXISTS (SELECT 1 FROM oauth_grants g WHERE g.org_id = u.org_id AND g.user_id = u.id)
+    OR EXISTS (SELECT 1 FROM audit_log a WHERE a.org_id = u.org_id AND a.actor_user_id = u.id)
+    OR EXISTS (SELECT 1 FROM approvals ap WHERE ap.org_id = u.org_id AND ap.approved_by = u.id)
+    OR NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                    WHERE m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                      AND m.horae_id = u.id AND m.created_at = u.created_at);
 
 CREATE FUNCTION users_record_activation() RETURNS trigger
 LANGUAGE plpgsql AS $$
