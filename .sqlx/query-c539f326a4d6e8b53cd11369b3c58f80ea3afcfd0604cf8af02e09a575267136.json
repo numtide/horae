@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM projects p WHERE org_id = $1 AND harvest_norm(code) = $2\n                   AND NOT EXISTS (SELECT 1 FROM harvest_import_map m\n                                    WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'\n                                      AND m.horae_id = p.id AND m.harvest_import_id <> $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c539f326a4d6e8b53cd11369b3c58f80ea3afcfd0604cf8af02e09a575267136"
+}
