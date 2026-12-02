@@ -83,6 +83,62 @@ specification.
   the month in Harvest (invoicing) and one project manager, so the reports and invoices they use
   every month are also compared by eye.
 
+### Session 2026-12-01
+
+The maintainer moved the parity checker (PR 7) ahead of the mirror engine (PR 4), so that it
+answers "does Horae compute what Harvest computes?" on data from an ordinary full import.
+
+- Parity needs no mirror. It runs once a connection exists and a full import has completed; with
+  the mirror off it compares the last import's data and says how old it is. The nightly schedule is
+  per organization, off by default, and turned on by an administrator from the page or the CLI.
+- A record Harvest changed or created after the import's capture start is in flight, not a
+  difference, and an aggregate over a period such a record touches is stale. With the mirror on, the
+  watermark plays this role. A record deleted in Harvest after the import is extra in Horae
+  (unexplained): the import never removes anything, and `deletion_pending` waits for PR 5.
+- The report layer leaves expenses out: the uninvoiced report's expense amount is subtracted, and
+  the run records how much per window and currency.
+- Time rounding is compared under one rule on both sides. Harvest's API does not expose its rule, so
+  the run infers it from `rounded_hours`, records it (or that it is ambiguous), and when it differs
+  from Horae's adds one configuration finding and computes Horae's totals under Harvest's rule.
+- A person-week layer compares hours per person per week (billable and not) for the current week and
+  the four before, and the week's approval when the account uses approvals.
+- Projects billed by person (`bill_by = People`) are one known `unsupported` finding per project per
+  run, with their amounts; amount differences on aggregates that include them are known too.
+- Fields the importer does not carry yet are compared and classified `not_imported`, one finding per
+  field, with a per-field summary on the run saying how many records each affects and whether it can
+  change an amount. Amounts never hide behind this rule: they also show in the totals layer.
+- Report hours may differ by half a minute per entry (Harvest sums decimal hours, Horae whole
+  minutes) plus half the report's last digit; such a difference is `rounding`, with the bound's
+  inputs kept in the finding. An entry's minutes match its hours within half a minute.
+- Harvest's draft invoices, which the importer leaves out, are known `unsupported`.
+
+### Session 2026-12-01 (shadow operations)
+
+The maintainer approved "option 1": the mirror becomes a shadow mode that also exercises Horae's
+own write path.
+
+- Every time entry a pass is about to create or update is first replayed through the shared time
+  operations, as the entry's person, in a transaction that is always rolled back. The outcome is
+  compared with what Harvest stored and kept; then the pass applies Harvest's version as before.
+  Harvest stays the source of truth.
+- Scope v1 is time entries: create and update, and delete once PR 5 finds deletions. A refusal for
+  permission as the owner stays unexplained: every profile grants writing one's own time, so it can
+  only mean broken permission state, which parity must surface (changed after review, 2026-12-02;
+  the first draft classified it apart).
+- The outcomes become findings of a fourth parity layer, `operations`. Each pass stores its replays;
+  the next parity run turns the replays since the previous run into findings, one per pattern
+  (action, outcome, refusal code, names of the differing fields), with the pattern's first and last
+  sighting, its count and a sample of records. The CSV lists every replay of the run.
+- The import creates people inactive until someone activates them. Inside a replay, and only
+  there, a person the import created and nobody activated is treated as active with their stored
+  profile: they will be active after the cutover, and being active is an account state, not one of
+  the rules observed. People deactivated or created inactive in Horae, or inactive in Harvest, are
+  skipped, and findings say when a person was treated as active (FR-049).
+- An operations finding is confirmed the first time it appears, unless its pattern is a known class.
+  The two-run rule exists because a snapshot comparison can catch data in flux; a replay is one
+  deterministic observation of Horae's rules against a change Harvest accepted, and it cannot be
+  observed again once Harvest's version is applied.
+
 ## User Scenarios & Testing *(mandatory)*
 
 ### User Story 1 - Background work keeps behaving the same after the queue moves (Priority: P1)
@@ -330,6 +386,47 @@ schedule across a daylight-saving change.
 1. **Given** a schedule "every day at 09:00 in Europe/Madrid", **When** the clocks change, **Then** it
    still fires at 09:00 local time, once a day, and only one server instance enqueues it.
 
+______________________________________________________________________
+
+### User Story 10 - Each mirrored change also runs through Horae's own rules (Priority: P2)
+
+While the mirror is on, a person logs or edits time in Harvest. Before the pass applies the change,
+Horae replays it as that person would make it in Horae, through the same operation the Timesheet
+uses, and rolls the replay back. When Horae would have refused the change, or stored it differently,
+the next parity run shows it in an `operations` layer, grouped by pattern with a count and examples.
+
+**Why this priority**: the mirror and parity prove that Horae computes what Harvest computes from
+the same data. They never exercise Horae's validation rules or each person's permissions, which are
+what the company will use after the cutover. Replaying real changes tests both on real work.
+
+**Independent Test**: with the HTTP test server, mirror one entry of each outcome (accepted and
+equal, accepted and stored differently, refused by a validation rule, refused for permission as the
+owner, skipped) and check the pass's counts, the staged replays and the next parity run's
+`operations` findings; check that the replay left no row, event, audit entry or outbox row behind.
+
+**Acceptance Scenarios**:
+
+1. **Given** the mirror is on and a person who may track their own time creates an entry in Harvest,
+   **When** the next pass runs, **Then** the replay is accepted and equal, the pass counts it, and
+   the entry is applied from Harvest as before.
+1. **Given** an entry Harvest stores as billable on a task Horae treats as non-billable, **When** the
+   pass replays it, **Then** the replay is accepted but stored differently, naming `billable` with
+   both values.
+1. **Given** an entry whose person lacks permission to write their own time in Horae (broken
+   permission state, since every profile grants it), **When** the pass replays it, **Then** the
+   refusal is an unexplained finding.
+1. **Given** an entry whose week has an approval in Horae, **When** Harvest's edit to it is replayed,
+   **Then** the refusal is known (`approval_lock`), because Horae refuses edits in approval coverage
+   and Harvest does not.
+1. **Given** a refusal no known class explains, **When** the next parity run finishes, **Then** the
+   pattern is one unexplained finding at once, with its count, first and last sighting and sample
+   records, and the CSV lists every replay behind it.
+1. **Given** a pass that changes more entries than the replay cap, **When** it runs, **Then** it
+   replays the first entries up to the cap and counts the rest as not replayed; skips do not count
+   against the cap.
+1. **Given** any replay, **When** it ends, **Then** no time entry, plugin event, audit entry, outbox
+   row or notification it caused remains.
+
 ### Edge Cases
 
 - A pass finds a time entry whose project has not been mirrored yet (created in Harvest after the
@@ -365,6 +462,18 @@ schedule across a daylight-saving change.
   queued for later (Harvest stays the source).
 - A pilot person's entry on a project they are not assigned to in Harvest: Harvest refuses it and so
   does Horae.
+- A mirrored entry whose only change in Harvest is one the time operations do not edit (its approval,
+  its invoice link, its rate): the replay is skipped and counted, since there is no edit to replay.
+- A replay of an entry whose person the import created and nobody has activated yet (every Harvest
+  person, until they are activated): the person is active inside the replay only, with their stored
+  profile, and the findings say so (FR-049). Someone deactivated or created inactive in Horae, or
+  inactive in Harvest, is skipped with that reason.
+- A replay that fails for a transient reason (a lost connection, a timeout, a serialization failure
+  or deadlock) is retried once; if it fails again it is counted as errored and raises no finding.
+- An administrator changing a person while a pass replays one of their entries: the replay takes the
+  organization before the person, as access changes do, so it waits instead of deadlocking.
+- A running timer or an entry whose parent the pass has not mirrored yet: deferred by the pass and
+  not replayed until it is applied.
 
 ## Requirements *(mandatory)*
 
@@ -488,19 +597,31 @@ schedule across a daylight-saving change.
 
 **Parity checks**
 
-- **FR-027**: A parity job MUST run nightly (at a configurable local time in the organization's time
-  zone, default 02:30) and on demand, after the mirror's last pass has finished, and compare against
-  that pass's watermarks: a record changed in Harvest after them MUST be counted as in flight and not
-  compared.
+- **FR-027**: A parity job MUST run on demand, and nightly once an administrator turns the nightly
+  run on (at a local time in the organization's time zone, 02:30 unless set otherwise; off by
+  default). It MUST NOT need the mirror: it runs whenever a Harvest connection exists and a full
+  import has completed. It compares against a snapshot time: with the mirror off, the start of the
+  last committed import, which the run records so its age shows; with the mirror on, the last
+  finished pass's watermarks. A record changed or created in Harvest after the snapshot MUST be
+  counted as in flight and not compared, and an aggregate over a period such a record touches MUST
+  be counted as stale.
 - **FR-028**: Layer 1, records: for people, clients, projects, tasks, assignments, time entries and
   invoices, the job MUST list each entity from Harvest and from Horae, normalize both with the
   importer's conversions, pair them by Harvest id, and classify each pair as equal, missing in Horae,
   extra in Horae or different. A different pair MUST name each differing field with both values.
-  Time entries compare date, person, project, task, minutes, billable, rate, notes, locked or
-  approved state, invoiced state and invoice.
+  Time entries compare date, person, project, task, minutes, billable, rate, notes, invoiced state
+  and invoice, and their approval when the account uses approvals. Fields the importer does not
+  carry yet are compared too, one known `not_imported` finding per field, and each run lists them
+  with the records they affect and whether they can change an amount.
 - **FR-029**: Layer 2, totals: for each month in range, the job MUST compare Harvest's time reports
-  by client, project, task and person, and its uninvoiced report, with the same aggregations computed
-  by the operations behind Horae's reports: hours, billable hours and billable amount per currency.
+  by client, project, task and person with the same aggregations computed by the operations behind
+  Horae's reports (hours, billable hours and billable amount per currency); hours and billable hours
+  per person per week, and the week's approval when the account uses approvals, for the current
+  week and the four before; and Harvest's uninvoiced report over the whole history against Horae's
+  uninvoiced view, per client and currency. Expenses are left out: the uninvoiced report's expense
+  amount is subtracted and recorded on the run. Both sides use the same time rounding: when
+  Harvest's (inferred from its entries) differs from Horae's, the run records one configuration
+  finding and computes Horae's totals under Harvest's rule.
 - **FR-030**: Layer 3, invoices: for each invoice the job MUST compare number, client, state, issue
   and due dates, subtotal, discount, taxes, total, amount due, line count and the set of linked time
   entries.
@@ -508,10 +629,13 @@ schedule across a daylight-saving change.
   rule's name, not as failures:
   - rounding: an invoice or report amount whose difference from Harvest is at most the number of
     lines (or entries) times half a minor unit, and whose Horae value equals the sum of Horae's
-    rounded lines (spec 026, FR-023);
-  - unsupported: amounts that come from entities Horae does not model (expenses);
-  - deletion pending: a record gone from Harvest since the last reconciliation;
-  - in flight: a record changed after the compared watermark (FR-027).
+    rounded lines (spec 026, FR-023); report hours that differ by at most half a minute per entry
+    plus half the report's last digit;
+  - unsupported: what Horae does not model (projects billed by person, Harvest's draft invoices);
+  - not imported: a field the importer does not carry yet (FR-028);
+  - deletion pending: a record gone from Harvest since the last reconciliation (mirror only);
+  - in flight: a record changed after the snapshot (FR-027);
+  - stale: an aggregate over a period an in-flight or deleted record touches (FR-027).
 - **FR-032**: A difference MUST count as unexplained only when the same finding (same layer, entity,
   ids, class and values) appears in two consecutive runs. A first sighting MUST be shown as pending.
 - **FR-033**: Each run MUST be stored with its date, the watermarks it compared, its counts per class
@@ -551,6 +675,54 @@ schedule across a daylight-saving change.
   against the production account only with the maintainer's explicit authorization, recorded in
   `specs/harvest-parity.md`.
 
+**Shadow operations** (Session 2026-12-01)
+
+- **FR-042**: While the mirror is on, a pass MUST replay each time entry it is about to create or
+  update, before applying it, through the shared time operation (`ops::time::apply`, the Timesheet's
+  Create and Update), as the Horae person the entry's Harvest user maps to. Deletions found by the
+  reconciliation (PR 5) MUST be replayed the same way with Delete. Running timers and deferred entries
+  are not replayed.
+- **FR-043**: A replay MUST run in its own transaction that is always rolled back, opened through an
+  explicit replay context that has no commit, so it leaves no row, plugin event, audit entry, outbox
+  row or notification. Read-only refusals for mirrored records (FR-020) MUST NOT apply inside a
+  replay context, and nothing else may open one.
+- **FR-044**: Each replay MUST end in one outcome: accepted and equal; accepted but stored
+  differently, naming each differing field (project, task, date, minutes after Horae's
+  normalization, billable, notes) with both values; refused, with the `OpError` kind and message; or
+  skipped, with the reason (the person has no Horae account, is inactive in Horae or in Harvest, or
+  stopped being active before the replay; only fields the operation does not edit changed). A
+  replay that fails for a transient reason MUST be retried once, and otherwise counted as errored,
+  never stored as a finding.
+- **FR-045**: A refusal by a Horae rule that Harvest does not have MUST be classified by a known rule
+  named in the contract (contracts/parity.md, Operations layer). Any other refusal or difference,
+  including a refusal for permission as the owner, stays unexplained.
+- **FR-046**: A pass MUST replay at most a fixed number of entries (500) and count the rest as not
+  replayed; only replays that run the operation count against the cap, not skips. It MUST store each
+  replay with its pattern, outcome, ids and values for the next parity run. The pass's report MUST count the outcomes, and the mirror's status MUST say when a pass last
+  hit the cap.
+- **FR-047**: Each parity run MUST take every replay stored since the previous run into a fourth
+  layer, `operations`: one finding per pattern (action, outcome, refusal code, names of the differing
+  fields) with its first and last sighting, its number of replays and a sample of records. A
+  non-known operations finding MUST count as unexplained the first time it appears (the two-run rule
+  of FR-032 does not apply: a replay is one deterministic observation, not data in flux). The CSV
+  MUST list every replay of the run that was not equal, one row per differing field, and each
+  skipped replay with its reason.
+- **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs report` and the CSV, like the other layers. The panel MUST show how many replays were skipped
+  without adding a column for them.
+- **FR-049**: The import creates Harvest's people inactive in Horae, and they become active when
+  someone activates them. A replay MUST treat a person the import created, who has never been
+  activated (`users.activated_at` is null) and whom Harvest has active as active, with the
+  permissions of
+  their stored profile, because the replay predicts how Horae will treat them after the cutover,
+  when they will be active. Being active is an account state, not one of the rules the replay
+  observes. This MUST happen only inside a replay context, by changing the person within the
+  replay's own transaction, never for a session or a pooled connection; a transaction after a
+  replay MUST still refuse the person. Someone deactivated or created inactive in Horae, or
+  inactive in Harvest, MUST be skipped with that reason (counted, no finding). The replay MUST lock
+  the organization before the person, in the order access changes use. Every replay that treated its person as
+  active MUST record it, and its findings group apart and say so (decided with the maintainer,
+  2026-12-01).
+
 ### Key Entities
 
 - **Job**: a unit of background work with a kind, a payload, a state, an optional concurrency key, a
@@ -568,6 +740,9 @@ schedule across a daylight-saving change.
   key (month and client, project, task or person), class, rule, differing fields with both values,
   and the run it was first seen in.
 - **Write-through enrollment**: a person for whom write-through is on, who enabled it and when.
+- **Operation replay**: one mirrored change replayed through Horae's operations: the pass, the
+  entry's Harvest and Horae ids, the action, the outcome, the refusal or the differing fields, the
+  pattern it belongs to, and the parity run that took it.
 
 ## Success Criteria *(mandatory)*
 
@@ -588,6 +763,8 @@ schedule across a daylight-saving change.
   from write-through.
 - **SC-007**: Every existing job, importer and CLI test passes unchanged after the extraction, and the
   measured incremental rebuild time of the server does not grow by more than 10%.
+- **SC-008**: Every time entry a pass applies (up to the cap) is replayed, and no replay leaves a
+  row, event, audit entry or outbox row behind, as the test suite checks for every outcome.
 
 ## Rollout
 

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_parity_runs (id, org_id, job_id, status) VALUES ($1, $2, $3, 'succeeded')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9cc22c8f25c47f2853ffc6f4696f687cb1d94ff28ffe5d8d51f895a4568c56c5"
+}

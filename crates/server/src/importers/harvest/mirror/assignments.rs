@@ -250,7 +250,11 @@ async fn task_assignment(
         RateWrite::Set(rate) => rate,
         RateWrite::Keep => current.as_ref().and_then(|current| current.rate_cents),
     };
-    let wanted = (assignment.billable, rate, assignment.is_active);
+    let wanted = (
+        assignment.billable.unwrap_or(false),
+        rate,
+        assignment.is_active,
+    );
     let applied = match &current {
         Some(current) if (current.billable, current.rate_cents, current.active) == wanted => {
             Applied::Skipped

@@ -351,6 +351,7 @@ fn NewClientDialog(
     let mut rate = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
     use_effect(use_reactive!(|open| {
         if open {
             name.set(String::new());
@@ -372,7 +373,10 @@ fn NewClientDialog(
                     let result = server_fns::create_project_client(name(), selected_currency(), rate()).await;
                     busy.set(false);
                     match result {
-                        Ok(client) => on_created.call(client),
+                        Ok(client) => {
+                            toasts.success(tr.clients_created_toast());
+                            on_created.call(client);
+                        }
                         Err(problem) => error.set(Some(problem.to_string())),
                     }
                 });

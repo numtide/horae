@@ -24,6 +24,8 @@ pub(super) fn ConnectionCard(
     importing: bool,
     on_changed: EventHandler<()>,
 ) -> Element {
+    let tr = crate::i18n::use_tr();
+    let toasts = crate::components::toast::use_toast();
     let navigator = use_navigator();
     let mut busy = use_signal(|| false);
     let mut confirm_disconnect = use_signal(|| false);
@@ -58,6 +60,7 @@ pub(super) fn ConnectionCard(
         match server_fns::harvest_disconnect().await {
             Ok(()) => {
                 confirm_disconnect.set(false);
+                toasts.success(tr.harvest_disconnected_toast());
                 on_changed.call(());
             }
             Err(e) => error.set(Some(format!(

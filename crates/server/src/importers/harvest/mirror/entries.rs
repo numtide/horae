@@ -40,6 +40,25 @@ impl Pass<'_> {
         let mut counts = MirrorEntityCounts::new(entity);
         let mut fetch = self.harvest.fetch::<ApiTimeEntry>("time_entries", since)?;
         while let Some(page) = fetch.pages.recv().await {
+            // Replayed before the page's transaction, so a replay never waits
+            // behind a lock that transaction holds. The import lock keeps any
+            // other writer of Harvest data out meanwhile; the page's
+            // transaction reads the parents again under its locks.
+            let known = parents(&mut *self.conn, self.org_id, &page)
+                .await
+                .map_err(anyhow::Error::from)?;
+            let replayed: Vec<&ApiTimeEntry> = page
+                .iter()
+                .filter(|entry| !entry.is_running && known.missing(entry).is_none())
+                .collect();
+            super::replay::page(
+                self.replay.pool,
+                self.org_id,
+                self.replay.pass_job_id,
+                &replayed,
+                &mut self.report.operations,
+            )
+            .await?;
             let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
             let parents = parents(&mut tx, self.org_id, &page)
                 .await
@@ -180,6 +199,7 @@ async fn parents(
                 first_name: String::new(),
                 last_name: String::new(),
                 is_active: true,
+                timezone: None,
                 default_hourly_rate: None,
                 cost_rate: None,
                 updated_at: None,

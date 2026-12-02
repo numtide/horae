@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM projects\n             WHERE org_id = $1 AND client_id = $2 AND harvest_norm(name) = $3",
+  "query": "SELECT id FROM harvest_parity_runs WHERE org_id = $1 AND (id = $2 OR job_id = $2)\n          ORDER BY started_at DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -12,13 +12,12 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Uuid",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "7a421cc81e6c05c8ecc59c3303e0b7c9d050fc369a7d6b61d596d1bdb8a667ea"
+  "hash": "036ff8a6e998935a3fe3dda8f9d5daf3132b81c7f38bdf0391a7d73c206552f9"
 }

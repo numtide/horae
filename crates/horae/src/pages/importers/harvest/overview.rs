@@ -5,6 +5,7 @@ use super::connect_banner::ConnectBanner;
 use super::connect_outcome::ConnectOutcome;
 use super::connection_card::ConnectionCard;
 use super::history_table::HistoryTable;
+use super::parity::ParityPanel;
 use super::run_panel::RunPanel;
 use super::{Conn, go_to_harvest, pause, presentation, use_connection};
 use crate::components::screen_state::{EmptyState, ErrorState, LOAD_FAILED, Loading};
@@ -236,6 +237,9 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     },
                     Some(Ok(jobs)) => rsx! { HistoryTable { jobs: jobs.clone(), flush: true } },
                 }
+            }
+            if connection.as_ref().is_some_and(|status| status.connected) {
+                ParityPanel {}
             }
         }
     }

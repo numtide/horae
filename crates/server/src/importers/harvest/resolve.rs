@@ -469,12 +469,17 @@ pub async fn resolve_client(
         return Ok(Resolved::existing(ParentKind::Client, ck, id));
     }
 
-    // Natural-key fallback: normalized name within the org.
+    // Natural-key fallback: normalized name within the org, among the clients
+    // no other Harvest client was imported into.
     let nk = keys::client_key(row.client_name);
     if let Some(id) = sqlx::query_scalar!(
-        "SELECT id FROM clients WHERE org_id = $1 AND harvest_norm(name) = $2",
+        "SELECT id FROM clients c WHERE org_id = $1 AND harvest_norm(name) = $2
+           AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                            WHERE m.org_id = $1 AND m.harvest_entity_type = 'client'
+                              AND m.horae_id = c.id AND m.harvest_import_id <> $3)",
         org.org_id,
         nk,
+        row.harvest_client_id,
     )
     .fetch_optional(&mut *conn)
     .await?
@@ -559,7 +564,9 @@ pub async fn resolve_project(
         return Ok(Resolved::existing(ParentKind::Project, ck, id));
     }
 
-    // Natural key: code when present, else (client, name).
+    // Natural key: code when present, else (client, name). Harvest does not
+    // keep codes unique, so a project another Harvest project was imported
+    // into is never a match: two Harvest ids never share a Horae project.
     let code = row
         .project_code
         .map(keys::trim_ws)
@@ -567,20 +574,28 @@ pub async fn resolve_project(
     let existing_id = match code {
         Some(code) => {
             sqlx::query_scalar!(
-                "SELECT id FROM projects WHERE org_id = $1 AND harvest_norm(code) = $2",
+                "SELECT id FROM projects p WHERE org_id = $1 AND harvest_norm(code) = $2
+                   AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                                    WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'
+                                      AND m.horae_id = p.id AND m.harvest_import_id <> $3)",
                 org.org_id,
                 keys::normalize(code),
+                row.harvest_project_id,
             )
             .fetch_optional(&mut *conn)
             .await?
         }
         None => {
             sqlx::query_scalar!(
-                "SELECT id FROM projects
-             WHERE org_id = $1 AND client_id = $2 AND harvest_norm(name) = $3",
+                "SELECT id FROM projects p
+             WHERE org_id = $1 AND client_id = $2 AND harvest_norm(name) = $3
+               AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                                WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'
+                                  AND m.horae_id = p.id AND m.harvest_import_id <> $4)",
                 org.org_id,
                 client_id,
                 keys::normalize(row.project_name),
+                row.harvest_project_id,
             )
             .fetch_optional(&mut *conn)
             .await?
@@ -690,9 +705,13 @@ pub async fn resolve_task(
 
     let nk = keys::task_key(row.task_name);
     if let Some(id) = sqlx::query_scalar!(
-        "SELECT id FROM tasks WHERE org_id = $1 AND harvest_norm(name) = $2",
+        "SELECT id FROM tasks t WHERE org_id = $1 AND harvest_norm(name) = $2
+           AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                            WHERE m.org_id = $1 AND m.harvest_entity_type = 'task'
+                              AND m.horae_id = t.id AND m.harvest_import_id <> $3)",
         org.org_id,
         nk,
+        row.harvest_task_id,
     )
     .fetch_optional(&mut *conn)
     .await?

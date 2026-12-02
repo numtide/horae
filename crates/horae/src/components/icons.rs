@@ -21,6 +21,16 @@ pub fn NavIcon(name: String, #[props(default)] class: String) -> Element {
             circle { cx: "8", cy: "8", r: "6" }
             path { d: "M8 7 V11 M8 4.5 V4.6" }
         },
+        "check" => rsx! {
+            path { d: "M3 8.5 L6.5 12 L13 4.5" }
+        },
+        "x" => rsx! {
+            path { d: "M4 4 L12 12 M12 4 L4 12" }
+        },
+        "x-circle" => rsx! {
+            circle { cx: "8", cy: "8", r: "6" }
+            path { d: "M6 6 L10 10 M10 6 L6 10" }
+        },
         "warning" => rsx! {
             path { d: "M8 2.2 L14.2 13 H1.8 Z M8 6.5 V9.2 M8 11.2 V11.3" }
         },

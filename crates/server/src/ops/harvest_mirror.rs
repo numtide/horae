@@ -290,6 +290,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             clock_skew_secs: None,
             differences: Vec::new(),
             limited_access: false,
+            replay_cap_reached_at: None,
         });
     };
     let last_pass = match row.last_pass_job_id {
@@ -361,6 +362,16 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         message: error.message,
     })
     .collect();
+    let replay_cap_reached_at = sqlx::query_scalar!(
+        r#"SELECT max(COALESCE(finished_at, updated_at)) AS "at: DateTime<Utc>"
+             FROM horae_jobs
+            WHERE org_id = $1 AND kind = $2
+              AND (report -> 'operations' ->> 'not_replayed')::bigint > 0"#,
+        org_id,
+        job::PASS_KIND,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
     let differences = sqlx::query!(
         r#"SELECT d.kind, d.user_id, u.name AS "person_name?", d.project_id, p.name AS "project_name?",
                   d.harvest_value, d.horae_value, d.seen_at AS "seen_at: DateTime<Utc>"
@@ -417,6 +428,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         clock_skew_secs: account.and_then(horae_harvest::http::limiter::clock_skew_secs),
         differences,
         limited_access,
+        replay_cap_reached_at,
     })
 }
 

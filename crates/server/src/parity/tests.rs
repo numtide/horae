@@ -1,0 +1,903 @@
+//! Parity against a Harvest test server: the data is imported from the same
+//! server first, then differences of every class are planted on either side
+//! (FR-036, T056 to T058).
+
+use std::sync::{Arc, Mutex};
+
+use chrono::{Duration, NaiveDate, Utc};
+use horae_core::parity::minutes_as_hours;
+use horae_harvest::http::test_server::{Response, Server};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+
+use super::*;
+use crate::importers::harvest::credentials;
+
+const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
+const OLD: &str = "2026-01-01T00:00:00Z";
+
+fn config() -> HarvestConfig {
+    HarvestConfig::for_tests(KEY)
+}
+
+/// A number with its exact decimal text, as Harvest sends it.
+fn num(text: &str) -> Value {
+    serde_json::from_str(text).unwrap()
+}
+
+/// What the test server answers: Harvest's records, and its reports computed
+/// from them the way Harvest computes them.
+#[derive(Clone, Default)]
+struct World {
+    company: Value,
+    users: Vec<Value>,
+    clients: Vec<Value>,
+    projects: Vec<Value>,
+    tasks: Vec<Value>,
+    task_assignments: Vec<Value>,
+    user_assignments: Vec<Value>,
+    entries: Vec<Value>,
+    invoices: Vec<Value>,
+    /// Expense amounts in hundredths, per project, in the uninvoiced report.
+    expenses: Vec<(i64, i64)>,
+    /// A billable amount Harvest's project report gets wrong by a cent.
+    off_by_a_cent: Option<i64>,
+}
+
+fn today() -> NaiveDate {
+    Utc::now().date_naive()
+}
+
+fn entry(id: i64, day: NaiveDate, hours: &str, project: i64, rate: &str) -> Value {
+    json!({
+        "id": id, "spent_date": day.to_string(), "hours": num(hours),
+        "rounded_hours": num(hours), "notes": format!("entry {id}"), "billable": true,
+        "is_billed": false, "is_running": false, "client": {"id": 1},
+        "project": {"id": project}, "task": {"id": 3}, "user": {"id": 4},
+        "billable_rate": num(rate), "cost_rate": null, "updated_at": OLD, "created_at": OLD,
+        "approval_status": "unsubmitted",
+    })
+}
+
+fn project(id: i64, name: &str, bill_by: &str) -> Value {
+    json!({
+        "id": id, "name": name, "code": null, "client": {"id": 1}, "is_active": true,
+        "is_billable": true, "bill_by": bill_by, "budget_by": "none", "budget": null,
+        "is_fixed_fee": false, "fee": null, "hourly_rate": null, "starts_on": null,
+        "ends_on": null, "updated_at": OLD,
+    })
+}
+
+fn assignment(id: i64, project: i64, rate: &str) -> Value {
+    json!({
+        "id": id, "project": {"id": project}, "task": {"id": 3}, "is_active": true,
+        "billable": true, "hourly_rate": num(rate), "budget": null, "updated_at": OLD,
+    })
+}
+
+fn invoice(id: i64, number: &str, state: &str, lines: &[(&str, Option<i64>)]) -> Value {
+    let total: i64 = lines
+        .iter()
+        .map(|(amount, _)| horae_core::money::parse_cents(amount).unwrap())
+        .sum();
+    let total = num(&money_text(total));
+    json!({
+        "id": id, "client": {"id": 1, "name": "Client"}, "number": number,
+        "purchase_order": "", "amount": total, "due_amount": total, "tax": null,
+        "tax_amount": 0, "tax2": null, "tax2_amount": 0, "discount": null,
+        "discount_amount": 0, "subject": "Work", "notes": null, "currency": "USD",
+        "state": state, "period_start": null, "period_end": null,
+        "issue_date": today().to_string(), "due_date": (today() + Duration::days(30)).to_string(),
+        "paid_date": null, "updated_at": OLD,
+        "line_items": lines.iter().enumerate().map(|(position, (amount, project))| json!({
+            "id": id * 10 + position as i64, "kind": "Service", "description": "Work",
+            "quantity": 1, "unit_price": num(amount), "amount": num(amount),
+            "taxed": false, "taxed2": false,
+            "project": project.map(|id| json!({"id": id})),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+impl World {
+    fn new() -> Self {
+        let today = today();
+        let older = today - Duration::days(70);
+        let mut billed = entry(10, today, "1.5", 2, "100");
+        billed["is_billed"] = json!(true);
+        billed["invoice"] = json!({"id": 900, "number": "1001"});
+        let mut by_person = entry(13, today, "2", 7, "120");
+        by_person["user"] = json!({"id": 4});
+        Self {
+            company: json!({
+                "week_start_day": "Monday", "invoice_feature": true,
+                "approval_feature": false, "expense_feature": true,
+            }),
+            users: vec![json!({
+                "id": 4, "email": "known@example.com", "first_name": "Sync",
+                "last_name": "User", "is_active": true, "timezone": null, "updated_at": OLD,
+            })],
+            clients: vec![json!({
+                "id": 1, "name": "Client", "currency": "USD", "is_active": true,
+                "address": null, "updated_at": OLD,
+            })],
+            projects: vec![
+                project(2, "Project", "Tasks"),
+                project(6, "Second", "Tasks"),
+                project(7, "By person", "People"),
+                project(8, "Fourth", "Tasks"),
+            ],
+            tasks: vec![json!({
+                "id": 3, "name": "Task", "billable_by_default": true,
+                "default_hourly_rate": 100, "is_active": true, "updated_at": OLD,
+            })],
+            task_assignments: vec![
+                assignment(30, 2, "100"),
+                assignment(31, 6, "100"),
+                assignment(32, 7, "120"),
+                assignment(33, 8, "100"),
+            ],
+            user_assignments: vec![
+                json!({
+                    "id": 40, "project": {"id": 2}, "user": {"id": 4}, "is_active": true,
+                    "is_project_manager": false, "use_default_rates": true, "hourly_rate": null,
+                    "budget": null, "updated_at": OLD,
+                }),
+                // The rate the project billed by person bills entry 13 at.
+                json!({
+                    "id": 41, "project": {"id": 7}, "user": {"id": 4}, "is_active": true,
+                    "is_project_manager": false, "use_default_rates": false, "hourly_rate": 120,
+                    "budget": null, "updated_at": OLD,
+                }),
+            ],
+            entries: vec![
+                billed,
+                entry(11, today, "1.5", 2, "100"),
+                entry(12, today, "0.5", 6, "100"),
+                by_person,
+                entry(14, older, "1", 2, "100"),
+                entry(15, older, "1", 2, "100"),
+                entry(16, today, "0.25", 2, "100"),
+                entry(17, today, "1", 8, "100"),
+            ],
+            invoices: vec![
+                invoice(900, "1001", "open", &[("150.00", Some(2))]),
+                invoice(901, "1002", "open", &[("50.00", None), ("50.00", None)]),
+            ],
+            ..Self::default()
+        }
+    }
+
+    fn client_of(&self, project: i64) -> i64 {
+        self.projects
+            .iter()
+            .find(|p| p["id"] == project)
+            .map_or(1, |p| p["client"]["id"].as_i64().unwrap())
+    }
+
+    fn minutes(value: &Value) -> i64 {
+        minutes(&serde_json::from_value(value.clone()).unwrap()).unwrap()
+    }
+
+    fn in_range(entry: &Value, from: NaiveDate, to: NaiveDate) -> bool {
+        let day: NaiveDate = entry["spent_date"].as_str().unwrap().parse().unwrap();
+        day >= from && day <= to && entry["is_running"] != json!(true)
+    }
+
+    /// Harvest's time report: rounded hours, billable hours and amounts.
+    fn time_report(&self, dimension: &str, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
+        let mut groups: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new();
+        for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
+            let project = entry["project"]["id"].as_i64().unwrap();
+            let id = match dimension {
+                "clients" => self.client_of(project),
+                "projects" => project,
+                "tasks" => entry["task"]["id"].as_i64().unwrap(),
+                _ => entry["user"]["id"].as_i64().unwrap(),
+            };
+            let minutes = Self::minutes(&entry["rounded_hours"]);
+            let group = groups.entry(id).or_default();
+            group.0 += minutes;
+            if entry["billable"] == json!(true) {
+                group.1 += minutes;
+                let rate = cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap())
+                    .unwrap();
+                group.2 += (rate * minutes * 2 + 60) / 120;
+            }
+        }
+        groups
+            .into_iter()
+            .map(|(id, (total, billable, mut amount))| {
+                if dimension == "projects" && self.off_by_a_cent == Some(id) {
+                    amount += 1;
+                }
+                let key = match dimension {
+                    "clients" => "client_id",
+                    "projects" => "project_id",
+                    "tasks" => "task_id",
+                    _ => "user_id",
+                };
+                json!({
+                    key: id, "currency": "USD",
+                    "total_hours": num(&minutes_as_hours(total, 2)),
+                    "billable_hours": num(&minutes_as_hours(billable, 2)),
+                    "billable_amount": num(&money_text(amount)),
+                })
+            })
+            .collect()
+    }
+
+    fn uninvoiced(&self, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
+        let mut projects: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
+        for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
+            if entry["billable"] != json!(true) || entry["is_billed"] == json!(true) {
+                continue;
+            }
+            let minutes = Self::minutes(&entry["rounded_hours"]);
+            let rate =
+                cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap()).unwrap();
+            let group = projects
+                .entry(entry["project"]["id"].as_i64().unwrap())
+                .or_default();
+            group.0 += minutes;
+            group.1 += (rate * minutes * 2 + 60) / 120;
+        }
+        projects
+            .into_iter()
+            .map(|(project, (minutes, amount))| {
+                let expenses = self
+                    .expenses
+                    .iter()
+                    .find(|(id, _)| *id == project)
+                    .map_or(0, |(_, cents)| *cents);
+                json!({
+                    "client_id": self.client_of(project), "project_id": project,
+                    "currency": "USD", "total_hours": num(&minutes_as_hours(minutes, 2)),
+                    "uninvoiced_hours": num(&minutes_as_hours(minutes, 2)),
+                    "uninvoiced_expenses": num(&money_text(expenses)),
+                    "uninvoiced_amount": num(&money_text(amount + expenses)),
+                })
+            })
+            .collect()
+    }
+
+    fn answer(&self, url: &url::Url) -> Response {
+        let path = url.path().trim_start_matches("/v2/");
+        let query = |name: &str| {
+            url.query_pairs()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| NaiveDate::parse_from_str(&value, "%Y%m%d").unwrap())
+        };
+        let page = |key: &str, items: Vec<Value>| {
+            Response::json(json!({key: items, "links": {"next": null}}))
+        };
+        match path {
+            "company" => Response::json(self.company.clone()),
+            "users" => page(path, self.users.clone()),
+            "clients" => page(path, self.clients.clone()),
+            "projects" => page(path, self.projects.clone()),
+            "tasks" => page(path, self.tasks.clone()),
+            "task_assignments" => page(path, self.task_assignments.clone()),
+            "user_assignments" => page(path, self.user_assignments.clone()),
+            "time_entries" => page(path, self.entries.clone()),
+            "invoices" => page(path, self.invoices.clone()),
+            "reports/uninvoiced" => page(
+                "results",
+                self.uninvoiced(query("from").unwrap(), query("to").unwrap()),
+            ),
+            report => {
+                let dimension = report.strip_prefix("reports/time/").unwrap();
+                page(
+                    "results",
+                    self.time_report(dimension, query("from").unwrap(), query("to").unwrap()),
+                )
+            }
+        }
+    }
+}
+
+struct Harness {
+    pool: PgPool,
+    org: Uuid,
+    world: Arc<Mutex<World>>,
+    server: Server,
+}
+
+impl Harness {
+    /// An organization with an administrator and a connection, and `world`
+    /// imported in full.
+    async fn import(pool: PgPool, world: World) -> Self {
+        let org = Uuid::now_v7();
+        sqlx::query!(
+            "INSERT INTO organizations (id, name) VALUES ($1, 'Parity')",
+            org
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query!(
+            "INSERT INTO users (id, org_id, email, name) VALUES ($1, $1, 'known@example.com', 'Sync User')",
+            org,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        crate::ops::testing::assign_profile(
+            &pool,
+            org,
+            org,
+            horae_core::permissions::catalog::BuiltInProfile::Administrator,
+        )
+        .await;
+        credentials::store(
+            &pool,
+            org,
+            org,
+            KEY,
+            "test-account",
+            "access",
+            "refresh",
+            None,
+            None,
+        )
+        .await
+        .unwrap();
+        let world = Arc::new(Mutex::new(world));
+        let served = world.clone();
+        let server = Server::start(move |url| served.lock().unwrap().answer(url));
+        let started = Utc::now();
+        let report = crate::importers::harvest::import_from_for_test(
+            &pool,
+            org,
+            &config(),
+            ApiHttp::local(server.base.clone()),
+        )
+        .await
+        .unwrap();
+        assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
+        sqlx::query!(
+            r#"INSERT INTO horae_jobs (id, org_id, kind, payload, status, started_at, finished_at)
+               VALUES ($1, $2, 'harvest_api_import',
+                       '{"version":1,"payload":{"kind":"HarvestApi","value":{"mode":"Commit","sync":"Full"}}}',
+                       'succeeded', $3, now())"#,
+            Uuid::now_v7(),
+            org,
+            started as chrono::DateTime<Utc>,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        Self {
+            pool,
+            org,
+            world,
+            server,
+        }
+    }
+
+    fn world(&self) -> std::sync::MutexGuard<'_, World> {
+        self.world.lock().unwrap()
+    }
+
+    async fn run(&self, months: ParityMonths) -> (ParityRunSummary, Vec<ParityFinding>) {
+        let run_id = run(
+            &self.pool,
+            &config(),
+            self.org,
+            Uuid::now_v7(),
+            Payload {
+                authority_id: self.org,
+                months,
+            },
+            ApiHttp::local(self.server.base.clone()),
+        )
+        .await
+        .unwrap();
+        let summary = store::runs(&self.pool, self.org, Some(run_id), None, 1)
+            .await
+            .unwrap()
+            .remove(0);
+        let findings = store::findings(&self.pool, self.org, run_id).await.unwrap();
+        (summary, findings)
+    }
+
+    async fn horae_entry(&self, harvest_id: i64) -> Uuid {
+        sqlx::query_scalar!(
+            "SELECT horae_id FROM harvest_import_map
+              WHERE org_id = $1 AND harvest_entity_type = 'time_entry' AND harvest_import_id = $2",
+            self.org,
+            harvest_id,
+        )
+        .fetch_one(&self.pool)
+        .await
+        .unwrap()
+    }
+}
+
+use crate::models::harvest_parity::{ParityFinding, ParityRunSummary};
+
+fn find<'a>(
+    findings: &'a [ParityFinding],
+    entity: &str,
+    matches: impl Fn(&ParityFinding) -> bool,
+) -> &'a ParityFinding {
+    findings
+        .iter()
+        .find(|finding| finding.entity == entity && matches(finding))
+        .unwrap_or_else(|| panic!("no {entity} finding in {findings:#?}"))
+}
+
+fn class(finding: &ParityFinding) -> (&str, Option<&str>) {
+    (finding.class.as_str(), finding.rule.as_deref())
+}
+
+fn field<'a>(finding: &'a ParityFinding, name: &str) -> (&'a str, &'a str) {
+    let field = finding
+        .fields
+        .iter()
+        .find(|field| field.field == name)
+        .unwrap_or_else(|| panic!("no field {name} in {finding:#?}"));
+    (field.harvest.as_str(), field.horae.as_str())
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_untouched_import_has_nothing_unexplained(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded");
+    let unexplained: Vec<_> = findings.iter().filter(|f| f.class != "known").collect();
+    assert!(unexplained.is_empty(), "{unexplained:#?}");
+    // The project billed by person is reported once, with its amounts.
+    let billing = find(&findings, "billing_mode", |f| f.harvest_id == Some(7));
+    assert_eq!(class(billing), ("known", Some("unsupported")));
+    assert_eq!(field(billing, "bill_by"), ("People", ""));
+    assert_eq!(findings.len(), 1, "{findings:#?}");
+    assert!(summary.counts["records"].equal > 0);
+    assert!(summary.counts["totals"].equal > 0);
+    assert_eq!(summary.counts["invoices"].equal, 2);
+    assert_eq!((summary.pending, summary.unexplained), (0, 0));
+    assert_eq!(summary.months.len(), 4, "{:?}", summary.months);
+    assert_eq!(summary.weeks.len(), 5);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
+    let mut world = World::new();
+    world
+        .invoices
+        .push(invoice(902, "draft", "draft", &[("10.00", None)]));
+    let harness = Harness::import(pool, world).await;
+    let pool = &harness.pool;
+    // Horae side: a missing entry, an extra one, changed minutes, a changed
+    // rate and a moved invoice link.
+    let missing = harness.horae_entry(16).await;
+    sqlx::query!("DELETE FROM time_entries WHERE id = $1", missing)
+        .execute(pool)
+        .await
+        .unwrap();
+    let changed = harness.horae_entry(11).await;
+    sqlx::query!(
+        "UPDATE time_entries SET minutes = 75 WHERE id = $1",
+        changed
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let template = sqlx::query!(
+        "SELECT user_id, project_id, task_id, spent_date FROM time_entries WHERE id = $1",
+        changed
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let extra = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO time_entries (id, org_id, user_id, project_id, task_id, spent_date, minutes, billable)
+         VALUES ($1, $2, $3, $4, $5, $6, 30, true)",
+        extra,
+        harness.org,
+        template.user_id,
+        template.project_id,
+        template.task_id,
+        template.spent_date,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let second = harness.horae_entry(12).await;
+    sqlx::query!(
+        "UPDATE project_tasks SET rate_cents = 12000
+          WHERE project_id = (SELECT project_id FROM time_entries WHERE id = $1)",
+        second
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let billed = harness.horae_entry(10).await;
+    sqlx::query!(
+        "UPDATE time_entries SET invoice_id = NULL, state = 'open' WHERE id = $1",
+        billed
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    // Harvest side: an entry changed after the import, one deleted, a report
+    // off by a cent, an invoice total off within the rounding bound, an
+    // expense, and a budget the importer does not carry.
+    {
+        let mut world = harness.world();
+        let after = (Utc::now() + Duration::seconds(5)).to_rfc3339();
+        let late = world.entries.iter_mut().find(|e| e["id"] == 14).unwrap();
+        late["hours"] = num("3");
+        late["rounded_hours"] = num("3");
+        late["updated_at"] = json!(after);
+        world.entries.retain(|e| e["id"] != 15);
+        world.off_by_a_cent = Some(8);
+        let rounded = world.invoices.iter_mut().find(|i| i["id"] == 901).unwrap();
+        rounded["amount"] = num("100.01");
+        rounded["due_amount"] = num("100.01");
+        world.expenses.push((2, 2500));
+        let budgeted = world.projects.iter_mut().find(|p| p["id"] == 2).unwrap();
+        budgeted["budget_by"] = json!("project");
+        budgeted["budget"] = num("10");
+    }
+
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded", "{:?}", summary.error);
+
+    let missing = find(&findings, "time_entry", |f| f.harvest_id == Some(16));
+    assert_eq!(class(missing), ("missing_in_horae", None));
+    let extra = find(&findings, "time_entry", |f| f.horae_id == Some(extra));
+    assert_eq!(class(extra), ("extra_in_horae", None));
+    let minutes = find(&findings, "time_entry", |f| f.harvest_id == Some(11));
+    assert_eq!(class(minutes), ("different", None));
+    assert_eq!(field(minutes, "minutes"), ("90", "75"));
+    let rate = find(&findings, "time_entry", |f| f.harvest_id == Some(12));
+    assert_eq!(field(rate, "rate"), ("100.00", "120.00"));
+    let link = find(&findings, "invoice", |f| f.harvest_id == Some(900));
+    assert_eq!(class(link), ("different", None));
+    assert_eq!(field(link, "linked_entries"), ("10", ""));
+    let entry_link = find(&findings, "time_entry", |f| f.harvest_id == Some(10));
+    assert_eq!(field(entry_link, "invoice"), ("900", ""));
+    let report = find(&findings, "report_project", |f| {
+        f.aggregate_key
+            .as_ref()
+            .is_some_and(|key| key["project"] == 8)
+    });
+    assert_eq!(class(report), ("different", None));
+    assert_eq!(field(report, "billable_amount"), ("100.01", "100.00"));
+    assert_eq!(
+        report.aggregate_key.as_ref().unwrap()["billable_entries"],
+        1
+    );
+    let rounding = find(&findings, "invoice", |f| f.harvest_id == Some(901));
+    assert_eq!(class(rounding), ("known", Some("rounding")));
+    assert_eq!(field(rounding, "total"), ("100.01", "100.00"));
+    let late = find(&findings, "time_entry", |f| f.harvest_id == Some(14));
+    assert_eq!(class(late), ("known", Some("in_flight")));
+    let stale = find(&findings, "report_project", |f| {
+        f.aggregate_key
+            .as_ref()
+            .is_some_and(|key| key["project"] == 2)
+            && f.rule.as_deref() == Some("stale")
+    });
+    assert_eq!(stale.class, "known");
+    let deleted = find(&findings, "time_entry", |f| f.harvest_id == Some(15));
+    assert_eq!(class(deleted), ("extra_in_horae", None));
+    let draft = find(&findings, "invoice", |f| f.harvest_id == Some(902));
+    assert_eq!(class(draft), ("known", Some("unsupported")));
+    let budget = find(&findings, "project", |f| {
+        f.harvest_id == Some(2) && f.fields.iter().any(|field| field.field == "budget")
+    });
+    assert_eq!(class(budget), ("known", Some("not_imported")));
+    assert!(
+        summary
+            .not_imported
+            .iter()
+            .any(|field| field.entity == "project"
+                && field.field == "budget_by"
+                && field.records == 1)
+    );
+    assert!(
+        summary
+            .expenses_excluded
+            .iter()
+            .any(|expense| { expense.currency == "USD" && expense.cents == 2500 })
+    );
+    // First sightings: nothing is unexplained yet.
+    assert_eq!(summary.unexplained, 0);
+    assert!(summary.pending > 0);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_difference_is_unexplained_only_when_seen_twice(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let changed = harness.horae_entry(11).await;
+    sqlx::query!(
+        "UPDATE time_entries SET minutes = 75 WHERE id = $1",
+        changed
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let minutes = |findings: &[ParityFinding]| {
+        findings
+            .iter()
+            .find(|f| f.entity == "time_entry" && f.harvest_id == Some(11))
+            .cloned()
+    };
+    let (first, findings) = harness.run(ParityMonths::Nightly).await;
+    let pending = minutes(&findings).unwrap();
+    assert!(!pending.confirmed);
+    assert_eq!(first.unexplained, 0);
+    assert!(first.pending >= 1);
+
+    let (second, findings) = harness.run(ParityMonths::Nightly).await;
+    let confirmed = minutes(&findings).unwrap();
+    assert!(confirmed.confirmed);
+    assert_eq!(confirmed.first_seen_run_id, first.id);
+    assert!(second.unexplained >= 1);
+
+    // Gone in the next run: not counted.
+    sqlx::query!(
+        "UPDATE time_entries SET minutes = 90 WHERE id = $1",
+        changed
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let (third, findings) = harness.run(ParityMonths::Nightly).await;
+    assert!(minutes(&findings).is_none());
+    assert_eq!((third.pending, third.unexplained), (0, 0));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_report_layer_stays_under_the_reports_limit(pool: PgPool) {
+    let mut world = World::new();
+    world
+        .entries
+        .push(entry(18, today() - Duration::days(3 * 365), "1", 2, "100"));
+    let harness = Harness::import(pool, world).await;
+    let before = harness
+        .server
+        .count
+        .load(std::sync::atomic::Ordering::Acquire);
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    let sent = harness
+        .server
+        .count
+        .load(std::sync::atomic::Ordering::Acquire)
+        - before;
+    assert_eq!(summary.months.len(), 16);
+    // Every request of the run: ten record lists, the reports and the
+    // uninvoiced windows. The reports alone stay well under 90.
+    let reports = sent - 9;
+    assert!(reports < 90, "{reports} report requests");
+    assert!(findings.iter().all(|f| f.class == "known"), "{findings:#?}");
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_rounding_mismatch_is_one_configuration_finding(pool: PgPool) {
+    let mut world = World::new();
+    // Harvest rounds every entry up to a quarter hour; Horae does not round.
+    for entry in &mut world.entries {
+        let id = entry["id"].as_i64().unwrap();
+        if id == 11 {
+            entry["hours"] = num("1.1");
+            entry["rounded_hours"] = num("1.25");
+        }
+    }
+    let harness = Harness::import(pool, world).await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.harvest_rounding, "up 15");
+    assert_eq!(summary.horae_rounding, "off");
+    let setting = find(&findings, "rounding_setting", |_| true);
+    assert_eq!(class(setting), ("different", None));
+    assert_eq!(field(setting, "rounding"), ("up 15", "off"));
+    // The totals were compared under Harvest's rule: no hours differ.
+    let hours: Vec<_> = findings
+        .iter()
+        .filter(|f| f.layer == "totals" && f.fields.iter().any(|field| field.field == "hours"))
+        .collect();
+    assert!(hours.is_empty(), "{hours:#?}");
+    // And Horae's own setting is unchanged.
+    let round = sqlx::query_scalar!(
+        "SELECT round_minutes FROM organizations WHERE id = $1",
+        harness.org
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .unwrap();
+    assert_eq!(round, 0);
+}
+
+/// A replay as a mirror pass stores it (research R-12).
+async fn stage(
+    pool: &PgPool,
+    org: Uuid,
+    harvest_id: i64,
+    outcome: &str,
+    rule: Option<horae_core::parity::Rule>,
+    code: Option<&str>,
+    fields: &[horae_core::parity::FieldDiff],
+) {
+    let pattern_fields: &[horae_core::parity::FieldDiff] =
+        if outcome == "refused" { &[] } else { fields };
+    let pattern = horae_core::parity::OperationPattern {
+        action: "update",
+        outcome,
+        rule,
+        code,
+        fields: pattern_fields,
+        treated_as_active: true,
+    }
+    .fingerprint();
+    sqlx::query!(
+        "INSERT INTO harvest_operation_replays
+           (id, org_id, action, outcome, rule, code, harvest_id, fields, pattern,
+            treated_as_active)
+         VALUES ($1, $2, 'update', $3, $4, $5, $6, $7, $8, true)",
+        Uuid::now_v7(),
+        org,
+        outcome,
+        rule.map(horae_core::parity::Rule::as_str),
+        code,
+        harvest_id,
+        serde_json::to_value(fields).unwrap(),
+        pattern.as_slice(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A parity run with nothing but the staged replays: no Harvest records.
+async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
+    let snapshot = Snapshot {
+        at: Utc::now(),
+        import_job_id: Uuid::now_v7(),
+    };
+    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot)
+        .await
+        .unwrap();
+    let meta = RunMeta {
+        months: Vec::new(),
+        weeks: Vec::new(),
+        harvest_rounding: "unknown".into(),
+        horae_rounding: "off".into(),
+    };
+    store::finish(pool, org, run_id, &Comparison::default(), &meta)
+        .await
+        .unwrap();
+    run_id
+}
+
+async fn bare_org(pool: &PgPool) -> Uuid {
+    let org = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO organizations (id, name) VALUES ($1, 'Replays')",
+        org
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    org
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
+    use horae_core::parity::{FieldDiff, Rule};
+    let org = bare_org(&pool).await;
+    let daily = "conflict: Daily hours cannot exceed 240.";
+    let refusal = [FieldDiff::new("outcome", "accepted", daily)];
+    for id in 1..=3 {
+        stage(&pool, org, id, "refused", None, Some(daily), &refusal).await;
+    }
+    let billable = [FieldDiff::new("billable", "true", "false")];
+    stage(&pool, org, 4, "different", None, None, &billable).await;
+    let locked = format!("conflict: {}", crate::ops::time::APPROVAL_COVERAGE);
+    let lock = [FieldDiff::new("outcome", "accepted", &locked)];
+    stage(
+        &pool,
+        org,
+        5,
+        "refused",
+        Some(Rule::ApprovalLock),
+        Some(&locked),
+        &lock,
+    )
+    .await;
+    stage(&pool, org, 6, "equal", None, None, &[]).await;
+    stage(
+        &pool,
+        org,
+        7,
+        "skipped",
+        None,
+        Some("nothing the operation edits changed"),
+        &[],
+    )
+    .await;
+
+    let run_id = store_run(&pool, org).await;
+    let summary = store::runs(&pool, org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    let counts = &summary.counts["operations"];
+    assert_eq!(
+        (
+            counts.equal,
+            counts.different,
+            counts.refused,
+            counts.skipped
+        ),
+        (1, 1, 3, 1)
+    );
+    assert_eq!(counts.known.get("approval_lock"), Some(&1));
+    // Two unexplained patterns at once: no second run needed.
+    assert_eq!((summary.unexplained, summary.pending), (2, 0));
+
+    let findings = store::findings(&pool, org, run_id).await.unwrap();
+    assert_eq!(findings.len(), 3, "{findings:#?}");
+    let refused = find(&findings, "time_entry", |f| f.class == "refused");
+    assert!(refused.confirmed);
+    let key = refused.aggregate_key.as_ref().unwrap();
+    assert_eq!(key["replays"], 3);
+    assert_eq!(key["code"], daily);
+    assert_eq!(key["treated_as_active"], true);
+    assert_eq!(key["sample"].as_array().unwrap().len(), 3);
+    let known = find(&findings, "time_entry", |f| f.class == "known");
+    assert_eq!(class(known), ("known", Some("approval_lock")));
+    assert!(!known.confirmed);
+    let different = find(&findings, "time_entry", |f| f.class == "different");
+    assert_eq!(field(different, "billable"), ("true", "false"));
+
+    // The CSV lists each replay behind a pattern, and each skipped one with why.
+    let mut conn = pool.acquire().await.unwrap();
+    let rows = store::findings_per_record(&mut conn, org, run_id)
+        .await
+        .unwrap();
+    let mut ids: Vec<_> = rows.iter().filter_map(|row| row.harvest_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3, 4, 5, 7]);
+    let skipped = rows.iter().find(|row| row.class == "skipped").unwrap();
+    assert_eq!(skipped.harvest_id, Some(7));
+    assert_eq!(
+        skipped.aggregate_key.as_ref().unwrap()["code"],
+        "nothing the operation edits changed"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.aggregate_key.as_ref().unwrap().get("sample").is_none())
+    );
+
+    // The next run takes only what was replayed since.
+    stage(&pool, org, 8, "refused", None, Some(daily), &refusal).await;
+    let next = store_run(&pool, org).await;
+    let findings = store::findings(&pool, org, next).await.unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].aggregate_key.as_ref().unwrap()["replays"], 1);
+    assert_eq!(findings[0].first_seen_run_id, run_id);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
+    let org = bare_org(&pool).await;
+    stage(&pool, org, 1, "equal", None, None, &[]).await;
+    let snapshot = Snapshot {
+        at: Utc::now(),
+        import_job_id: Uuid::now_v7(),
+    };
+    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot)
+        .await
+        .unwrap();
+    store::fail(&pool, org, failed, "Harvest was down")
+        .await
+        .unwrap();
+    let run_id = store_run(&pool, org).await;
+    let summary = store::runs(&pool, org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(summary.counts["operations"].equal, 1);
+}

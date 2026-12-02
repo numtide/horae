@@ -11,6 +11,7 @@ mod invoices;
 mod paging;
 pub(super) mod people;
 mod scale;
+mod shared_keys;
 mod updates;
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

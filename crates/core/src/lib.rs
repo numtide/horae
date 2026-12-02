@@ -5,6 +5,7 @@ pub mod duration;
 pub mod importers;
 pub mod invoice;
 pub mod money;
+pub mod parity;
 pub mod permissions;
 pub mod project;
 pub mod project_activity;

@@ -232,7 +232,7 @@ const sunday = new Date(monday.getTime() + 6 * 86400000).toISOString().slice(0, 
     await check('shared toasts keep message and dismiss control inside the viewport at normal and enlarged text', async () => {
       await visit('/components', 'get_current_timer');
       const toasts = page.locator('.gallery-section .toast');
-      await expect(toasts).toHaveCount(3);
+      await expect(toasts).toHaveCount(5);
       // Stress only a rendered label, not stored data.
       await toasts.last().locator('.toast-msg').evaluate(el => { el.textContent = `Draft saved ${'unbroken_reference_'.repeat(6)}`; });
       try {
@@ -247,6 +247,8 @@ const sunday = new Date(monday.getTime() + 6 * 86400000).toISOString().slice(0, 
               }, { theme, fontSize });
               await toasts.last().scrollIntoViewIfNeeded();
               const problems = await toasts.evaluateAll(toasts => toasts.flatMap(toast => {
+                // Five toasts at 200% text are taller than a phone screen; check each in view.
+                toast.scrollIntoView({ block: 'center' });
                 const box = toast.getBoundingClientRect(), problems = [];
                 const name = toast.querySelector('.toast-msg').textContent.slice(0, 20);
                 if (box.left < -1 || box.right > innerWidth + 1) problems.push(`${name}: outside viewport ${box.left}..${box.right}`);
@@ -264,7 +266,7 @@ const sunday = new Date(monday.getTime() + 6 * 86400000).toISOString().slice(0, 
                 return problems;
               }));
               assert.deepEqual(problems, [], label);
-              await expect(toasts.last().getByRole('button', { name: 'Dismiss', exact: true })).toBeInViewport({ ratio: 1 });
+              await expect(toasts.last().getByRole('button', { name: 'Close', exact: true })).toBeInViewport({ ratio: 1 });
             }
           }
         }

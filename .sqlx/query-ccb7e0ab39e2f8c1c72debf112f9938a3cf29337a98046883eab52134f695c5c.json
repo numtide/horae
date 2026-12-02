@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT horae_id FROM harvest_import_map\n              WHERE org_id = $1 AND harvest_entity_type = 'time_entry' AND harvest_import_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "ccb7e0ab39e2f8c1c72debf112f9938a3cf29337a98046883eab52134f695c5c"
+}

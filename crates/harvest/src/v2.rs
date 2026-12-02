@@ -35,44 +35,22 @@ pub struct ApiProject {
     pub starts_on: Option<NaiveDate>,
     pub ends_on: Option<NaiveDate>,
     pub updated_at: Option<DateTime<Utc>>,
+    #[serde(default = "yes")]
+    pub is_billable: bool,
     /// `Project`, `Tasks`, `People` or `none`: which rate bills the time.
     #[serde(default)]
     pub bill_by: Option<String>,
+    #[serde(default)]
+    pub budget_by: Option<String>,
+    #[serde(default)]
+    pub budget: Option<serde_json::Number>,
+    #[serde(default)]
+    pub is_fixed_fee: bool,
+    #[serde(default)]
+    pub fee: Option<serde_json::Number>,
     /// The project's rate, used when it bills by project.
     #[serde(default)]
     pub hourly_rate: Option<serde_json::Number>,
-}
-
-/// A task on a project (`/v2/task_assignments`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApiTaskAssignment {
-    pub id: i64,
-    pub project: ApiRef,
-    pub task: ApiRef,
-    #[serde(default = "yes")]
-    pub is_active: bool,
-    #[serde(default)]
-    pub billable: bool,
-    pub hourly_rate: Option<serde_json::Number>,
-    pub updated_at: Option<DateTime<Utc>>,
-}
-
-/// A person on a project (`/v2/user_assignments`).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ApiUserAssignment {
-    pub id: i64,
-    pub project: ApiRef,
-    pub user: ApiRef,
-    #[serde(default = "yes")]
-    pub is_active: bool,
-    #[serde(default)]
-    pub is_project_manager: bool,
-    #[serde(default = "yes")]
-    pub use_default_rates: bool,
-    pub hourly_rate: Option<serde_json::Number>,
-    /// Hours.
-    pub budget: Option<serde_json::Number>,
-    pub updated_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,6 +80,9 @@ pub struct ApiUser {
     pub last_name: String,
     #[serde(default = "yes")]
     pub is_active: bool,
+    // Read by the parity check; the importer does not carry it yet.
+    #[serde(default)]
+    pub timezone: Option<String>,
     /// The person's billable rate where a project bills by person and the
     /// person's assignment uses the default rates.
     #[serde(default)]
@@ -142,6 +123,103 @@ pub struct ApiTimeEntry {
     /// The invoice that billed the entry, when it is billed.
     #[serde(default)]
     pub invoice: Option<ApiInvoiceRef>,
+    /// `hours` under the account's time rounding, as reports and invoices
+    /// use them.
+    #[serde(default)]
+    pub rounded_hours: Option<serde_json::Number>,
+    #[serde(default)]
+    pub is_locked: bool,
+    /// `unsubmitted`, `submitted` or `approved`.
+    #[serde(default)]
+    pub approval_status: Option<String>,
+    #[serde(default)]
+    pub created_at: Option<DateTime<Utc>>,
+}
+
+/// A task on a project (`/v2/task_assignments`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiTaskAssignment {
+    pub id: i64,
+    pub project: ApiRef,
+    pub task: ApiRef,
+    #[serde(default = "yes")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub billable: Option<bool>,
+    #[serde(default)]
+    pub hourly_rate: Option<serde_json::Number>,
+    #[serde(default)]
+    pub budget: Option<serde_json::Number>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// A person on a project (`/v2/user_assignments`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiUserAssignment {
+    pub id: i64,
+    pub project: ApiRef,
+    pub user: ApiRef,
+    #[serde(default = "yes")]
+    pub is_active: bool,
+    #[serde(default)]
+    pub is_project_manager: bool,
+    #[serde(default = "yes")]
+    pub use_default_rates: bool,
+    #[serde(default)]
+    pub hourly_rate: Option<serde_json::Number>,
+    #[serde(default)]
+    pub budget: Option<serde_json::Number>,
+    pub updated_at: Option<DateTime<Utc>>,
+}
+
+/// One row of `/v2/reports/time/{clients,projects,tasks,team}`: the id of
+/// whatever the report groups by is set.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiTimeReportRow {
+    #[serde(default)]
+    pub client_id: Option<i64>,
+    #[serde(default)]
+    pub project_id: Option<i64>,
+    #[serde(default)]
+    pub task_id: Option<i64>,
+    #[serde(default)]
+    pub user_id: Option<i64>,
+    pub total_hours: serde_json::Number,
+    pub billable_hours: serde_json::Number,
+    #[serde(default)]
+    pub currency: Option<String>,
+    /// Absent unless the connection may see billable rates.
+    #[serde(default)]
+    pub billable_amount: Option<serde_json::Number>,
+}
+
+/// One project of `/v2/reports/uninvoiced`. Its `uninvoiced_amount`
+/// includes `uninvoiced_expenses`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiUninvoicedRow {
+    pub client_id: i64,
+    pub project_id: i64,
+    #[serde(default)]
+    pub currency: Option<String>,
+    pub total_hours: serde_json::Number,
+    pub uninvoiced_hours: serde_json::Number,
+    #[serde(default)]
+    pub uninvoiced_expenses: Option<serde_json::Number>,
+    pub uninvoiced_amount: serde_json::Number,
+}
+
+/// The account's features (`/v2/company`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ApiCompany {
+    /// `Monday`, `Sunday`, …
+    #[serde(default)]
+    pub week_start_day: Option<String>,
+    #[serde(default)]
+    pub invoice_feature: bool,
+    #[serde(default)]
+    pub approval_feature: bool,
+    #[serde(default)]
+    pub expense_feature: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

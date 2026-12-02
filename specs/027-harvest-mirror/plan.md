@@ -132,7 +132,7 @@ crates/server/migrations/00NN_*.sql
 
 ## Delivery
 
-Ten PRs. Each leaves `nix flake check` green and is reviewable on its own.
+Eleven PRs. Each leaves `nix flake check` green and is reviewable on its own.
 
 1. **Extract `horae-jobs`** (US1; FR-001 to FR-004). Move the mechanism, keep table names and
    behaviour; the server registers the two import handlers. Build times before and after in the PR
@@ -153,10 +153,23 @@ Ten PRs. Each leaves `nix flake check` green and is reviewable on its own.
    full pass runs.
 1. **Deletions reconciliation** (US6; FR-019).
 1. **Read-only guard and marking, status page, CLI** (US3, US4; FR-020 to FR-026).
-1. **Parity checker** (US5; FR-027 to FR-033, FR-035, FR-036 except the rehearsal).
+1. **Parity checker** (US5; FR-027 to FR-033, FR-035, FR-036 except the rehearsal). Built before
+   PR 4 (Clarifications, 2026-12-01): it needs a connection and a completed full import, not the
+   mirror, and compares the import's snapshot. Migration `0020_harvest_parity.sql`; the core rules
+   in `crates/core/src/parity.rs`; the layers in `crates/server/src/parity/`; operations in
+   `ops::harvest_parity`; the CSV route in `crates/api/src/harvest_parity.rs`; server functions in
+   `crates/horae/src/server_fns/importers/parity.rs`; `horae parity …` and `horae jobs findings`;
+   a parity panel in the Harvest section that works without the mirror.
 1. **Parity alerts and the rehearsal on the test account** (US5; FR-034, FR-036).
 1. **Cutover** (US7; FR-037, FR-038).
 1. **Write-through, optional** (US8; FR-039 to FR-041). Only after the maintainer authorizes it.
+1. **Shadow operations** (US10; FR-042 to FR-049; research R-12). Approved 2026-12-01 as "option 1";
+   lands after PR 4 and PR 7, and before PR 6, whose guard honours its replay context. The time
+   entry step replays each entry it is about to apply through `ops::time::apply` as the entry's
+   person, in a `ReplayTx` that always rolls back (`ops::begin_replay`), and stores the outcome in
+   `harvest_operation_replays`; parity's fourth layer, `operations`, groups them per pattern,
+   confirmed from the first sighting. Migration `0022_harvest_operation_replays.sql`. Deletions are
+   replayed once PR 5 finds them.
 
 LISTEN/NOTIFY wake-ups (R-5) are an optional task after PR 3; they change no contract.
 

@@ -26,6 +26,7 @@ mod catalog;
 pub(crate) mod differences;
 mod entries;
 pub mod job;
+mod replay;
 #[cfg(test)]
 mod tests;
 
@@ -163,7 +164,11 @@ pub(crate) async fn run_pass(
     job: Option<&horae_jobs::JobContext>,
 ) -> Result<MirrorPassReport, ApiImportError> {
     let mut connection = super::lock_import(pool, org_id).await?;
-    let work = in_session(&mut connection, org_id, cfg, http, scope);
+    let replay = Replay {
+        pool,
+        pass_job_id: job.map(horae_jobs::JobContext::id),
+    };
+    let work = in_session(&mut connection, replay, org_id, cfg, http, scope);
     // A cancelled or lost attempt stops between statements; what it committed
     // is complete pages, which the next pass reads again as unchanged.
     let result = match job {
@@ -198,8 +203,17 @@ pub(crate) async fn run_pass(
     result
 }
 
+/// What the time entry step needs to replay entries (research R-12): its own
+/// connections, apart from the pass's, and the pass's job.
+#[derive(Clone, Copy)]
+struct Replay<'p> {
+    pool: &'p PgPool,
+    pass_job_id: Option<Uuid>,
+}
+
 async fn in_session(
     conn: &mut PgConnection,
+    replay: Replay<'_>,
     org_id: Uuid,
     cfg: &crate::config::HarvestConfig,
     http: ApiHttp,
@@ -271,6 +285,7 @@ async fn in_session(
     .map_err(anyhow::Error::from)?;
     let mut pass = Pass {
         conn,
+        replay,
         org_id,
         currency,
         harvest: Harvest {
@@ -403,6 +418,7 @@ struct Billing {
 
 struct Pass<'c> {
     conn: &'c mut PgConnection,
+    replay: Replay<'c>,
     org_id: Uuid,
     currency: String,
     harvest: Harvest,

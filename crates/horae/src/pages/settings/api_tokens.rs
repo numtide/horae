@@ -42,6 +42,7 @@ pub fn SettingsApiTokens() -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut created = use_signal(|| None::<CreatedApiToken>);
     let mut revoke_error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
 
     let edit_name = use_callback(move |e: FormEvent| name.set(e.value()));
     let pick_expiry = use_callback(move |value: String| expiry.set(value));
@@ -49,7 +50,10 @@ pub fn SettingsApiTokens() -> Element {
         revoke_error.set(None);
         spawn(async move {
             match server_fns::revoke_api_token(id.to_string()).await {
-                Ok(_) => tokens.restart(),
+                Ok(_) => {
+                    toasts.success(tr.api_tokens_revoked_toast());
+                    tokens.restart();
+                }
                 Err(_) => revoke_error.set(Some(tr.api_tokens_revoke_failed())),
             }
         });

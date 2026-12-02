@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id, CASE WHEN state IN ('approved', 'invoiced') THEN 'approved'\n                               WHEN state = 'submitted' THEN 'submitted'\n                               ELSE 'unsubmitted' END AS \"state!\"\n             FROM time_entries WHERE org_id = $1 AND spent_date BETWEEN $2 AND $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "state!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Date",
+        "Date"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "5d689783e104f7f08107fb3e8fa659400eda20f762f531bd0877aada472575b7"
+}

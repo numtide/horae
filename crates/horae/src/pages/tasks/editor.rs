@@ -20,7 +20,7 @@ pub(super) struct Selection {
 #[component]
 pub(super) fn TaskEditor(
     selected: Signal<Option<Selection>>,
-    on_saved: Callback<String>,
+    on_saved: Callback<ToastSpec>,
     on_denied: Callback<()>,
 ) -> Element {
     let mut selected = selected;
@@ -51,7 +51,7 @@ pub(super) fn TaskEditor(
 fn TaskForm(
     selection: Selection,
     busy: Signal<bool>,
-    on_saved: Callback<String>,
+    on_saved: Callback<ToastSpec>,
     on_denied: Callback<()>,
 ) -> Element {
     let tr = crate::i18n::use_tr();
@@ -139,23 +139,26 @@ fn TaskForm(
                     .await
                 }
             };
-            let message = match (&saved, add_to_all) {
+            let toast = match (&saved, add_to_all) {
                 (Ok(created), true) => {
                     // The task exists now: a failure here is reported, not undone.
                     match server_fns::add_task_to_all_projects(created.id.to_string(), requester)
                         .await
                     {
                         // A new task has no links to turn back on.
-                        Ok(links) => tr.tasks_created_added(links.added),
-                        Err(_) => tr.tasks_created_not_added(),
+                        Ok(links) => ToastSpec::success(tr.tasks_created_added(links.added)),
+                        Err(_) => ToastSpec {
+                            kind: ToastKind::Warning,
+                            ..ToastSpec::success(tr.tasks_created_not_added())
+                        },
                     }
                 }
-                _ if task_id.is_some() => tr.tasks_updated(),
-                _ => tr.tasks_created(),
+                _ if task_id.is_some() => ToastSpec::success(tr.tasks_updated()),
+                _ => ToastSpec::success(tr.tasks_created()),
             };
             busy.set(false);
-            match outcome(saved, |_| message) {
-                Outcome::Done(message) => on_saved.call(message),
+            match outcome(saved, |_| toast) {
+                Outcome::Done(toast) => on_saved.call(toast),
                 Outcome::Denied => on_denied.call(()),
                 Outcome::Refused(message) => error.set(Some(message)),
                 Outcome::Unconfirmed => error.set(Some(tr.tasks_save_unconfirmed())),

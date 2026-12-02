@@ -320,7 +320,7 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     assert.equal(Number(sql('SELECT count(*) FROM project_fee_occurrences')), feesBefore + 1);
     assert.deepEqual(await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith('horae-invoice-request:v1:'))), [['horae-invoice-request:v1:another-org:another-user', 'Private other-account recovery']]);
     const saveChanges = page.getByRole('button', { name: 'Save draft', exact: true });
-    const saved = page.getByRole('status').filter({ hasText: 'Draft saved' });
+    const saved = page.locator('.toast').filter({ hasText: 'Draft saved' });
     await editValues(page);
     await expect(page.getByLabel('Fee amount (EUR)', { exact: true })).toHaveValue('125.00');
     await page.getByLabel('Discount (%)', { exact: true }).fill('10');
