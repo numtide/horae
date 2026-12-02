@@ -720,14 +720,21 @@ async fn a_replay_is_let_through_and_its_flag_ends_with_its_transaction(pool: Pg
         .connect_with((*pool.connect_options()).clone())
         .await
         .unwrap();
-    let mut replay = single.begin().await.unwrap();
-    mirror::begin_replay_in(&mut replay).await.unwrap();
-    mirror::guard(&mut replay, org, MirrorEntity::Client, None)
-        .await
-        .unwrap();
-    // A replay never commits; a commit would end the setting just the same.
-    replay.commit().await.unwrap();
-    let mut next = single.begin().await.unwrap();
-    let answer = mirror::guard(&mut next, org, MirrorEntity::Client, None).await;
-    assert!(read_only(&answer), "{answer:?}");
+    // A replay rolls back; a commit must end the setting just the same.
+    for commit in [false, true] {
+        let mut replay = single.begin().await.unwrap();
+        mirror::begin_replay_in(&mut replay).await.unwrap();
+        mirror::guard(&mut replay, org, MirrorEntity::Client, None)
+            .await
+            .unwrap();
+        if commit {
+            replay.commit().await.unwrap();
+        } else {
+            replay.rollback().await.unwrap();
+        }
+        let mut next = single.begin().await.unwrap();
+        let answer = mirror::guard(&mut next, org, MirrorEntity::Client, None).await;
+        assert!(read_only(&answer), "commit {commit}: {answer:?}");
+        next.rollback().await.unwrap();
+    }
 }
