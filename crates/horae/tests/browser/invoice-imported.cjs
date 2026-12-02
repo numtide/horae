@@ -76,7 +76,7 @@ sql(`BEGIN;
     await expect(page.locator('#invoice-duplicate')).toHaveCount(0);
     await expect(page.locator('#invoice-void')).toBeVisible();
     await page.locator('#invoice-write-off').click();
-    await expect(page.getByRole('status').filter({ hasText: 'Invoice written off' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Invoice written off' })).toBeVisible();
     await expect(header.locator('.badge').first()).toHaveText('Written off');
     await expect(page.getByRole('button', { name: 'Mark as paid', exact: true })).toHaveCount(0);
     assert.equal(sql(`SELECT status FROM invoices WHERE id = '${invoice}'`), 'closed');

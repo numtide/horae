@@ -530,9 +530,7 @@ async fn a_period_whose_time_all_waits_for_approval_is_an_empty_preview(pool: Pg
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 #[serial_test::serial]
-async fn uninvoiced_matches_a_preview_names_the_last_invoice_and_skips_archived_clients(
-    pool: PgPool,
-) {
+async fn uninvoiced_matches_a_preview_and_names_the_last_invoice(pool: PgPool) {
     let ids = billable(&pool).await;
     let first = generate_invoice_for_period(&pool, ids.org_id, ids.client_id, day(), day())
         .await
@@ -585,7 +583,22 @@ async fn uninvoiced_matches_a_preview_names_the_last_invoice_and_skips_archived_
 
     let step_two = last_invoice(&pool, &ids).await.unwrap();
     assert_eq!(step_two, Some(last));
+}
 
+/// Archiving a client and its project does not settle their unbilled time:
+/// the view lists it, as Harvest's uninvoiced report does, until it is
+/// invoiced.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+#[serial_test::serial]
+async fn uninvoiced_lists_archived_clients_until_their_time_is_invoiced(pool: PgPool) {
+    let ids = billable(&pool).await;
+    sqlx::query!(
+        "UPDATE projects SET active = false WHERE id = $1",
+        ids.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query!(
         "UPDATE clients SET active = false WHERE id = $1",
         ids.client_id
@@ -593,6 +606,16 @@ async fn uninvoiced_matches_a_preview_names_the_last_invoice_and_skips_archived_
     .execute(&pool)
     .await
     .unwrap();
+    let clients = uninvoiced(&pool, &ids).await.unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].client_id, ids.client_id);
+    assert!(!clients[0].client_active);
+    assert_eq!(clients[0].unbilled_minutes, 60);
+    assert_eq!(clients[0].time[0].cents, 10000);
+
+    generate_invoice_for_period(&pool, ids.org_id, ids.client_id, day(), day())
+        .await
+        .unwrap();
     assert_eq!(uninvoiced(&pool, &ids).await.unwrap(), Vec::new());
 }
 

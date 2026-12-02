@@ -58,6 +58,7 @@ action-clear-filters = Clear filters
 ## Common words
 
 common-session-ended = Your session has ended. Sign in again to continue.
+common-settings-saved = Settings saved
 
 ## Navigation and shell
 
@@ -118,6 +119,11 @@ select-field-choose-label = Choose { $label }
 select-field-search-label = Search { $label }
 select-field-search-placeholder = Search…
 select-field-loading = Loading choices…
+toast-region-label = Notifications
+toast-close = Close
+toast-undo = Undo
+# A failed Undo; `reason` is the server's message.
+toast-undo-failed = Could not undo: { $reason }
 
 ## Settings
 
@@ -136,7 +142,7 @@ settings-profile-zone-hint = Decides which day is today on your timesheet and wh
 # Completes "Choose …" and "Search …" in the picker's accessible names.
 settings-profile-zone-choice = time zone
 settings-profile-zone-default = Workspace default ({ $zone })
-settings-profile-saved = Profile saved.
+settings-profile-saved = Profile saved
 settings-profile-save-failed = Could not save your profile. Try again.
 settings-profile-cancel = Cancel
 settings-profile-save = Save
@@ -305,6 +311,12 @@ apps-revoke-title = Revoke { $name }’s access?
 apps-revoke-body = The app loses access to { $name }’s account at once. They can allow it again later.
 apps-revoke-confirm = Revoke
 apps-revoke-failed = Could not revoke the authorization. Try again.
+apps-revoked-toast = { $name }’s access revoked
+apps-saved-toast = App saved
+apps-registered-toast = { $name } registered
+apps-deleted-toast = { $name } deleted
+apps-enabled-toast = App enabled
+apps-disabled-toast = App disabled
 
 ## API tokens
 
@@ -320,6 +332,7 @@ api-tokens-revoke-body = Anything that uses this token loses access at once. A r
 api-tokens-revoke = Revoke
 api-tokens-revoke-action = Revoke…
 api-tokens-revoke-failed = Could not revoke the token. Try again.
+api-tokens-revoked-toast = Token revoked
 api-tokens-loading = Loading your tokens…
 api-tokens-what = your tokens
 api-tokens-created = Token “{ $name }” created
@@ -515,6 +528,11 @@ clients-restore = Restore client
 clients-restoring = Restoring client…
 clients-archived-toast = { $name } archived
 clients-restored-toast = { $name } restored
+# `reason` is the server's message.
+clients-status-failed = Could not change client status: { $reason }
+clients-view-projects = View this client's projects
+clients-created-toast = Client created
+clients-saved-toast = Client saved
 clients-form-currency = Currency
 clients-status-active = Active clients ({ $count })
 clients-status-archived = Archived clients ({ $count })
@@ -716,6 +734,7 @@ invoices-save-uncertain = The draft may have been saved. Retry the same changes 
 invoices-column-last-invoice = Last invoice
 invoices-last-invoice-date = on { $date }
 invoices-never-invoiced = Never invoiced
+invoices-client-archived = Archived
 invoices-period-since-last = Since the last invoice
 invoices-period-since = Since { $number }, from { $date }
 invoices-preview-empty = No billable time or fees in this period
@@ -756,7 +775,6 @@ invoices-settings-save-company = Save company information
 invoices-settings-save-payment = Save payment details
 invoices-settings-save-defaults = Save default values
 invoices-settings-saving = Saving…
-invoices-settings-saved = Saved.
 invoices-settings-name = Company name
 invoices-settings-address = Address
 invoices-settings-tax-id = Tax ID
@@ -797,6 +815,9 @@ harvest-client-remove-title = Remove the OAuth app?
 harvest-client-remove-confirm = Remove and disconnect
 harvest-client-change-title = Change the client ID?
 harvest-client-change-confirm = Save and disconnect
+harvest-client-saved-toast = OAuth app saved
+harvest-client-removed-toast = OAuth app removed
+harvest-disconnected-toast = Harvest disconnected
 
 ## Importers: runs
 
@@ -846,6 +867,8 @@ harvest-parity-nightly-on = Runs every night at { $time }.
 harvest-parity-nightly-off = The nightly check is off.
 harvest-parity-turn-on = Run every night
 harvest-parity-turn-off = Stop the nightly check
+harvest-parity-nightly-on-toast = Nightly check on
+harvest-parity-nightly-off-toast = Nightly check off
 harvest-parity-snapshot = Compared with the import of { $date }.
 harvest-parity-status = { $status ->
     [running] Running
@@ -936,7 +959,6 @@ people-rates = Rates…
 people-permission-history = Permission history
 people-archive = Archive
 people-restore = Restore
-people-undo = Undo
 people-added = Person added
 people-archived-toast = Person archived
 people-restored = Person restored
@@ -1082,6 +1104,8 @@ approvals-approved-notice = { $requested ->
     [one] Approved { $approved } of { $requested } timesheet
    *[other] Approved { $approved } of { $requested } timesheets
 }
+approvals-approved-toast = Timesheet approved
+approvals-reopened-toast = Timesheet reopened
 approvals-approve-for = Approve { $name }'s week
 approvals-reopen-for = Reopen { $name }'s week
 
@@ -1090,6 +1114,19 @@ approvals-reopen-for = Reopen { $name }'s week
 projects-title = Projects
 projects-load-failed = Could not load projects
 projects-archive-failed = Could not archive the project. Try again, or refresh the page.
+projects-bulk-archived = { $count ->
+    [one] Archived { $count } project
+   *[other] Archived { $count } projects
+}
+projects-bulk-reactivated = { $count ->
+    [one] Reactivated { $count } project
+   *[other] Reactivated { $count } projects
+}
+projects-created-toast = Project created
+projects-saved-toast = Project saved
+projects-archived-toast = Project archived
+projects-reactivated-toast = Project reactivated
+projects-undo-failed = Could not confirm restore. Retry Undo.
 projects-status-active = Active projects ({ $count })
 projects-status-budgeted = Budgeted projects ({ $count })
 projects-status-archived = Archived projects ({ $count })

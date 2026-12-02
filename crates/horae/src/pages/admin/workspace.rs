@@ -35,6 +35,7 @@ fn SettingsForm(
     let query = use_signal(String::new);
     let mut saving = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
     let pick = use_callback(move |value: String| zone.set(value));
     let options: Vec<(String, String)> = match &*zones.read() {
         Some(Ok(options)) => options
@@ -57,7 +58,10 @@ fn SettingsForm(
         spawn(async move {
             match server_fns::set_workspace_timezone(picked).await {
                 // The new zone reaches every reader through the session.
-                Ok(()) => session.refresh(),
+                Ok(()) => {
+                    toasts.success(tr.common_settings_saved());
+                    session.refresh();
+                }
                 Err(ServerFnError::ServerError {
                     code: BAD_REQUEST | FORBIDDEN,
                     message,

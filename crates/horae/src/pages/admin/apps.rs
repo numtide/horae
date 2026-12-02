@@ -12,6 +12,7 @@ use crate::components::menu::{MenuDivider, MenuItem, RowActions};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::LoadError;
 use crate::components::table::{DataTable, NameCell, TableMessage, TableSkeleton};
+use crate::components::toast::{Toasts, use_toast};
 use crate::i18n::Tr;
 use crate::models::oauth_apps::{AppKind, AppRow};
 use crate::route::Route;
@@ -36,9 +37,10 @@ pub fn AdminApps() -> Element {
     let mut dialog = use_signal(|| None::<AppDialog>);
     let mut change_error = use_signal(|| None::<String>);
     let toggling = use_signal(|| None::<Uuid>);
+    let toasts = use_toast();
     let on_toggle = use_callback(move |(id, enabled): (Uuid, bool)| {
         change_error.set(None);
-        toggle(id, enabled, toggling, change_error, tr, move || {
+        toggle(id, enabled, toggling, change_error, tr, toasts, move || {
             apps.restart()
         });
     });
@@ -170,6 +172,7 @@ fn toggle(
     mut toggling: Signal<Option<Uuid>>,
     mut error: Signal<Option<String>>,
     tr: Tr,
+    toasts: Toasts,
     reload: impl FnOnce() + 'static,
 ) {
     if toggling.peek().is_some() {
@@ -180,7 +183,14 @@ fn toggle(
         let result = server_fns::set_oauth_app_enabled(id.to_string(), enabled).await;
         toggling.set(None);
         match result {
-            Ok(_) => reload(),
+            Ok(_) => {
+                toasts.success(if enabled {
+                    tr.apps_enabled_toast()
+                } else {
+                    tr.apps_disabled_toast()
+                });
+                reload();
+            }
             Err(_) => error.set(Some(tr.apps_change_failed())),
         }
     });

@@ -123,8 +123,11 @@ const job = status => ({
       const panel = page.getByTestId('parity-panel');
       await panel.getByTestId('parity-schedule-on').click();
       await expect(panel.getByText('Runs every night at 02:30.')).toBeVisible();
+      const toasts = page.getByRole('region', { name: 'Notifications', exact: true });
+      await expect(toasts.getByText('Nightly check on')).toBeVisible();
       await panel.getByTestId('parity-schedule-off').click();
       await expect(panel.getByText('The nightly check is off.')).toBeVisible();
+      await expect(toasts.getByText('Nightly check off')).toBeVisible();
       assert.deepEqual(schedules, [{ enabled: true, local_time: '02:30' }, { enabled: false, local_time: '02:30' }]);
     });
 

@@ -216,7 +216,8 @@ pub(super) fn PrepareForClient(client: String, duplicate: Option<Uuid>) -> Eleme
                 return Ok(None);
             };
             let (clients, projects, last_invoice, template) = futures_util::join!(
-                server_fns::list_clients(false),
+                // Archived too: the uninvoiced view links here for their unbilled work.
+                server_fns::list_clients(true),
                 server_fns::list_projects(Some(id.to_string()), true),
                 server_fns::get_last_client_invoice(id.to_string()),
                 async {

@@ -140,7 +140,7 @@ const rows = [
       await page.locator('#project-bulk-menu-trigger').click();
       await page.locator('#project-bulk-menu').getByRole('menuitem', { name: 'Archive projects' }).click();
       await page.locator('#bulk-projects-dialog').getByRole('button', { name: 'Archive projects' }).click();
-    }, () => expect(page.getByRole('status').filter({ hasText: 'Archived 1 project' })).toBeVisible());
+    }, () => expect(page.locator('.toast').filter({ hasText: 'Archived 1 project' })).toBeVisible());
 
     await setChecked('Alpha three', true);
     failOverview = true;

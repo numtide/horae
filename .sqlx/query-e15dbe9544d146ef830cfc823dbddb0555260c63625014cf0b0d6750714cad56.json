@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM clients c WHERE org_id = $1 AND harvest_norm(name) = $2\n           AND NOT EXISTS (SELECT 1 FROM harvest_import_map m\n                            WHERE m.org_id = $1 AND m.harvest_entity_type = 'client'\n                              AND m.horae_id = c.id AND m.harvest_import_id <> $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e15dbe9544d146ef830cfc823dbddb0555260c63625014cf0b0d6750714cad56"
+}

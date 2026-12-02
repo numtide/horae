@@ -80,6 +80,7 @@ pub fn ParityPanel() -> Element {
             busy.set(false);
         });
     });
+    let toasts = crate::components::toast::use_toast();
     let schedule = use_callback(move |enabled: bool| {
         spawn(async move {
             if *busy.peek() {
@@ -87,10 +88,15 @@ pub fn ParityPanel() -> Element {
             }
             busy.set(true);
             error.set(None);
-            if let Err(e) =
-                server_fns::set_harvest_parity_schedule(enabled, NIGHTLY_AT.to_owned()).await
-            {
-                error.set(Some(e.to_string()));
+            match server_fns::set_harvest_parity_schedule(enabled, NIGHTLY_AT.to_owned()).await {
+                Ok(_) => {
+                    toasts.success(if enabled {
+                        tr.harvest_parity_nightly_on_toast()
+                    } else {
+                        tr.harvest_parity_nightly_off_toast()
+                    });
+                }
+                Err(e) => error.set(Some(e.to_string())),
             }
             busy.set(false);
             follow += 1;

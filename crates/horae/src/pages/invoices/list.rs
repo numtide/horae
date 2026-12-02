@@ -584,6 +584,10 @@ fn UninvoicedRow(client: UninvoicedClient, can_prepare: bool) -> Element {
                 } else {
                     span { class: "wrap-anywhere", "{client.client_name}" }
                 }
+                if !client.client_active {
+                    " "
+                    Badge { variant: "neutral", {tr.invoices_client_archived()} }
+                }
             }
             td { class: "text-mono text-right", {horae_core::duration::format_hhmm(client.unbilled_minutes)} }
             td { class: "text-mono text-right", {amounts_or_dash(Some(client.time.as_slice()))} }

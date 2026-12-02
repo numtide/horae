@@ -13,11 +13,15 @@ pub fn AdminApiTokens() -> Element {
     let tr = crate::i18n::use_tr();
     let mut tokens = use_resource(server_fns::list_org_api_tokens);
     let mut revoke_error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
     let on_revoke = use_callback(move |id: Uuid| {
         revoke_error.set(None);
         spawn(async move {
             match server_fns::revoke_api_token(id.to_string()).await {
-                Ok(_) => tokens.restart(),
+                Ok(_) => {
+                    toasts.success(tr.api_tokens_revoked_toast());
+                    tokens.restart();
+                }
                 Err(_) => revoke_error.set(Some(tr.api_tokens_revoke_failed())),
             }
         });
