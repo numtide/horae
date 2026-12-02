@@ -716,6 +716,7 @@ invoices-save-uncertain = The draft may have been saved. Retry the same changes 
 invoices-column-last-invoice = Last invoice
 invoices-last-invoice-date = on { $date }
 invoices-never-invoiced = Never invoiced
+invoices-client-archived = Archived
 invoices-period-since-last = Since the last invoice
 invoices-period-since = Since { $number }, from { $date }
 invoices-preview-empty = No billable time or fees in this period

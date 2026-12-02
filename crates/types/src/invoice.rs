@@ -208,6 +208,8 @@ impl LastInvoice {
 pub struct UninvoicedClient {
     pub client_id: Uuid,
     pub client_name: String,
+    /// False for an archived client, whose unbilled work is still listed.
+    pub client_active: bool,
     pub unbilled_minutes: i64,
     /// Unbilled time priced at today's billable rates, per currency.
     pub time: Vec<CurrencyAmount>,
