@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM tasks t WHERE org_id = $1 AND harvest_norm(name) = $2\n           AND NOT EXISTS (SELECT 1 FROM harvest_import_map m\n                            WHERE m.org_id = $1 AND m.harvest_entity_type = 'task'\n                              AND m.horae_id = t.id AND m.harvest_import_id <> $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "70b99dd563e7d236c8bb65a96c6add74d065fc3a369f07f20d8b98a067576ebc"
+}
