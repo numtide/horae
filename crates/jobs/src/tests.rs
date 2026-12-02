@@ -306,10 +306,162 @@ async fn an_exhausted_job_of_a_kind_without_a_handler_is_not_failed(pool: sqlx::
         .execute(&pool)
         .await
         .unwrap();
-    claim_registered(&pool, &registry(), "worker")
+    registry().cleanup(&pool).await.unwrap();
+    assert_eq!(row(&pool, id).await.status, "queued");
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn cleanup_ends_an_exhausted_job_whose_worker_died(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let id = insert_job(&pool, org_id, "echo", serde_json::json!({}), 1).await;
+    let registry = registry();
+    claim_registered(&pool, &registry, "dead-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query!(
+        "UPDATE horae_jobs SET lease_until = now() - interval '1 second' WHERE id = $1",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The claim leaves it to the cleanup, so an empty poll stays one statement.
+    assert!(
+        claim_registered(&pool, &registry, "worker")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(row(&pool, id).await.status, "running");
+    registry.cleanup(&pool).await.unwrap();
+    let ended = row(&pool, id).await;
+    assert_eq!(ended.status, "failed");
+    assert_eq!(
+        ended.last_error.as_deref(),
+        Some("Job attempt limit reached after interruption")
+    );
+    let outcomes: Vec<_> = attempts(&pool, id)
+        .await
+        .into_iter()
+        .map(|a| a.outcome)
+        .collect();
+    assert_eq!(outcomes, [Some("interrupted".to_owned())]);
+}
+
+/// Its own cleanup always fails.
+struct Broken;
+
+impl Handler for Broken {
+    fn kind(&self) -> &'static str {
+        "broken"
+    }
+
+    fn policy(&self) -> RetryPolicy {
+        RetryPolicy::default()
+    }
+
+    fn cleanup<'a>(&'a self, _pool: &'a sqlx::PgPool) -> BoxFuture<'a, anyhow::Result<()>> {
+        Box::pin(async { anyhow::bail!("uploads unreachable") })
+    }
+
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a JobContext,
+        _payload: serde_json::Value,
+    ) -> BoxFuture<'a, Result<Completed, JobError>> {
+        Box::pin(async {
+            Ok(Completed {
+                report: serde_json::json!({}),
+                processed_count: 0,
+            })
+        })
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn a_failing_handler_cleanup_does_not_hold_back_the_rest(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let id = insert_job(&pool, org_id, "echo", serde_json::json!({}), 1).await;
+    let mut registry = registry();
+    registry.register(Broken);
+    claim_registered(&pool, &registry, "dead-worker")
+        .await
+        .unwrap()
+        .unwrap();
+    sqlx::query!(
+        "UPDATE horae_jobs SET lease_until = now() - interval '1 second' WHERE id = $1",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let error = registry.cleanup(&pool).await.unwrap_err();
+    assert_eq!(error.to_string(), "uploads unreachable");
+    assert_eq!(row(&pool, id).await.status, "failed");
+}
+
+/// Keeps its succeeded runs for an hour.
+struct Brief;
+
+impl Handler for Brief {
+    fn kind(&self) -> &'static str {
+        "brief"
+    }
+
+    fn policy(&self) -> RetryPolicy {
+        RetryPolicy::default()
+    }
+
+    fn keep_succeeded(&self) -> Duration {
+        Duration::from_secs(3600)
+    }
+
+    fn run<'a>(
+        &'a self,
+        _ctx: &'a JobContext,
+        _payload: serde_json::Value,
+    ) -> BoxFuture<'a, Result<Completed, JobError>> {
+        Box::pin(async {
+            Ok(Completed {
+                report: serde_json::json!({}),
+                processed_count: 0,
+            })
+        })
+    }
+}
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn a_kind_keeps_its_succeeded_jobs_for_its_own_retention(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let finished = |kind: &'static str, status: &'static str, age: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let id = insert_job(&pool, org_id, kind, serde_json::json!({}), 1).await;
+            sqlx::query!(
+                "UPDATE horae_jobs SET status = $2, finished_at = now() - $3::interval WHERE id = $1",
+                id,
+                status,
+                age as _,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let expired = finished("brief", "succeeded", "61 minutes").await;
+    let recent = finished("brief", "succeeded", "59 minutes").await;
+    let failed = finished("brief", "failed", "2 days").await;
+    let other = finished("echo", "succeeded", "2 days").await;
+    let mut registry = registry();
+    registry.register(Brief);
+    registry.cleanup(&pool).await.unwrap();
+    let left = sqlx::query_scalar!("SELECT id FROM horae_jobs ORDER BY id")
+        .fetch_all(&pool)
         .await
         .unwrap();
-    assert_eq!(row(&pool, id).await.status, "queued");
+    assert_eq!(left, [recent, failed, other], "{expired} expired");
 }
 
 #[sqlx::test(migrator = "crate::MIGRATOR")]
@@ -712,6 +864,81 @@ async fn a_job_whose_heartbeat_stopped_is_claimable_after_its_stale_limit(pool: 
     let outcomes: Vec<_> = recorded.iter().map(|a| a.outcome.as_deref()).collect();
     assert_eq!(outcomes, [Some("interrupted"), Some("succeeded")]);
     assert!(!recorded[0].finished, "nobody saw the dead attempt end");
+}
+
+/// Another worker can retry the job, recording an attempt, after a claim took
+/// its snapshot and before it locked the row. The claim numbers its attempt
+/// from the row it locked, which counts that attempt; the snapshot does not.
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn a_claim_numbers_its_attempt_from_the_row_it_locked(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let id = insert_job(&pool, org_id, "echo", serde_json::json!("flaky"), 5).await;
+    run_next(&pool, "first").await;
+    make_available(&pool, id).await;
+
+    // The claim's filter calls `now()` for each candidate row, before locking
+    // it. On `slow`, which searches `public` first, that is a copy that
+    // sleeps the first time a session calls it.
+    sqlx::query!(
+        r#"CREATE FUNCTION public.now() RETURNS timestamptz LANGUAGE plpgsql AS $$
+           BEGIN
+             IF current_setting('horae.slept', true) IS DISTINCT FROM 'on' THEN
+               PERFORM set_config('horae.slept', 'on', false);
+               PERFORM pg_sleep(1);
+             END IF;
+             RETURN pg_catalog.now();
+           END $$"#
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let slow = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(
+            pool.connect_options()
+                .as_ref()
+                .clone()
+                .options([("search_path", "public,pg_catalog")]),
+        )
+        .await
+        .unwrap();
+    let claim = tokio::spawn(async move { claim_registered(&slow, &registry(), "slow").await });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    // Meanwhile another worker claims attempt 2 and leaves it retrying at once.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query!(
+        "UPDATE horae_jobs SET attempts = 2, last_attempt = 2, available_at = now() - interval '1 hour'
+          WHERE id = $1",
+        id
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO horae_job_attempts (id, org_id, job_id, attempt, worker_id, started_at, finished_at, outcome)
+         VALUES ($1, $2, $3, 2, 'other', now(), now(), 'retrying')",
+        Uuid::now_v7(),
+        org_id,
+        id,
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+
+    let job = claim
+        .await
+        .unwrap()
+        .unwrap()
+        .expect("the slow claim takes the job");
+    assert_eq!(job.attempt, 3);
+    let numbers: Vec<_> = attempts(&pool, id)
+        .await
+        .iter()
+        .map(|a| a.attempt)
+        .collect();
+    assert_eq!(numbers, [1, 2, 3]);
 }
 
 /// Runs for longer than its stale limit, in real time.

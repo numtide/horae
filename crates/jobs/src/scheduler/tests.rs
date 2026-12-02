@@ -283,3 +283,39 @@ async fn a_disabled_schedule_never_fires_and_skips_what_it_missed(pool: sqlx::Pg
     assert_eq!(fire_due(&pool, &Zones, now).await.unwrap(), 0);
     assert!(jobs(&pool).await.is_empty());
 }
+
+#[sqlx::test(migrator = "crate::MIGRATOR")]
+async fn the_leader_removes_jobs_finished_over_30_days_ago(pool: sqlx::PgPool) {
+    let org_id = org(&pool).await;
+    let finished = |days: i32| {
+        let pool = pool.clone();
+        async move {
+            let id = Uuid::now_v7();
+            sqlx::query!(
+                "INSERT INTO horae_jobs (id, org_id, kind, payload, idempotency_key, max_attempts, status, finished_at)
+                 VALUES ($1, $2, 'import', '{}', $3, 1, 'failed', now() - $4::int * interval '1 day')",
+                id,
+                org_id,
+                id.to_string(),
+                days,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            id
+        }
+    };
+    let expired = finished(31).await;
+    let kept = finished(29).await;
+    let scheduler = spawn_ticking(pool.clone(), Arc::new(Zones), Duration::from_millis(50));
+    let left = || sqlx::query_scalar!("SELECT id FROM horae_jobs").fetch_all(&pool);
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while left().await.unwrap().contains(&expired) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the leader's cleanup within 10 s");
+    assert_eq!(left().await.unwrap(), [kept]);
+    scheduler.shutdown(Duration::from_secs(5)).await.unwrap();
+}

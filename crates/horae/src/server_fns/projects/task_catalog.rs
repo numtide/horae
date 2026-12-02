@@ -1,10 +1,13 @@
+//! The Tasks screen: the whole catalog, and the actions on it beyond editing
+//! a task (delete, add to all projects, archive or delete a selection).
+
 use super::*;
-use crate::models::task::{TaskActivity, TaskCatalogPage, TaskCursor};
+use crate::models::task::{TaskCatalogPage, TaskLinksAdded, TaskRemoval};
+#[cfg(feature = "server")]
+use crate::ops::projects::task_actions;
 
 #[server]
 pub async fn load_task_catalog(
-    activity: TaskActivity,
-    after: Option<TaskCursor>,
     expected_requester: Option<PermissionRequester>,
 ) -> Result<TaskCatalogPage, ServerFnError> {
     let caller = unchecked_session_caller().await?;
@@ -13,36 +16,90 @@ pub async fn load_task_catalog(
         org_id: caller.org_id,
         user_id: caller.user_id,
     };
-    fetch_task_catalog(
-        &state.db,
-        viewer,
-        activity,
-        after.as_ref(),
-        expected_requester,
-    )
-    .await
+    fetch_task_catalog(&state.db, viewer, expected_requester).await
 }
 
 #[cfg(feature = "server")]
 pub(super) async fn fetch_task_catalog(
     pool: &sqlx::PgPool,
     viewer: PermissionRequester,
-    activity: TaskActivity,
-    after: Option<&TaskCursor>,
     expected_requester: Option<PermissionRequester>,
 ) -> Result<TaskCatalogPage, ServerFnError> {
     let mut read = ops::begin_read(pool, Caller::session(viewer.org_id, viewer.user_id))
         .await
         .map_err(op_error)?;
-    let result = ops::projects::task_catalog(
-        &mut read.tx,
-        &read.actor,
-        activity,
-        after,
+    let result = ops::projects::task_catalog(&mut read.tx, &read.actor, expected_requester).await;
+    read.finish(result).await.map_err(op_error)
+}
+
+/// Deletes a task that has no tracked time.
+#[server]
+pub async fn delete_task(
+    task_id: String,
+    expected_requester: PermissionRequester,
+) -> Result<(), ServerFnError> {
+    let caller = unchecked_session_caller().await?;
+    let state = crate::state::global_state().await;
+    let task_id = parse_uuid(&task_id, "task_id")?;
+    let mut write = begin_task_write(&state.db, caller, OrganizationLock::AccessChange)
+        .await
+        .map_err(op_error)?;
+    let result =
+        task_actions::delete(&mut write.tx, &write.actor, expected_requester, task_id).await;
+    write
+        .commit(result, &*state.plugins)
+        .await
+        .map_err(op_error)
+}
+
+/// Adds a task to every active project; answers how many links were added
+/// and how many turned back on.
+#[server]
+pub async fn add_task_to_all_projects(
+    task_id: String,
+    expected_requester: PermissionRequester,
+) -> Result<TaskLinksAdded, ServerFnError> {
+    let caller = unchecked_session_caller().await?;
+    let state = crate::state::global_state().await;
+    let task_id = parse_uuid(&task_id, "task_id")?;
+    let mut write = begin_task_write(&state.db, caller, OrganizationLock::AccessChange)
+        .await
+        .map_err(op_error)?;
+    let result =
+        task_actions::add_to_all_projects(&mut write.tx, &write.actor, expected_requester, task_id)
+            .await;
+    write
+        .commit(result, &*state.plugins)
+        .await
+        .map_err(op_error)
+}
+
+/// Archives and deletes the selected tasks as the confirmation split them:
+/// `archive` the tasks with time, `delete` the others. A task with time is
+/// never deleted.
+#[server]
+pub async fn archive_or_delete_tasks(
+    archive: Vec<uuid::Uuid>,
+    delete: Vec<uuid::Uuid>,
+    expected_requester: PermissionRequester,
+) -> Result<TaskRemoval, ServerFnError> {
+    let caller = unchecked_session_caller().await?;
+    let state = crate::state::global_state().await;
+    let mut write = begin_task_write(&state.db, caller, OrganizationLock::AccessChange)
+        .await
+        .map_err(op_error)?;
+    let result = task_actions::archive_or_delete(
+        &mut write.tx,
+        &write.actor,
         expected_requester,
+        &archive,
+        &delete,
     )
     .await;
-    read.finish(result).await.map_err(op_error)
+    write
+        .commit(result, &*state.plugins)
+        .await
+        .map_err(op_error)
 }
 
 #[cfg(all(test, feature = "server"))]
@@ -54,11 +111,12 @@ mod tests {
     use sqlx::PgPool;
     use uuid::Uuid;
 
+    /// The whole catalog in one answer: active and archived, duplicate names
+    /// in id order, whether each has time, and nothing of another
+    /// organization.
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     #[serial_test::serial]
-    async fn catalog_pages_keep_duplicate_names_and_filter_activity_without_foreign_rows(
-        pool: PgPool,
-    ) {
+    async fn catalog_lists_every_task_once_with_its_time_and_no_foreign_rows(pool: PgPool) {
         let (ids, _) = fixture(
             &pool,
             BuiltInProfile::Member,
@@ -82,65 +140,39 @@ mod tests {
             expected.push(id);
         }
         expected.sort();
-        let first = fetch_task_catalog(&pool, requester, TaskActivity::Active, None, None)
-            .await
-            .unwrap();
-        assert_eq!(first.tasks.len(), 100);
-        let second = fetch_task_catalog(
-            &pool,
-            requester,
-            TaskActivity::Active,
-            first.next_after.as_ref(),
-            None,
+        let tracked = expected[0];
+        sqlx::query!(
+            "INSERT INTO time_entries (id,org_id,user_id,project_id,task_id,spent_date,minutes,billable)
+             VALUES ($1,$2,$3,$4,$5,'2026-11-02',30,true)",
+            Uuid::now_v7(),
+            ids.org_id,
+            ids.user_id,
+            ids.project_id,
+            tracked,
         )
+        .execute(&pool)
         .await
         .unwrap();
-        assert_eq!(second.tasks.len(), 3);
-        assert!(second.next_after.is_none());
-        let actual: Vec<_> = first
-            .tasks
-            .iter()
-            .chain(&second.tasks)
-            .map(|task| task.id)
-            .collect();
-        assert_eq!(actual, expected);
-        assert!(!actual.contains(&foreign.task_id));
-        let archived = fetch_task_catalog(&pool, requester, TaskActivity::Archived, None, None)
-            .await
-            .unwrap();
+        let catalog = fetch_task_catalog(&pool, requester, None).await.unwrap();
+        let (archived, active): (Vec<_>, Vec<_>) =
+            catalog.tasks.iter().partition(|task| !task.active);
         assert_eq!(
-            archived
-                .tasks
-                .iter()
-                .map(|task| task.id)
-                .collect::<Vec<_>>(),
+            active.iter().map(|task| task.id).collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(
+            archived.iter().map(|task| task.id).collect::<Vec<_>>(),
             [ids.task_id]
         );
-        let all = fetch_task_catalog(&pool, requester, TaskActivity::All, None, None)
-            .await
-            .unwrap();
-        let rest = fetch_task_catalog(
-            &pool,
-            requester,
-            TaskActivity::All,
-            all.next_after.as_ref(),
-            None,
-        )
-        .await
-        .unwrap();
-        assert_eq!(all.tasks.len() + rest.tasks.len(), 104);
-        let invalid = TaskCursor {
-            is_default: false,
-            name: "bad\0cursor".into(),
-            id: Uuid::now_v7(),
-        };
-        assert!(matches!(
-            fetch_task_catalog(&pool, requester, TaskActivity::All, Some(&invalid), None).await,
-            Err(ServerFnError::ServerError {
-                code: BAD_REQUEST,
-                ..
-            })
-        ));
+        assert!(!catalog.tasks.iter().any(|task| task.id == foreign.task_id));
+        let with_time: Vec<_> = catalog
+            .tasks
+            .iter()
+            .filter(|task| task.has_time)
+            .map(|task| task.id)
+            .collect();
+        assert!(with_time.contains(&tracked));
+        assert!(!with_time.contains(&expected[1]));
     }
 
     /// The built-in profiles: Administrator edits tasks and their rates,
@@ -148,17 +180,18 @@ mod tests {
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     #[serial_test::serial]
     async fn built_in_profiles_open_the_catalog_by_their_grants(pool: PgPool) {
-        for (profile, allowed, edits_rates) in [
-            (BuiltInProfile::Administrator, true, true),
-            (BuiltInProfile::ExecutiveManager, true, false),
-            (BuiltInProfile::Member, false, false),
+        for (profile, allowed, edits_rates, adds_to_projects) in [
+            (BuiltInProfile::Administrator, true, true, true),
+            (BuiltInProfile::ExecutiveManager, true, false, true),
+            (BuiltInProfile::ProjectManager, true, false, false),
+            (BuiltInProfile::Member, false, false, false),
         ] {
             let ids = seed(&pool, profile).await;
             let requester = PermissionRequester {
                 org_id: ids.org_id,
                 user_id: ids.user_id,
             };
-            let page = fetch_task_catalog(&pool, requester, TaskActivity::All, None, None).await;
+            let page = fetch_task_catalog(&pool, requester, None).await;
             if !allowed {
                 assert!(
                     matches!(
@@ -178,8 +211,9 @@ mod tests {
                 [ids.task_id],
                 "{profile:?}"
             );
-            assert!(page.can_edit && page.can_read_rates, "{profile:?}");
+            assert!(page.can_edit, "{profile:?}");
             assert_eq!(page.can_edit_rates, edits_rates, "{profile:?}");
+            assert_eq!(page.can_add_to_projects, adds_to_projects, "{profile:?}");
         }
     }
 
@@ -210,9 +244,8 @@ mod tests {
             .unwrap()
             .unwrap();
         let pending_pool = pool.clone();
-        let pending = tokio::spawn(async move {
-            fetch_task_catalog(&pending_pool, requester, TaskActivity::All, None, None).await
-        });
+        let pending =
+            tokio::spawn(async move { fetch_task_catalog(&pending_pool, requester, None).await });
         wait_for_blocked(&pool, holder).await;
         let floor: Vec<String> =
             serde_json::from_value(serde_json::json!(PermissionSelection::new(&[]))).unwrap();

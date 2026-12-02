@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_import_map\n         WHERE org_id=$1 AND harvest_entity_type='task'::harvest_entity_type AND horae_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5f4e9b617c34811ea015724d37cdcf88da94c27490cba3d41bdd4eea284c220d"
+}

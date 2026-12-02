@@ -284,6 +284,44 @@ pub async fn assert_minutes_cannot_rise(pool: &PgPool, entry_id: Uuid) {
     );
 }
 
+/// The organization of `testing/pricing.sql` and the ids the tests use.
+pub struct PricingIds {
+    pub org_id: Uuid,
+    pub admin_id: Uuid,
+    pub manager_id: Uuid,
+    pub member_id: Uuid,
+    /// The project without settings, which every person works on.
+    pub legacy_project_id: Uuid,
+}
+
+/// Loads `testing/pricing.sql`, every way an entry is priced, and gives its
+/// administrator, project manager (of two projects) and member their
+/// built-in permission states.
+pub async fn pricing_fixture(pool: &PgPool) -> PricingIds {
+    sqlx::raw_sql(include_str!("testing/pricing.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    let ids = PricingIds {
+        org_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000001),
+        admin_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000011),
+        manager_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000012),
+        member_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000013),
+        legacy_project_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000031),
+    };
+    let mut connection = pool.acquire().await.unwrap();
+    for (user_id, profile) in [
+        (ids.admin_id, BuiltInProfile::Administrator),
+        (ids.manager_id, BuiltInProfile::ProjectManager),
+        (ids.member_id, BuiltInProfile::Member),
+    ] {
+        provisioning::provision(&mut connection, ids.org_id, user_id, profile)
+            .await
+            .unwrap();
+    }
+    ids
+}
+
 /// The built-in profile a person's permission state holds, and whether it is
 /// the Administrator state. `None` when the person has no state, or one that
 /// came from a template or an individual selection.
