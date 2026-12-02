@@ -47,9 +47,17 @@ impl Server {
     /// `response`, so fixtures of collections need not know about it.
     pub fn start_as(
         roles: &[&str],
-        mut response: impl FnMut(&Url) -> Response + Send + 'static,
+        response: impl FnMut(&Url) -> Response + Send + 'static,
     ) -> Self {
         let me = Response::json(serde_json::json!({ "id": 1, "access_roles": roles }));
+        Self::start_with_me(me, response)
+    }
+
+    /// A fixture that answers `GET /users/me` with `me`, as `start_as` does.
+    pub fn start_with_me(
+        me: Response,
+        mut response: impl FnMut(&Url) -> Response + Send + 'static,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let base = Url::parse(&format!("http://{address}/v2/")).unwrap();

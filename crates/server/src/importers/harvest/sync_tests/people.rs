@@ -347,6 +347,63 @@ async fn harvest_never_archives_the_last_administrator_or_a_matched_member(pool:
         .await
         .unwrap();
     assert!(active(&pool, org, "new@example.com").await);
+    // The refused archive was not taken as seen: once another administrator
+    // is back, the next import applies it with Harvest unchanged.
+    set_active(&pool, org, "known@example.com", true).await;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert!(!active(&pool, org, "new@example.com").await);
+}
+
+/// A created person who requested the running import is not archived by it;
+/// the archive applies on a later run, once their import has finished.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn harvest_never_archives_the_person_running_the_import(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    data.users[1].is_active = true;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    let created = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE org_id = $1 AND email = 'new@example.com'",
+        org
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let job = Uuid::now_v7();
+    let set_job = |kind: &'static str, status: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query!(
+                "INSERT INTO horae_jobs (id, org_id, kind, payload, status, original_requester_id)
+                 VALUES ($1, $2, $3, '{}', $4, $5)
+                 ON CONFLICT (id) DO UPDATE SET kind = $3, status = $4",
+                job,
+                org,
+                kind,
+                status,
+                created,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    data.users[1].is_active = false;
+    set_job("harvest_api_import", "running").await;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert!(active(&pool, org, "new@example.com").await);
+    // A running job of another kind does not protect them.
+    set_job("export", "running").await;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert!(!active(&pool, org, "new@example.com").await);
 }
 
 /// A connection that is not a Harvest administrator still imports, and the

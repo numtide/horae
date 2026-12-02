@@ -630,6 +630,30 @@ async fn a_refused_collection_pauses_the_mirror_and_names_it(pool: PgPool) {
     );
 }
 
+/// A connection Harvest refuses `/users/me` pauses the mirror before it
+/// reads any collection, rather than mirroring without knowing its role.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_refused_role_check_pauses_the_mirror_before_reading(pool: PgPool) {
+    let (org, harvest, _) = mirrored(&pool).await;
+    let refused = Response {
+        status: 403,
+        headers: vec![],
+        body: vec![],
+    };
+    let server = Server::start_with_me(refused, |url| panic!("read {url} without a role"));
+    let result = pass(&pool, &org, &server, PassScope::Incremental).await;
+    assert!(matches!(result, Err(ApiImportError::Forbidden)), "{result:?}");
+    assert!(harvest.lock().unwrap().requests.is_empty());
+    let reason = sqlx::query_scalar!(
+        "SELECT pause_reason FROM harvest_mirrors WHERE org_id = $1",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(reason.as_deref(), Some("connection_refused"));
+}
+
 /// A connection that is not a Harvest administrator still mirrors, and the
 /// pass report and the status say its assignments may be incomplete.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

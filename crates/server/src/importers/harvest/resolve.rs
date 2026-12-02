@@ -929,23 +929,15 @@ pub async fn follow_harvest_active(
     user_id: Uuid,
     active: bool,
 ) -> sqlx::Result<bool> {
-    // The account is locked before the other administrators are, as
-    // `ops::people::set_active` locks its target.
+    // Read without a lock: most people a run reads have nothing to change,
+    // and a row lock here would hold up their own writes until the batch
+    // commits.
     let Some(person) = sqlx::query!(
-        r#"SELECT u.active, m.harvest_active,
-                  m.created_at = u.created_at AS "created!",
-                  COALESCE(s.is_administrator, false) AS "administrator!",
-                  (EXISTS (SELECT 1 FROM horae_jobs j
-                            WHERE j.org_id = $1 AND j.status = 'running'
-                              AND j.original_requester_id = u.id)
-                   OR EXISTS (SELECT 1 FROM harvest_mirrors h
-                               WHERE h.org_id = $1 AND h.authority_id = u.id)) AS "runs!"
+        r#"SELECT u.active, m.harvest_active, m.created_at = u.created_at AS "created!"
              FROM users u
              JOIN harvest_import_map m
                ON m.org_id = u.org_id AND m.harvest_entity_type = 'person' AND m.horae_id = u.id
-             LEFT JOIN person_permission_states s ON s.org_id = u.org_id AND s.user_id = u.id
-            WHERE u.id = $2 AND u.org_id = $1
-            FOR NO KEY UPDATE OF u"#,
+            WHERE u.id = $2 AND u.org_id = $1"#,
         org_id,
         user_id,
     )
@@ -954,29 +946,62 @@ pub async fn follow_harvest_active(
     else {
         return Ok(false);
     };
-    sqlx::query!(
-        "UPDATE harvest_import_map SET harvest_active = $3
-          WHERE org_id = $1 AND harvest_entity_type = 'person' AND horae_id = $2
-            AND harvest_active IS DISTINCT FROM $3",
-        org_id,
-        user_id,
-        active,
-    )
-    .execute(&mut *conn)
-    .await?;
-    // Only a change in Harvest moves the account, so an archive or an
-    // activation done in Horae stays until Harvest changes its value.
-    if !person.created || person.harvest_active == Some(active) || person.active == active {
+    if person.harvest_active == Some(active) {
         return Ok(false);
     }
-    // Nobody is archived while they run the import or the mirror, and the
-    // organization keeps an active administrator.
+    // Only a change in Harvest moves the account, so an archive or an
+    // activation done in Horae stays until Harvest changes its value.
+    let moved = if person.created && person.active != active {
+        set_active_from_harvest(conn, org_id, user_id, active).await?
+    } else {
+        Some(false)
+    };
+    // A refused archive is not recorded as seen, so the next run retries it.
+    if moved.is_some() {
+        record_harvest_active(conn, org_id, user_id, active).await?;
+    }
+    Ok(moved == Some(true))
+}
+
+/// Applies a due change under the account's lock. Returns whether the
+/// account moved, or `None` when the archive is refused: the person runs
+/// the import or the mirror, or is the last administrator.
+async fn set_active_from_harvest(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+) -> sqlx::Result<Option<bool>> {
+    // The account is locked before the other administrators are, as
+    // `ops::people::set_active` locks its target.
+    let person = sqlx::query!(
+        r#"SELECT u.active,
+                  COALESCE(s.is_administrator, false) AS "administrator!",
+                  (EXISTS (SELECT 1 FROM horae_jobs j
+                            WHERE j.org_id = $1 AND j.status = 'running'
+                              AND j.kind IN ('harvest_api_import', 'harvest_csv_import',
+                                             'harvest_mirror_pass')
+                              AND j.original_requester_id = u.id)
+                   OR EXISTS (SELECT 1 FROM harvest_mirrors h
+                               WHERE h.org_id = $1 AND h.authority_id = u.id)) AS "runs!"
+             FROM users u
+             LEFT JOIN person_permission_states s ON s.org_id = u.org_id AND s.user_id = u.id
+            WHERE u.id = $2 AND u.org_id = $1
+            FOR NO KEY UPDATE OF u"#,
+        org_id,
+        user_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if person.active == active {
+        return Ok(Some(false));
+    }
     if !active
         && (person.runs
             || person.administrator
                 && !crate::ops::people::other_administrator(&mut *conn, org_id, user_id).await?)
     {
-        return Ok(false);
+        return Ok(None);
     }
     sqlx::query!(
         "UPDATE users SET active = $3 WHERE id = $2 AND org_id = $1",
@@ -986,7 +1011,25 @@ pub async fn follow_harvest_active(
     )
     .execute(&mut *conn)
     .await?;
-    Ok(true)
+    Ok(Some(true))
+}
+
+async fn record_harvest_active(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE harvest_import_map SET harvest_active = $3
+          WHERE org_id = $1 AND harvest_entity_type = 'person' AND horae_id = $2",
+        org_id,
+        user_id,
+        active,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
 }
 
 async fn create_person(
