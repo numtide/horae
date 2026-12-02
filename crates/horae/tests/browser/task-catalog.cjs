@@ -177,6 +177,7 @@ let restoreSeededStates = () => {};
     await expect(blocked).toBeDisabled();
     await expect(blocked).toContainText('It has tracked time: archive it instead.');
     // Arrow keys reach the disabled item and its reason; activating it does nothing.
+    await expect(trackedRow.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
     await page.keyboard.press('End');
     await expect(blocked).toBeFocused();
     await expect(blocked).toHaveAttribute('aria-disabled', 'true');
