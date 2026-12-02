@@ -817,6 +817,12 @@ fn TimesheetContent(
                     .cloned()
                     .collect();
                 let mut ordered = untimed_ordered(&day);
+                // A reorder rewrites every entry of the stack, and a synced one
+                // is Harvest's: such a stack is locked, so the drop is a click.
+                if ordered.iter().any(|e| e.synced_from_harvest) {
+                    open_edit.call(entry);
+                    return;
+                }
                 let before: Vec<Uuid> = ordered.iter().map(|e| e.id).collect();
                 // Drop the moved entry from the target list (present only on a
                 // same-day reorder) and re-insert it at the drop position.

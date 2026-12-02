@@ -290,6 +290,14 @@ async fn save_tasks(
                             "Current task catalog editing authority is required",
                         ));
                     }
+                    // A new catalog task, which the mirror refuses like any other.
+                    crate::importers::harvest::mirror::guard(
+                        tx,
+                        org_id,
+                        crate::models::harvest_mirror::MirrorEntity::Task,
+                        None,
+                    )
+                    .await?;
                     let id = Uuid::now_v7();
                     sqlx::query!(
                         "INSERT INTO tasks (id,org_id,name,billable_default) VALUES ($1,$2,$3,$4)",

@@ -430,6 +430,20 @@ pub async fn set_status(
     // Reopened time is editable again, so its previously frozen rounding no
     // longer represents a locked duration. Invoice lines remain unchanged.
     if target == InvoiceStatus::Void {
+        // An invoice made in Horae may bill entries that came from Harvest;
+        // reopening them would change them under the mirror.
+        let billed = sqlx::query_scalar!("SELECT id FROM time_entries WHERE invoice_id = $1", id)
+            .fetch_all(&mut **tx)
+            .await?;
+        for entry in billed {
+            super::harvest_mirror::guard(
+                tx,
+                actor,
+                crate::models::harvest_mirror::MirrorEntity::TimeEntry,
+                Some(entry),
+            )
+            .await?;
+        }
         sqlx::query!(
             r#"UPDATE time_entries
                SET invoice_id = NULL, state = 'open', rounded_minutes = NULL

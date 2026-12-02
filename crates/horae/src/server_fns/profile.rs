@@ -10,10 +10,16 @@ pub async fn get_profile_options() -> Result<ProfileOptions, ServerFnError> {
     let caller = unchecked_session_caller().await?;
     let state = crate::state::global_state().await;
     // No transaction checks the account here, so the read does.
+    // `name_synced` is the read side of the guard `ops::profile::update` runs.
     let row = sqlx::query!(
-        "SELECT u.oidc_issuer, u.timezone, o.timezone AS workspace_timezone
+        r#"SELECT u.oidc_issuer, u.timezone, o.timezone AS workspace_timezone,
+                  EXISTS(SELECT 1 FROM harvest_import_map m
+                          WHERE m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                            AND m.horae_id = u.id)
+                  AND EXISTS(SELECT 1 FROM harvest_mirrors h
+                              WHERE h.org_id = u.org_id AND h.state <> 'off') AS "name_synced!"
          FROM users u JOIN organizations o ON o.id = u.org_id
-         WHERE u.id = $1 AND u.active",
+         WHERE u.id = $1 AND u.active"#,
         caller.user_id
     )
     .fetch_optional(&state.db)
@@ -23,6 +29,7 @@ pub async fn get_profile_options() -> Result<ProfileOptions, ServerFnError> {
     Ok(ProfileOptions {
         sign_in: row.oidc_issuer.as_deref().map(issuer_host),
         zones: zone_choices(row.timezone.into_iter().chain([row.workspace_timezone])),
+        name_synced: row.name_synced,
     })
 }
 

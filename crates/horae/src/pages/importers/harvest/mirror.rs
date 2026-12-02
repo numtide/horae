@@ -106,6 +106,8 @@ pub(super) fn MirrorPanel() -> Element {
     drop(current);
     let busy_now = busy();
     let on = mirror.state == MirrorState::On;
+    // This process's own switch: another replica may run passes it does not.
+    let running = mirror.server_switch;
     let paused = mirror.state == MirrorState::Paused;
     let confirm_body = match confirming() {
         Some(Change::Resume) => tr.harvest_mirror_resume_hint(),
@@ -117,24 +119,27 @@ pub(super) fn MirrorPanel() -> Element {
         section { class: "card mt-6 flex flex-col gap-4", aria_labelledby: "mirror-title", "data-testid": "mirror-panel",
             div { class: "flex items-center justify-between gap-3 flex-wrap",
                 h2 { id: "mirror-title", tabindex: "-1", class: "card-title m-0", {tr.harvest_mirror_title()} }
-                span { class: "badge {state_tone(mirror.state)}", "data-testid": "mirror-state", {state_label(tr, mirror.state)} }
+                span { class: "badge {state_tone(mirror.state, running)}", "data-testid": "mirror-state", {state_label(tr, mirror.state, running)} }
             }
             if let Some(reason) = mirror.pause_reason {
                 p { class: "text-sm text-secondary m-0", {pause_label(tr, reason)} }
             }
             if mirror.state == MirrorState::Off {
                 p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_off_hint()} }
-            } else if !mirror.server_switch {
+            } else if !running {
                 div { class: "alert alert-warning", role: "status", {tr.harvest_mirror_switch_off()} }
             }
             if mirror.state != MirrorState::Off {
                 Facts { mirror: mirror.clone() }
                 div { class: "flex gap-3 items-center flex-wrap",
-                    if on {
+                    // A pass queued here would wait for a server that runs passes.
+                    if on && running {
                         button { r#type: "button", class: "btn btn-primary", "data-testid": "mirror-run", disabled: busy_now,
                             onclick: move |_| run.call(None), {tr.harvest_mirror_run()} }
                         button { r#type: "button", class: "btn btn-secondary", "data-testid": "mirror-run-full", disabled: busy_now,
                             onclick: move |_| confirming.set(Some(Change::FullPass)), {tr.harvest_mirror_run_full()} }
+                    }
+                    if on {
                         button { r#type: "button", class: "btn btn-secondary", "data-testid": "mirror-pause", disabled: busy_now,
                             onclick: move |_| confirming.set(Some(Change::Pause)), {tr.harvest_mirror_pause()} }
                     }
@@ -359,17 +364,19 @@ fn when(at: DateTime<Utc>) -> String {
     at.format("%d %b %Y, %H:%M UTC").to_string()
 }
 
-fn state_label(tr: Tr, state: MirrorState) -> String {
+fn state_label(tr: Tr, state: MirrorState, running: bool) -> String {
     match state {
+        MirrorState::On if !running => tr.harvest_mirror_state_on_not_running(),
         MirrorState::On => tr.harvest_mirror_state_on(),
         MirrorState::Paused => tr.harvest_mirror_state_paused(),
         MirrorState::Off => tr.harvest_mirror_state_off(),
     }
 }
 
-fn state_tone(state: MirrorState) -> &'static str {
+fn state_tone(state: MirrorState, running: bool) -> &'static str {
     match state {
-        MirrorState::On => "badge-success",
+        MirrorState::On if running => "badge-success",
+        MirrorState::On => "badge-warning",
         MirrorState::Paused => "badge-warning",
         MirrorState::Off => "badge-neutral",
     }

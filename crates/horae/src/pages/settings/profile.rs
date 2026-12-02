@@ -58,6 +58,7 @@ fn ProfileForm(
         None => (tr.settings_profile_sign_in_loading(), Vec::new()),
     };
     let pending = options.read().is_none();
+    let name_synced = matches!(&*options.read(), Some(Ok(options)) if options.name_synced);
     let zone_options: Vec<(String, String)> = std::iter::once((
         String::new(),
         tr.settings_profile_zone_default(me.workspace_timezone.as_str()),
@@ -121,7 +122,8 @@ fn ProfileForm(
 
     rsx! {
         FormGroup { label: tr.settings_profile_name_label(), id: "profile-name",
-            Input { id: "profile-name", value: name(), disabled: saving(),
+            hint: if name_synced { tr.harvest_mirror_read_only() } else { String::new() },
+            Input { id: "profile-name", value: name(), disabled: saving(), readonly: name_synced,
                 error_id: error_for("profile-name"),
                 oninput: edit_name,
             }

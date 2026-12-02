@@ -93,29 +93,30 @@ const cleanUp = () => sql(`BEGIN;
     // The status panel: pause, resume and start a pass, each confirmed where it changes state.
     await page.goto(`${base}/admin/importers/harvest`);
     const panel = page.getByTestId('mirror-panel');
-    await expect(panel.getByTestId('mirror-state')).toHaveText('On');
-    await expect(panel).toContainText("This server doesn't run the mirror");
+    // This server runs no passes, so the state says so and nothing offers to start one.
+    await expect(panel.getByTestId('mirror-state')).toHaveText('On, not running');
+    await expect(panel).toContainText("Passes don't run on this server");
+    await expect(panel).not.toContainText('HORAE_');
+    await expect(panel.getByTestId('mirror-run')).toHaveCount(0);
+    await expect(panel.getByTestId('mirror-run-full')).toHaveCount(0);
     await panel.scrollIntoViewIfNeeded();
     await shoot('status');
     await panel.getByTestId('mirror-pause').click();
     await page.locator('#mirror-confirm-confirm').click();
     await expect(panel.getByTestId('mirror-state')).toHaveText('Paused');
     await expect(panel).toContainText('An administrator paused it.');
-    await expect(panel.getByTestId('mirror-run')).toHaveCount(0);
     await panel.getByTestId('mirror-resume').click();
     await page.locator('#mirror-confirm-confirm').click();
-    await expect(panel.getByTestId('mirror-state')).toHaveText('On');
-    await panel.getByTestId('mirror-run').click();
-    await expect(panel.getByRole('status').filter({ hasText: 'Pass queued.' })).toBeVisible();
+    await expect(panel.getByTestId('mirror-state')).toHaveText('On, not running');
     assert.equal(sql(`SELECT state FROM harvest_mirrors WHERE org_id = '${org}'`), 'on');
     assert.equal(
       sql(`SELECT string_agg(action, ',' ORDER BY created_at, id) FROM audit_log WHERE org_id = '${org}' AND entity_type = 'harvest_mirror'`),
-      'harvest_mirror.paused,harvest_mirror.resumed,harvest_mirror.pass_requested',
+      'harvest_mirror.paused,harvest_mirror.resumed',
     );
     await panel.getByTestId('mirror-interval').fill('15');
     await panel.getByRole('button', { name: 'Save interval', exact: true }).click();
     await expect(panel.getByTestId('mirror-interval-value')).toHaveText('Every 15 minutes');
-    console.log('PASS: the status panel pauses, resumes, starts a pass and changes the interval');
+    console.log('PASS: the status panel says this server runs no passes, pauses, resumes and changes the interval');
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(error);

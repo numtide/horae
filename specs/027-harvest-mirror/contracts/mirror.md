@@ -117,14 +117,20 @@ edit this in Harvest while the mirror is on." Mapped as:
 The guard (`importers::harvest::mirror::guard`, called through `ops::harvest_mirror::guard`)
 refuses while the mirror is on or paused: only turning it off hands the records back (FR-023). An
 existing record is refused when it has Harvest provenance (`harvest_import_map`); a new record of a
-mirrored kind is always refused. A replay (`ops::begin_replay`) is let through: the guard's query
-reads the transaction-local `horae.replay` setting.
+mirrored kind is always refused. A replay of the shadow operations is let through: it marks its
+transaction with `guard::begin_replay_in`, which sets `horae.replay` to the transaction's own
+`txid_current()`, transaction-local, and the guard compares the two. A value left on the session
+(`SET horae.replay`, or `set_config(…, false)`) matches no later transaction, so it cannot turn read
+only off.
 
 Guarded operations: create, update, archive, restore and delete of clients, projects (including
-tasks, task settings, member budgets and rates on them, through the project editor), tasks, a
-person's rates, adding people from the People page, time entries (including timers, submit,
-approve and reopen) and invoices (generation, edits and status changes). Reordering a day's entries
-stays open: the order is Horae's own.
+tasks, task settings, member budgets and rates on them, and a new catalog task typed in the project
+editor), tasks, a person's rates and name (the profile; the time zone stays the person's own),
+adding people from the People page, time entries (including timers, reordering, submit, approve and
+reopen) and invoices (generation, edits and status changes, and voiding an invoice that bills a
+mirrored entry, which would reopen it). A reorder rewrites each entry's `sort_order` and
+`spent_date`, which moves `updated_at` and would stop the mirror from updating that entry, so the
+calendar does not offer to reorder a day's untimed entries when one of them is synced.
 
 Not guarded: permissions, profiles, sign-in bindings, API tokens, OAuth, organization settings,
 plugins, notification preferences, and what the mirror leaves for an administrator to settle in
@@ -147,4 +153,6 @@ imported invoices.
 
 Interval, reconciliation cadence and parity time are per organization, in `harvest_mirrors`.
 Turning `HORAE_HARVEST_MIRROR` off on a server whose mirror is on leaves its jobs queued (no
-handler) and the records read only; the status page says so.
+handler) and the records read only. The status page says so without naming the variable: its state
+reads "On, not running" and it offers no pass. That is the answering process's own switch, so with
+several replicas the page can say "not running" while another replica runs passes.

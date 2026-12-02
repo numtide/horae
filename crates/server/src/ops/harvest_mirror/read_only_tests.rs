@@ -16,7 +16,7 @@ use crate::models::client::{
     ClientBillingSnapshot, ClientProfile, ClientProfileEdit, ClientRateChange,
 };
 use crate::models::invoice::InvoiceDraftSave;
-use crate::models::project_creation::ProjectEditRequest;
+use crate::models::project_creation::{ProjectEditRequest, ProjectTaskInput, TaskSource};
 use crate::models::scoped_time::{TimesheetCommand, TimesheetEntryInput, TimesheetWriteContext};
 use crate::models::task::TaskRateEdit;
 use crate::models::user::{Activation, NewPerson};
@@ -366,6 +366,25 @@ async fn refusals(pool: &PgPool, fixture: &Fixture) -> Vec<(&'static str, bool)>
             .await,
         ),
         (
+            "time reorder",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::Reorder {
+                    spent_date: NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
+                    entry_ids: vec![entry],
+                }),
+            )
+            .await,
+        ),
+        (
+            "profile::update",
+            refused(pool, ids, async |tx, actor| {
+                ops::profile::update(tx, actor, "Renamed Admin", None).await
+            })
+            .await,
+        ),
+        (
             "time::start_timer",
             refused(pool, ids, async |tx, actor| {
                 ops::time::start_timer(tx, actor, project, task, None).await
@@ -543,21 +562,101 @@ async fn what_horae_owns_stays_editable(pool: PgPool) {
     people::set_active(&mut write.tx, &write.actor, other.user_id, false)
         .await
         .unwrap();
-    // Reordering a day's entries changes only Horae's own order.
-    ops::time::apply(
-        &mut write.tx,
-        &write.actor,
-        &context(&write.actor),
-        TimesheetCommand::Reorder {
-            spent_date: NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
-            entry_ids: vec![fixture.entry],
-        },
-    )
-    .await
-    .unwrap();
-    ops::profile::update(&mut write.tx, &write.actor, "Renamed Admin", None)
+    // The name follows Harvest; the time zone is the person's own.
+    let name = sqlx::query_scalar!("SELECT name FROM users WHERE id = $1", ids.user_id)
+        .fetch_one(&mut *write.tx)
         .await
         .unwrap();
+    ops::profile::update(&mut write.tx, &write.actor, &name, Some("Europe/Madrid"))
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_project_editor_cannot_add_a_new_catalog_task(pool: PgPool) {
+    // The project is Horae's own, so only the new task is refused.
+    let fixture = fixture(&pool).await;
+    set_mirror(&pool, &fixture, "on").await;
+    let project = fixture.ids.project_id;
+    let ids = &fixture.ids;
+    let mut write = begin(&pool, Caller::session(ids.org_id, ids.user_id))
+        .await
+        .unwrap();
+    let save = async |tx: &mut Tx, actor: &Actor| {
+        let before = projects::editor::load(tx, actor, project).await?;
+        let mut form = before.form;
+        form.tasks.push(ProjectTaskInput::added(
+            TaskSource::New {
+                name: "Brand new task".into(),
+            },
+            true,
+        ));
+        let request = ProjectEditRequest {
+            id: Uuid::now_v7(),
+            project_id: project,
+            expected_revision: before.revision,
+            expected_requester: Some(actor.requester()),
+            managers: before.access.as_ref().map(|access| (&access.managers).into()),
+            form,
+            unchanged: Vec::new(),
+            task_activity: Vec::new(),
+        };
+        projects::editor::save(tx, actor, &request, false).await
+    };
+    let answer = save(&mut write.tx, &write.actor).await;
+    assert!(read_only(&answer), "{:?}", answer.err());
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn voiding_a_horae_invoice_cannot_reopen_mirrored_entries(pool: PgPool) {
+    let fixture = fixture(&pool).await;
+    let ids = &fixture.ids;
+    sqlx::query!(
+        "INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)
+         VALUES ($1, 'time_entry', 1, $2)",
+        ids.org_id,
+        fixture.entry,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE time_entries SET invoice_id = $2, state = 'invoiced' WHERE id = $1",
+        fixture.entry,
+        fixture.invoice,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    set_mirror(&pool, &fixture, "on").await;
+    let invoice = fixture.invoice;
+    let answered = refused(&pool, ids, async |tx, actor| {
+        invoices::set_status(tx, actor, invoice, InvoiceStatus::Void).await
+    })
+    .await;
+    assert!(answered);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_session_level_replay_setting_does_not_disable_the_guard(pool: PgPool) {
+    let fixture = fixture(&pool).await;
+    set_mirror(&pool, &fixture, "on").await;
+    let org = fixture.ids.org_id;
+    let single = PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    // Set for the session, as a stray `SET horae.replay` would: neither the
+    // old flag nor a replay's own transaction id lets a later one through.
+    for leak in ["SELECT set_config('horae.replay', 'on', false)", "SELECT set_config('horae.replay', txid_current()::text, false)"] {
+        let mut leaked = single.begin().await.unwrap();
+        sqlx::raw_sql(leak).execute(&mut *leaked).await.unwrap();
+        leaked.commit().await.unwrap();
+        let mut next = single.begin().await.unwrap();
+        let answer = mirror::guard(&mut next, org, MirrorEntity::Client, None).await;
+        assert!(read_only(&answer), "{leak}: {answer:?}");
+    }
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -573,11 +672,7 @@ async fn a_replay_is_let_through_and_its_flag_ends_with_its_transaction(pool: Pg
         .await
         .unwrap();
     let mut replay = single.begin().await.unwrap();
-    // What `ops::begin_replay` sets (spec 027, R-12).
-    sqlx::query!("SELECT set_config('horae.replay', 'on', true)")
-        .fetch_one(&mut *replay)
-        .await
-        .unwrap();
+    mirror::begin_replay_in(&mut replay).await.unwrap();
     mirror::guard(&mut replay, org, MirrorEntity::Client, None)
         .await
         .unwrap();

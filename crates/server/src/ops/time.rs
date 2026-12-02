@@ -706,21 +706,20 @@ async fn write(
     if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
         return Err(OpError::invalid("entry_ids", "Duplicate entry identifiers"));
     }
-    // The order of a day's entries is Horae's own, so a reorder stays open.
-    if !matches!(write, Write::Command(TimesheetCommand::Reorder { .. })) {
-        if matches!(
-            write,
-            Write::Command(
-                TimesheetCommand::Create { .. }
-                    | TimesheetCommand::StartTimer { .. }
-                    | TimesheetCommand::RestartTimer { .. }
-            )
-        ) {
-            harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
-        }
-        for id in &ids {
-            harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, Some(*id)).await?;
-        }
+    if matches!(
+        write,
+        Write::Command(
+            TimesheetCommand::Create { .. }
+                | TimesheetCommand::StartTimer { .. }
+                | TimesheetCommand::RestartTimer { .. }
+        )
+    ) {
+        harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, None).await?;
+    }
+    // A reorder too: it rewrites each entry's order and day, which moves
+    // `updated_at`, and the mirror then never updates that entry again.
+    for id in &ids {
+        harvest_mirror::guard(tx, actor, MirrorEntity::TimeEntry, Some(*id)).await?;
     }
     // Starting or restarting stops the subject's running timer first (021 D-6),
     // so that entry is locked and checked with the others.

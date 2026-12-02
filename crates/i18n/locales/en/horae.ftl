@@ -746,6 +746,7 @@ harvest-mirror-read-only = Synced from Harvest: keep tracking and editing in Har
 harvest-mirror-title = Harvest mirror
 harvest-mirror-failed = Could not load the mirror's status.
 harvest-mirror-state-on = On
+harvest-mirror-state-on-not-running = On, not running
 harvest-mirror-state-paused = Paused
 harvest-mirror-state-off = Off
 harvest-mirror-off-hint = The mirror is off: Horae doesn't read from Harvest, and every record can be edited here.
@@ -793,7 +794,7 @@ harvest-mirror-difference-email = Email
 harvest-mirror-difference-active = Active
 # A kind of difference and how many people or projects have it.
 harvest-mirror-difference-group = { $kind } ({ $count })
-harvest-mirror-switch-off = This server doesn't run the mirror (HORAE_HARVEST_MIRROR is off): no pass starts, and records stay read only.
+harvest-mirror-switch-off = Passes don't run on this server, so nothing is read from Harvest. What came from Harvest stays read only until you turn the mirror off. To start passes, ask whoever runs this server to turn the Harvest mirror on for it.
 harvest-mirror-difference-row ={ $person }: Harvest has { $harvest }, Horae has { $horae }
 harvest-mirror-difference-project-row = { $person } on { $project }: Harvest has { $harvest }, Horae has { $horae }
 harvest-mirror-pause = Pause

@@ -26,6 +26,9 @@ pub struct ProfileOptions {
     pub sign_in: Option<String>,
     /// Every IANA zone name the server accepts.
     pub zones: Vec<String>,
+    /// The person came from Harvest and the mirror is on or paused, so their
+    /// name follows Harvest and cannot be changed here.
+    pub name_synced: bool,
 }
 
 /// Whether a trimmed profile name is one the server stores.

@@ -50,7 +50,7 @@ use super::report::ImportReport;
 use super::resolve::{ParentKind, RunCache};
 use super::{ApiImportError, credentials, oauth};
 
-pub use guard::{READ_ONLY, guard, mirrored_ids, refusal};
+pub use guard::{READ_ONLY, begin_replay_in, guard, mirrored_ids, refusal};
 
 /// Subtracted from a step's start to give its watermark: it covers records
 /// Harvest committed while the step paged, and clock skew (research R-2).
