@@ -1,0 +1,336 @@
+use std::collections::BTreeMap;
+
+use proptest::prelude::*;
+
+use super::*;
+
+fn date(text: &str) -> NaiveDate {
+    text.parse().unwrap()
+}
+
+#[test]
+fn rounding_holds_at_the_bound_and_not_past_it() {
+    // Three lines of a two-decimal currency: up to 1.5 hundredths, so 1.
+    assert!(rounding_explains(1001, 1000, 1000, 3, 1));
+    assert!(!rounding_explains(1002, 1000, 1000, 3, 1));
+    // Two lines allow exactly one hundredth either way.
+    assert!(rounding_explains(999, 1000, 1000, 2, 1));
+    assert!(rounding_explains(1001, 1000, 1000, 2, 1));
+    // A zero-decimal currency steps by 100 hundredths.
+    assert!(rounding_explains(1100, 1000, 1000, 2, 100));
+    assert!(!rounding_explains(1101, 1000, 1000, 2, 100));
+}
+
+#[test]
+fn rounding_needs_lines_and_horaes_own_sum() {
+    assert!(!rounding_explains(1001, 1000, 1000, 0, 1));
+    assert!(rounding_explains(1000, 1000, 1000, 0, 1));
+    // Within the bound, but Horae's total is not the sum of its lines.
+    assert!(!rounding_explains(1001, 1000, 999, 3, 1));
+}
+
+proptest! {
+    #[test]
+    fn rounding_is_the_half_step_bound(
+        horae in -1_000_000_i64..1_000_000,
+        difference in -500_i64..500,
+        lines in 0_u32..50,
+        step in prop::sample::select(vec![1_i64, 100]),
+    ) {
+        let expected = 2 * difference.abs() <= i64::from(lines) * step;
+        prop_assert_eq!(
+            rounding_explains(horae + difference, horae, horae, lines, step),
+            expected
+        );
+        // Symmetric in the sign of the difference.
+        prop_assert_eq!(
+            rounding_explains(horae - difference, horae, horae, lines, step),
+            expected
+        );
+    }
+
+    #[test]
+    fn hours_text_round_trips_whole_minutes(minutes in 0_i64..10_000_000) {
+        // Two decimals cannot always hold a minute, but ten always round back.
+        let text = minutes_as_hours(minutes, 10);
+        let back = crate::importers::harvest::convert::hours_to_minutes(&text).unwrap();
+        prop_assert_eq!(back, minutes);
+    }
+
+    #[test]
+    fn inferred_rounding_reproduces_every_entry(
+        minutes in prop::collection::vec(1_u32..2_000, 1..40),
+        increment in prop::sample::select(vec![6_u32, 10, 15, 30, 60]),
+        direction in prop::sample::select(vec![RoundDir::Up, RoundDir::Down, RoundDir::Nearest]),
+    ) {
+        let entries: Vec<_> = minutes
+            .iter()
+            .map(|m| (*m, crate::rounding::round(*m, increment, direction)))
+            .collect();
+        match infer_rounding(&entries) {
+            HarvestRounding::On { increment: found, direction: dir } => {
+                for (m, rounded) in &entries {
+                    prop_assert_eq!(crate::rounding::round(*m, found, dir), *rounded);
+                }
+            }
+            HarvestRounding::Ambiguous | HarvestRounding::Off => {
+                prop_assert!(entries.iter().all(|(m, r)| m == r));
+            }
+            HarvestRounding::Unknown => prop_assert!(false, "a real rule must be found"),
+        }
+    }
+}
+
+#[test]
+fn classes_follow_the_contracts_order() {
+    let different = Outcome::Different(vec![FieldDiff::new("amount", 1001, 1000)]);
+    assert_eq!(classify(&Outcome::Equal, Facts::default()), None);
+    assert_eq!(
+        classify(&different, Facts::default()),
+        Some((Class::Different, None))
+    );
+    let all = Facts {
+        rounding: true,
+        unsupported: true,
+        not_imported: true,
+        deletion_pending: true,
+        in_flight: true,
+        stale: true,
+    };
+    assert_eq!(
+        classify(&different, all),
+        Some((Class::Known, Some(Rule::Rounding)))
+    );
+    // Rounding only explains a different pair.
+    assert_eq!(
+        classify(&Outcome::MissingInHorae, all),
+        Some((Class::Known, Some(Rule::Unsupported)))
+    );
+    let after_unsupported = Facts {
+        unsupported: false,
+        ..all
+    };
+    assert_eq!(
+        classify(
+            &different,
+            Facts {
+                rounding: false,
+                ..after_unsupported
+            }
+        ),
+        Some((Class::Known, Some(Rule::NotImported)))
+    );
+    // Deletion pending only explains a record Harvest no longer has.
+    assert_eq!(
+        classify(&Outcome::ExtraInHorae, after_unsupported),
+        Some((Class::Known, Some(Rule::DeletionPending)))
+    );
+    assert_eq!(
+        classify(&Outcome::MissingInHorae, after_unsupported),
+        Some((Class::Known, Some(Rule::InFlight)))
+    );
+    assert_eq!(
+        classify(
+            &Outcome::MissingInHorae,
+            Facts {
+                stale: true,
+                ..Facts::default()
+            }
+        ),
+        Some((Class::Known, Some(Rule::Stale)))
+    );
+}
+
+#[test]
+fn report_hours_allow_half_a_minute_per_entry() {
+    // 60 entries of 0.02 h (72 s) each: Harvest sums 1.20 h, Horae 60 minutes.
+    assert!(hours_explained("1.20", 60, 60));
+    assert!(!hours_explained("1.20", 60, 10));
+    // One entry, exact.
+    assert!(hours_explained("1.5", 90, 1));
+    // One decimal hides up to three minutes; two decimals do not hide two.
+    assert!(hours_explained("1.5", 92, 1));
+    assert!(!hours_explained("1.50", 92, 1));
+    // The report's own last digit: 2 decimals hide up to 0.3 minutes.
+    assert!(hours_explained("0.02", 1, 0));
+    assert!(!hours_explained("x", 1, 5));
+}
+
+#[test]
+fn an_entrys_minutes_are_its_hours_to_half_a_minute() {
+    assert!(entry_minutes_match("1.5", 90));
+    // 0.0083 h is 0.498 minutes; exactly half a minute either way also holds.
+    assert!(entry_minutes_match("0.0083", 0));
+    assert!(!entry_minutes_match("0.0083", 1));
+    assert!(entry_minutes_match("0.0250", 1));
+    assert!(entry_minutes_match("0.0250", 2));
+    // 2.11 h is 126.6 minutes.
+    assert!(entry_minutes_match("2.11", 127));
+    assert!(!entry_minutes_match("2.11", 126));
+    assert!(!entry_minutes_match("2.11", 125));
+    assert!(!entry_minutes_match("1.5", 75));
+}
+
+#[test]
+fn hours_are_written_at_harvests_precision_half_up() {
+    assert_eq!(minutes_as_hours(100, 2), "1.67");
+    assert_eq!(minutes_as_hours(90, 1), "1.5");
+    assert_eq!(minutes_as_hours(90, 0), "2");
+    assert_eq!(minutes_as_hours(89, 0), "1");
+    assert_eq!(minutes_as_hours(3, 2), "0.05");
+    assert_eq!(minutes_as_hours(0, 2), "0.00");
+    assert_eq!(decimals("1.50"), 2);
+    assert_eq!(decimals("3"), 0);
+}
+
+#[test]
+fn rounding_is_inferred_from_rounded_hours() {
+    assert_eq!(infer_rounding(&[]), HarvestRounding::Unknown);
+    assert_eq!(infer_rounding(&[(7, 7), (61, 61)]), HarvestRounding::Off);
+    assert_eq!(
+        infer_rounding(&[(15, 15), (60, 60)]),
+        HarvestRounding::Ambiguous
+    );
+    assert_eq!(
+        infer_rounding(&[(127, 135), (81, 90), (1, 15)]),
+        HarvestRounding::On {
+            increment: 15,
+            direction: RoundDir::Up
+        }
+    );
+    // No single rule moves both of these.
+    assert_eq!(
+        infer_rounding(&[(127, 135), (128, 120)]),
+        HarvestRounding::Unknown
+    );
+    let up_15 = infer_rounding(&[(127, 135)]);
+    assert!(up_15.matches(15, RoundDir::Up) || matches!(up_15, HarvestRounding::On { .. }));
+    assert!(!HarvestRounding::Off.matches(15, RoundDir::Up));
+    assert!(HarvestRounding::Ambiguous.matches(15, RoundDir::Up));
+    assert_eq!(
+        HarvestRounding::On {
+            increment: 15,
+            direction: RoundDir::Up
+        }
+        .describe(),
+        "up 15"
+    );
+}
+
+#[test]
+fn nightly_months_are_the_recent_four_and_twelve_older() {
+    let today = date("2026-12-01");
+    let months = months_to_compare(today, Some(date("2023-12-15")), &BTreeMap::new(), false);
+    assert_eq!(months.len(), 16);
+    assert_eq!(months[0], date("2023-12-01"));
+    assert_eq!(months[15], date("2026-12-01"));
+    assert!(months.contains(&date("2026-09-01")));
+    let all = months_to_compare(today, Some(date("2023-12-15")), &BTreeMap::new(), true);
+    assert_eq!(all.len(), 37);
+}
+
+#[test]
+fn a_three_year_history_is_covered_within_a_month_of_nights() {
+    let mut today = date("2026-12-01");
+    let earliest = date("2023-12-01");
+    let mut last = BTreeMap::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut nights = 0;
+    while seen.len() < 37 {
+        let months = months_to_compare(today, Some(earliest), &last, false);
+        let requests = report_requests(months.len(), 5, 4);
+        assert!(requests < 100, "{requests} report requests in one night");
+        for month in months {
+            last.insert(month, today);
+            seen.insert(month);
+        }
+        nights += 1;
+        today += Duration::days(1);
+    }
+    assert!(nights <= 30, "{nights} nights to cover the history");
+}
+
+#[test]
+fn weeks_start_on_the_accounts_week_day() {
+    // 2026-12-02 is a Wednesday.
+    let weeks = weeks_to_compare(date("2026-12-02"), Weekday::Mon, 4);
+    assert_eq!(weeks.len(), 5);
+    assert_eq!(weeks[4], (date("2026-11-30"), date("2026-12-06")));
+    assert_eq!(weeks[0].0, date("2026-11-02"));
+    let sunday = weeks_to_compare(date("2026-12-02"), Weekday::Sun, 0);
+    assert_eq!(sunday, vec![(date("2026-11-29"), date("2026-12-05"))]);
+}
+
+#[test]
+fn a_weeks_approval_follows_its_entries() {
+    assert_eq!(week_approval([]), "unsubmitted");
+    assert_eq!(week_approval(["approved", "approved"]), "approved");
+    assert_eq!(week_approval(["approved", "submitted"]), "submitted");
+    assert_eq!(week_approval(["approved", "unsubmitted"]), "unsubmitted");
+}
+
+#[test]
+fn fingerprints_tell_values_and_ids_apart() {
+    let fields = [FieldDiff::new("minutes", "90", "75")];
+    let key = |harvest_id, fields: &'static [FieldDiff]| FindingKey {
+        layer: Layer::Records,
+        entity: "time_entry",
+        harvest_id: Some(harvest_id),
+        horae_id: None,
+        aggregate_key: None,
+        class: Class::Different,
+        fields,
+    };
+    let fields: &'static [FieldDiff] = Box::leak(Box::new(fields));
+    let other: &'static [FieldDiff] = Box::leak(Box::new([FieldDiff::new("minutes", "90", "76")]));
+    assert_eq!(fingerprint(&key(1, fields)), fingerprint(&key(1, fields)));
+    assert_ne!(fingerprint(&key(1, fields)), fingerprint(&key(2, fields)));
+    assert_ne!(fingerprint(&key(1, fields)), fingerprint(&key(1, other)));
+}
+
+#[test]
+fn report_requests_wait_once_the_window_is_full() {
+    use std::time::Duration as Span;
+    let sent: Vec<_> = (0..90).map(Span::from_secs).collect();
+    assert_eq!(report_wait(&sent[..89], Span::from_secs(100)), Span::ZERO);
+    // The oldest left the window at 900 s.
+    assert_eq!(
+        report_wait(&sent, Span::from_secs(100)),
+        Span::from_secs(800)
+    );
+    assert_eq!(report_wait(&sent, Span::from_secs(901)), Span::ZERO);
+}
+
+#[test]
+fn an_operation_pattern_ignores_values_but_not_what_differs() {
+    let pattern = |code, fields: &[FieldDiff]| {
+        OperationPattern {
+            action: "update",
+            outcome: "different",
+            rule: None,
+            code,
+            fields,
+            treated_as_active: false,
+        }
+        .fingerprint()
+    };
+    let billable = [FieldDiff::new("billable", "true", "false")];
+    let other_entry = [FieldDiff::new("billable", "false", "true")];
+    let minutes = [FieldDiff::new("minutes", "90", "75")];
+    assert_eq!(pattern(None, &billable), pattern(None, &other_entry));
+    assert_ne!(pattern(None, &billable), pattern(None, &minutes));
+    assert_ne!(
+        pattern(None, &billable),
+        pattern(Some("conflict: no"), &billable)
+    );
+    let treated = OperationPattern {
+        action: "update",
+        outcome: "different",
+        rule: None,
+        code: None,
+        fields: &billable,
+        treated_as_active: true,
+    }
+    .fingerprint();
+    assert_ne!(pattern(None, &billable), treated);
+}

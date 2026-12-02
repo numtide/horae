@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, layer, entity, harvest_id, horae_id, aggregate_key, class, rule, fields,\n                  confirmed, first_seen_run_id\n             FROM harvest_parity_findings\n            WHERE org_id = $1 AND run_id = $2\n            ORDER BY layer, entity, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "layer",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "entity",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "harvest_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "aggregate_key",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "rule",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "confirmed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "first_seen_run_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "f0c3f6463ec841ca7d2805a300854cdf38c29f7a633181f14f3c073938e924e6"
+}

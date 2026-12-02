@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_parity_findings f USING harvest_parity_runs r\n            WHERE f.run_id = r.id AND r.started_at < now() - interval '90 days'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "1efc1ff9213605106dc87d129519c1826fe15adfb14dc69328b4231f2e8daf7b"
+}

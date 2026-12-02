@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_parity_runs (id, org_id, job_id, snapshot_at, import_job_id, watermarks)\n           VALUES ($1, $2, $3, $4, $5,\n                   COALESCE((SELECT synced_watermark FROM harvest_credentials WHERE org_id = $2), '{}'))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "35af0aea154c842314ef03ded61c41129789b63c7a88b4154d6ace11a1ed80b6"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT f.first_seen_run_id FROM harvest_parity_findings f\n             JOIN harvest_parity_runs r ON r.id = f.run_id\n            WHERE f.org_id = $1 AND f.layer = 'operations' AND f.fingerprint = $2\n            ORDER BY r.started_at, r.id LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "first_seen_run_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "bac9cdf836f7e2a5fbd46831f16b5e163eca312eed41d8bc189d5b9d88200fc1"
+}

@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_operation_replays SET run_id = $2\n            WHERE org_id = $1 AND run_id IS NULL\n        RETURNING replayed_at AS \"replayed_at: DateTime<Utc>\", action, outcome, rule, code,\n                  harvest_id, horae_id, fields, pattern, treated_as_active",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "replayed_at: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 1,
+        "name": "action",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "outcome",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "code",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "harvest_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 8,
+        "name": "pattern",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 9,
+        "name": "treated_as_active",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2f4480a77026a4f3a38ca3ec9dd15336a575359f95492145651a8b8a2c5c23e6"
+}
