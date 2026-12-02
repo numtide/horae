@@ -22,7 +22,8 @@ const unused = '019f4300-0000-7000-8000-000000000004';
 const entry = '019f4300-0000-7000-8000-000000000005';
 const createdTasks = [];
 const floor = ['time_read_own', 'time_write_own', 'expense_read_own', 'expense_write_own'];
-const grants = ['task_read_all', 'task_write_all', 'billable_rate_read_managed', 'billable_rate_read_all', 'billable_rate_write_managed', 'billable_rate_write_all'];
+// Adding a task to all projects also needs project editing.
+const grants = ['task_read_all', 'task_write_all', 'project_read_managed', 'project_read_all', 'project_write_managed', 'project_write_all', 'billable_rate_read_managed', 'billable_rate_read_all', 'billable_rate_write_managed', 'billable_rate_write_all'];
 const array = values => `ARRAY[${values.map(value => `'${value}'`).join(',')}]`;
 const authorize = extra => sql(`BEGIN;
   UPDATE organizations SET access_revision=access_revision+1 WHERE id='${actor.org_id}';
@@ -259,7 +260,8 @@ let restoreSeededStates = () => {};
     await page.keyboard.press('Escape');
     await expect(exporting).not.toBeVisible();
 
-    // Without rate grants the rate column goes; a reload reads the new access.
+    // Without rate or project grants the rate column and adding to all
+    // projects go; a reload reads the new access.
     authorize(['task_read_all', 'task_write_all']);
     await page.reload();
     await expect(row).toHaveCount(1);
@@ -267,6 +269,7 @@ let restoreSeededStates = () => {};
     await page.getByRole('button', { name: 'New task', exact: true }).click();
     const creation = page.getByRole('dialog', { name: 'New task', exact: true });
     await expect(creation.locator('#task-rate')).toHaveCount(0);
+    await expect(creation.locator('#task-add-all')).toHaveCount(0);
     await creation.getByLabel('Task name', { exact: true }).fill('Browser task without rate');
     await creation.getByRole('button', { name: 'Save task', exact: true }).click();
     await expect(creation).not.toBeVisible();
