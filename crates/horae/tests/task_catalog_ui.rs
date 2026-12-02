@@ -37,11 +37,11 @@ pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
 #[allow(dead_code)]
-#[path = "../src/components/table.rs"]
-pub mod table;
-#[allow(dead_code)]
 #[path = "../src/components/synced.rs"]
 pub mod synced;
+#[allow(dead_code)]
+#[path = "../src/components/table.rs"]
+pub mod table;
 mod components {
     pub use super::{
         button, confirm_dialog, controls, export_dialog, filter_bar, form, icons, menu, modal,

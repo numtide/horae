@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT set_config('horae.replay', 'on', true)",
+  "query": "SELECT set_config('horae.replay', txid_current()::text, true)",
   "describe": {
     "columns": [
       {
@@ -16,5 +16,5 @@
       null
     ]
   },
-  "hash": "6e6d7b1b915be66757f92cfb59689e48f6f7a5b922289751b9f9b3dcf2c3795e"
+  "hash": "ef60fb229baf5df52650200e48d5dd1667267727e69429d4ff43f8f13583787f"
 }

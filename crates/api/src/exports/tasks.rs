@@ -154,6 +154,7 @@ mod tests {
             active,
             default_rate_cents: can_read_rates.then_some(8050),
             has_time: false,
+            synced_from_harvest: false,
         };
         TaskCatalogPage {
             requester: PermissionRequester {

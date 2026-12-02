@@ -639,7 +639,10 @@ async fn the_project_editor_cannot_add_a_new_catalog_task(pool: PgPool) {
             project_id: project,
             expected_revision: before.revision,
             expected_requester: Some(actor.requester()),
-            managers: before.access.as_ref().map(|access| (&access.managers).into()),
+            managers: before
+                .access
+                .as_ref()
+                .map(|access| (&access.managers).into()),
             form,
             unchanged: Vec::new(),
             task_activity: Vec::new(),
@@ -692,7 +695,10 @@ async fn a_session_level_replay_setting_does_not_disable_the_guard(pool: PgPool)
         .unwrap();
     // Set for the session, as a stray `SET horae.replay` would: neither the
     // old flag nor a replay's own transaction id lets a later one through.
-    for leak in ["SELECT set_config('horae.replay', 'on', false)", "SELECT set_config('horae.replay', txid_current()::text, false)"] {
+    for leak in [
+        "SELECT set_config('horae.replay', 'on', false)",
+        "SELECT set_config('horae.replay', txid_current()::text, false)",
+    ] {
         let mut leaked = single.begin().await.unwrap();
         sqlx::raw_sql(leak).execute(&mut *leaked).await.unwrap();
         leaked.commit().await.unwrap();
