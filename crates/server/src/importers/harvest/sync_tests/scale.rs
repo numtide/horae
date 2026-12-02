@@ -21,12 +21,7 @@ fn require_release() {
 }
 
 fn config() -> HarvestConfig {
-    HarvestConfig {
-        client_id: "test".into(),
-        client_secret: "test".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    }
+    HarvestConfig::for_tests(KEY)
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

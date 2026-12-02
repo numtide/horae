@@ -2,6 +2,7 @@ pub mod api_tokens;
 pub mod approval;
 pub mod assignment;
 pub mod client;
+pub mod harvest_mirror;
 pub mod invoice;
 pub mod jobs;
 pub mod oauth;

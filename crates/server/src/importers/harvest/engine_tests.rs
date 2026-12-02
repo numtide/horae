@@ -192,12 +192,7 @@ async fn concurrent_imports_reject_overlap_without_collapsing_repeated_entries(p
 }
 
 fn disconnected_config() -> crate::config::HarvestConfig {
-    crate::config::HarvestConfig {
-        client_id: "test-client".into(),
-        client_secret: "test-secret".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: "11".repeat(32),
-    }
+    crate::config::HarvestConfig::for_tests(&"11".repeat(32))
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

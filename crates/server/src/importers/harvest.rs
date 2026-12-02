@@ -16,6 +16,7 @@ pub mod credentials;
 pub mod csv_source;
 pub mod ids;
 mod invoices;
+pub mod mirror;
 pub mod oauth;
 mod parents;
 pub mod provenance;
@@ -396,7 +397,7 @@ pub async fn run_api_import(
         cfg,
         mode,
         sync,
-        api_source::http::ApiHttp::new()?,
+        api_source::http::ApiHttp::at(&cfg.api_base)?,
         None,
     )
     .await
@@ -418,7 +419,7 @@ pub(crate) async fn run_api_import_with_lease(
         cfg,
         mode,
         sync,
-        api_source::http::ApiHttp::new()?,
+        api_source::http::ApiHttp::at(&cfg.api_base)?,
         Some(lease),
     )
     .await
@@ -596,7 +597,7 @@ pub async fn complete_connect(
     let cfg_owned = cfg.clone();
     let (tokens, account_id) = tokio::task::spawn_blocking(move || {
         let tokens = oauth::exchange_code(&cfg_owned, &code)?;
-        let account_id = oauth::fetch_account_id(&tokens.access_token)?;
+        let account_id = oauth::fetch_account_id(&cfg_owned.id_host, &tokens.access_token)?;
         anyhow::Ok((tokens, account_id))
     })
     .await??;

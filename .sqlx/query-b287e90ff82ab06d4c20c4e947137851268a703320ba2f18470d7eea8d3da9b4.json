@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_mirror_differences WHERE org_id = $1 AND kind = $2 AND harvest_id = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b287e90ff82ab06d4c20c4e947137851268a703320ba2f18470d7eea8d3da9b4"
+}

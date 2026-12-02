@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at)\n         VALUES ($1, $2, 'on', $2, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ea9cde6b0916684dae08803ae8d5872e7597df547a72cd5bd96ba4afb00262fe"
+}

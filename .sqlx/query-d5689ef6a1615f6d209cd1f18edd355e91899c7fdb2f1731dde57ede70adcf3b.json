@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_mirror_differences\n                   (org_id, kind, harvest_id, user_id, project_id, harvest_value, horae_value)\n                 VALUES ($1, $2, $3, $4, $5, $6, $7)\n                 ON CONFLICT (org_id, kind, harvest_id) DO UPDATE\n                    SET user_id = EXCLUDED.user_id, project_id = EXCLUDED.project_id,\n                        harvest_value = EXCLUDED.harvest_value, horae_value = EXCLUDED.horae_value,\n                        seen_at = now()\n                  WHERE (harvest_mirror_differences.user_id, harvest_mirror_differences.project_id,\n                         harvest_mirror_differences.harvest_value, harvest_mirror_differences.horae_value)\n                        IS DISTINCT FROM (EXCLUDED.user_id, EXCLUDED.project_id,\n                                          EXCLUDED.harvest_value, EXCLUDED.horae_value)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d5689ef6a1615f6d209cd1f18edd355e91899c7fdb2f1731dde57ede70adcf3b"
+}

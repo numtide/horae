@@ -156,8 +156,24 @@ rotation) or `all`.
 
 ### Reports
 
-A pass's `report` is the importer's `ImportReport` with one summary per entity (created, updated,
-skipped, unsupported, errored) and the watermarks it advanced. A reconciliation's report counts
-removed, archived and kept records per entity. A parity job's report is the run's counts and its run
-id. All stay under the existing 16 KiB report budget; detail goes to the error chunks (pass,
-reconciliation) or to `harvest_parity_findings`.
+A pass's `report` is a `MirrorPassReport` (`crates/types/src/harvest_mirror.rs`): `scope`, one entry
+per entity in pass order (created, updated, skipped, unsupported, deferred, running, errored), the
+watermarks it advanced, the first 50 record errors and the first 50 deferred records (`entity`,
+`location`, `reason`) with the counts past them, and `idle` when the pass found the mirror off or
+paused and did nothing.
+
+- A *deferred* record waits for a parent Harvest created after the pass read that parent's step; it
+  holds its step's watermark without being an error. Once the parent's own mark is past the record,
+  the parent failed or was removed in Horae, and the record is an error instead.
+- A *running* timer is counted and left alone; it holds nothing, since stopping it moves it in Harvest.
+- A step that received fewer records than the `total_entries` Harvest listed (a page shifted under a
+  deletion) counts an error and holds its mark.
+- No mark moves while the last known difference between Harvest's `Date` and Horae's clock exceeds
+  2 minutes: the pass fails with that reason and is retried.
+- Without an invoice mark, entries are read in full; the invoice mark is stored once that read has
+  paged through every entry, whatever its record errors (they stay behind the entry mark), and only
+  if no invoice errored.
+- A pause takes effect at the next pass: a pass already running finishes its steps. A reconciliation's report counts
+  removed, archived and kept records per entity. A parity job's report is the run's counts and its run
+  id. All stay under the existing 16 KiB report budget; detail goes to the error chunks (pass,
+  reconciliation) or to `harvest_parity_findings`.

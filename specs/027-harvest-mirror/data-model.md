@@ -108,6 +108,37 @@ Turning the mirror on creates three schedules (`harvest_mirror_pass`, `harvest_m
 `harvest_parity_check`), each with concurrency key `harvest:<org_id>:<kind>`. Pausing disables them;
 cutover deletes them.
 
+PR 4 (migration `0019_harvest_mirror.sql`) creates the table with the columns a pass needs: `id`,
+`org_id`, `state`, `pause_reason`, `interval_secs`, `authority_id`, `enabled_at`, `last_pass_job_id`,
+`last_success_at`, `updated_at`. `reconcile_cadence` (PR 5), `parity_local_time` and
+`alert_run_id` (PR 7) and the `cut_over_*` columns (PR 9) arrive with the work that reads them, and
+so do their schedules: PR 4 creates only `harvest_mirror_pass`. A `CHECK` ties `pause_reason` to
+`state = 'paused'`, and `(org_id, authority_id)` references `users`.
+
+### `harvest_mirror_differences` (PR 4)
+
+What Harvest says that the mirror never applies because it changes access (spec 015: imported
+people never bring Harvest privileges): a user assignment's project manager flag, and a person's
+email and active flag. The pass records each difference and deletes it once Horae and Harvest agree;
+`ops::harvest_mirror::status` lists them for an administrator to settle by hand.
+
+Project membership is not one of them. A user assignment becomes an `assignments` row (created when
+Harvest has it active, removed when it is inactive, `rate_cents` from its hourly rate, null when it
+uses the default rates) and the person's `project_member_budgets` row. While mirrored, Horae is read
+only, so membership only lets people see the projects Harvest already gives them (decided
+2026-12-01). Each batch that changes membership writes one `harvest_mirror.assignments_changed`
+audit entry listing the changes. Deleted assignments are PR 5's reconciliation.
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `org_id` | uuid | |
+| `kind` | text | `member` (Harvest ended a membership that holds cost rates or task memberships only Horae has, so it is kept), `manager`, `email`, `active` |
+| `harvest_id` | bigint | The user assignment for `member` and `manager`, the person otherwise; `PRIMARY KEY (org_id, kind, harvest_id)` |
+| `user_id` | uuid | FK to `users` |
+| `project_id` | uuid, null | Set for `member` and `manager` only (`CHECK`); FK to `projects` |
+| `harvest_value`, `horae_value` | text | `true`/`false`, or the two emails |
+| `seen_at` | timestamptz | When the values last changed |
+
 ### Watermarks
 
 No new table. `harvest_credentials.synced_watermark` (jsonb, per connection) gains the keys `person`,
@@ -117,8 +148,13 @@ No new table. `harvest_credentials.synced_watermark` (jsonb, per connection) gai
 ### Provenance
 
 `harvest_import_map` is unchanged in shape. `harvest_entity_type` gains `task_assignment` and
-`user_assignment`. A record is mirrored when it has a row here and the organization's mirror is `on`
-or `paused`.
+`user_assignment`. Horae keeps no row per assignment (a task assignment is a `project_tasks` row, keyed
+by project and task), so an assignment's `horae_id` is its project; the task or person is found
+through the assignment's other provenance. A record is mirrored when it has a row here and the
+organization's mirror is `on` or `paused`.
+
+The watermark keys also include `expense` and `estimate`: the pass reads them to count unsupported
+records (FR-016).
 
 ### `harvest_write_through` (PR 10)
 

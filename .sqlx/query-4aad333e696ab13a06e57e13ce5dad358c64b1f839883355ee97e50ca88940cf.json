@@ -16,7 +16,9 @@
                 "task",
                 "time_entry",
                 "person",
-                "invoice"
+                "invoice",
+                "task_assignment",
+                "user_assignment"
               ]
             }
           }

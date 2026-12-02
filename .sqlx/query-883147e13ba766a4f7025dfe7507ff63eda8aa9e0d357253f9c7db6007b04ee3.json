@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE clients SET name = $3, address = $4, active = $5, currency = COALESCE($6, currency)\n              WHERE id = $1 AND org_id = $2\n                AND (name, address, active, currency) IS DISTINCT FROM ($3, $4, $5, COALESCE($6, currency))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Bool",
+        "Bpchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "883147e13ba766a4f7025dfe7507ff63eda8aa9e0d357253f9c7db6007b04ee3"
+}

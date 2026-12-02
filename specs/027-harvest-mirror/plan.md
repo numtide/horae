@@ -104,7 +104,9 @@ crates/jobs/                                  # new: horae-jobs
     └── worker.rs                             # worker loop, shutdown
 crates/server/src/jobs.rs                     # becomes the import kinds' handlers and start functions
 crates/server/src/scheduler.rs                # removed; its sweeps become handlers + schedules (PR 3)
-crates/server/src/mirror.rs, mirror/          # new: pass driver, steps, reconcile, guard, limiter use
+crates/server/src/importers/harvest/mirror.rs, mirror/   # new (PR 4): pass driver, steps, the pass kind;
+                                              # beside the importer whose private resolve/apply it reuses
+crates/server/src/mirror.rs, mirror/          # new: reconcile, guard (PR 5, PR 6)
 crates/server/src/parity.rs, parity/          # new: layers, normalize, classify, store, alert
 crates/server/src/ops/harvest_mirror.rs       # new: enable, pause, resume, run, interval, cutover, write-through enrollment
 crates/server/src/ops/{clients,projects,people,time,invoices}/…   # guard calls
@@ -140,7 +142,15 @@ Ten PRs. Each leaves `nix flake check` green and is reviewable on its own.
 1. **Scheduler with time zones** (US9; FR-009, FR-010). `horae_job_schedules`, the leader loop, and
    the three existing sweeps moved onto it.
 1. **Mirror engine** (US2; FR-011 to FR-018). Mirror table, the pass kind, per-entity steps with
-   watermarks, assignment mapping, the rate limiter, enable and pause operations without UI.
+   watermarks, assignment mapping, the rate limiter, enable and pause operations without UI. The
+   pass reads invoices before time entries, as the import does: an entry links to its invoice through
+   the run's cache, which the invoice step fills (a deviation from FR-012's list order). Catalog
+   records are compared field by field and updated, which the import never does. A project billed by
+   project rates every task of the project at the project's rate, as the import derived it from the
+   entries' billable rate; a project billed by task takes each task assignment's rate; billing by
+   person keeps the task rates Horae has and counts the assignment as unsupported. Shortcut: a project
+   switched to task billing keeps its old task rates until its task assignments change in Harvest or a
+   full pass runs.
 1. **Deletions reconciliation** (US6; FR-019).
 1. **Read-only guard and marking, status page, CLI** (US3, US4; FR-020 to FR-026).
 1. **Parity checker** (US5; FR-027 to FR-033, FR-035, FR-036 except the rehearsal).
@@ -154,9 +164,10 @@ LISTEN/NOTIFY wake-ups (R-5) are an optional task after PR 3; they change no con
 
 - OQ-1 to OQ-4 were answered on 2026-11-26 (spec.md, Clarifications): read only while mirrored, a
   5-minute default interval, the exit criterion of research R-11, and the two validators.
-- User assignments' per-person hourly rate has no Horae column (research R-3). If the production
-  account bills by person, layer 2's billable amounts will differ; check in the rehearsal and decide
-  whether to add the column before validation.
+- User assignments' per-person hourly rate goes to `assignments.rate_cents` (research R-3, decided
+  2026-12-01). Imported projects rate in legacy mode, where a task rate wins over it, so a project
+  billed by person still differs where its tasks carry a rate; check it in the rehearsal (6
+  production projects bill by person, 1 active).
 
 ## Complexity Tracking
 
