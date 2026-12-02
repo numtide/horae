@@ -11,6 +11,7 @@ This feature **consumes Harvest's real REST API** (Harvest → Horae) as its pri
 - **Account id**: resolve the Harvest **account id** (identity host accounts endpoint) — required on every data call.
 - **Refresh**: when `access_token` is expired, POST the stored `refresh_token` (`grant_type=refresh_token`) to the token endpoint for a fresh pair. A failed refresh (revoked/expired) → reject the run with a "reconnect Harvest" message (FR-024).
 - **Refused access**: an HTTP 403 on a collection fails the run with that collection's error kind (`<collection>_forbidden`, for example `user_assignments_forbidden`). The kind appears in the job's errors, and the run page says the connected Harvest user can't read that collection and that a Harvest administrator should connect Horae. Invoices keep `invoices_forbidden` (spec 025 Q12). A 403 outside any one collection stays `forbidden`.
+- **Connection role**: each run reads the connected user's `access_roles` (`GET /users/me`). A user who is not a Harvest `administrator` sees only the user and task assignments of projects they manage, with no 403 for the rest. The run goes on, and its report (and the mirror's status) says that memberships and rates may be incomplete (`limited_access`).
 - **Storage**: `access_token`, `refresh_token`, `expires_at`, and `harvest_account_id` are stored **encrypted at rest** in `harvest_credentials` (data-model.md), never returned to the browser or logged (FR-022).
 
 ### Required request headers (every data call)

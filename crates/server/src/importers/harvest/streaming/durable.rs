@@ -36,6 +36,10 @@ pub(in crate::importers::harvest) struct Request {
     #[serde(default)]
     pub invoice_mark: Option<DateTime<Utc>>,
     pub captured_at: DateTime<Utc>,
+    /// The connected Harvest user is not an administrator (checked again on
+    /// every attempt; a resumed report keeps it once set).
+    #[serde(default)]
+    pub limited_access: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -194,6 +198,7 @@ pub(in crate::importers::harvest) async fn run(
     http: ApiHttp,
     lease: &JobLease,
 ) -> anyhow::Result<ImportReport> {
+    let limited_access = request.limited_access;
     let loaded = async {
         lease.check_organization(org_id)?;
         if let Some(saved) = lease.load_checkpoint(&mut connection).await? {
@@ -244,13 +249,14 @@ pub(in crate::importers::harvest) async fn run(
         }
     }
     .await;
-    let checkpoint = match loaded {
+    let mut checkpoint = match loaded {
         Ok(checkpoint) => checkpoint,
         Err(error) => {
             super::super::release_import(connection).await?;
             return Err(error);
         }
     };
+    checkpoint.report.limited_access |= limited_access;
     let download = checkpoint.download.clone();
     let account = checkpoint.request.account_id.clone();
     let voided = match super::super::invoices::voided_versions(&mut connection, org_id).await {

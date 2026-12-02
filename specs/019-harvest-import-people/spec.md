@@ -188,9 +188,10 @@ add a missing person, and commit a succeeded preview into a new run.
   change any account's state.
   *This requirement's last sentence and FR-004's "deactivated" are superseded in part (2026-12-02,
   [harvest-parity D-022](../harvest-parity.md)): a person an API
-  import or the mirror created is active or deactivated as Harvest has them (`is_active`), when
-  created and on every later import or pass, except that the organization's last active
-  administrator stays active. An account matched by email keeps its own state (FR-003). The CSV
+  import or the mirror created takes Harvest's `is_active` when first read and then whenever
+  Harvest's value changes, so a change made in Horae stays until Harvest changes. The
+  organization's last active administrator and the person running the import or the mirror
+  stay active. An account matched by email keeps its own state (FR-003). The CSV
   path still creates people deactivated. FR-004's other fields are unchanged.*
 - **FR-011**: Harvest rates (`default_hourly_rate`, `cost_rate`) MUST NOT be imported onto accounts.
   *Note (2026-12-02, [harvest-parity D-021](../harvest-parity.md)): on a project the import created

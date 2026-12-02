@@ -39,7 +39,12 @@ impl Harvest {
 }
 
 fn serve(harvest: Shared) -> Server {
-    Server::start(move |url| {
+    serve_as(harvest, &["administrator"])
+}
+
+/// A Harvest whose connected user has `roles`.
+fn serve_as(harvest: Shared, roles: &[&str]) -> Server {
+    Server::start_as(roles, move |url| {
         let collection = url.path().rsplit('/').next().unwrap().to_owned();
         let since = url
             .query_pairs()
@@ -558,6 +563,109 @@ async fn a_created_person_follows_harvest_active_and_an_email_change_is_recorded
         ("dana@example.com", false)
     );
     assert_eq!(differences().await, ["email"]);
+}
+
+/// The person the mirror acts as is never archived by it, even when the
+/// mirror created them and Harvest archives them.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_mirror_never_archives_its_authority(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let dana = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    crate::ops::testing::assign_profile(&pool, org.id, dana, BuiltInProfile::Administrator).await;
+    sqlx::query!(
+        "UPDATE harvest_mirrors SET authority_id = $2 WHERE org_id = $1",
+        org.id,
+        dana
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":false,"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let active = sqlx::query_scalar!("SELECT active FROM users WHERE id = $1", dana)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(active);
+}
+
+/// A 403 on a collection the mirror needs names it and pauses the mirror.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_refused_collection_pauses_the_mirror_and_names_it(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    harvest
+        .lock()
+        .unwrap()
+        .refuse
+        .insert("user_assignments".into(), 403);
+    let result = pass(&pool, &org, &server, PassScope::Incremental).await;
+    assert!(
+        matches!(
+            result,
+            Err(ApiImportError::CollectionForbidden(
+                crate::models::HarvestCollection::UserAssignments
+            ))
+        ),
+        "{result:?}"
+    );
+    let mirror = sqlx::query!(
+        "SELECT state, pause_reason FROM harvest_mirrors WHERE org_id = $1",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (mirror.state.as_str(), mirror.pause_reason.as_deref()),
+        ("paused", Some("connection_refused"))
+    );
+}
+
+/// A connection that is not a Harvest administrator still mirrors, and the
+/// pass report and the status say its assignments may be incomplete.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_manager_connection_mirrors_and_says_it_may_be_incomplete(pool: PgPool) {
+    let org = setup(&pool).await;
+    let server = serve_as(Arc::new(Mutex::new(imported())), &["manager"]);
+    let report = pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.limited_access);
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).created, 1);
+    let job = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO horae_jobs (id, org_id, kind, payload, status, report)
+         VALUES ($1, $2, 'harvest_mirror_pass', '{}', 'succeeded', $3)",
+        job,
+        org.id,
+        serde_json::to_value(&report).unwrap(),
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE harvest_mirrors SET last_pass_job_id = $2 WHERE org_id = $1",
+        org.id,
+        job
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut read = crate::ops::begin_read(&pool, crate::ops::Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    let status = crate::ops::harvest_mirror::status(&mut read.tx, &read.actor)
+        .await
+        .unwrap();
+    assert!(status.limited_access);
 }
 
 /// An account the mirror matched by email keeps its own active state, even

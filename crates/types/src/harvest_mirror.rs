@@ -149,6 +149,10 @@ pub struct MirrorPassReport {
     /// Set when the pass found the mirror off or paused and did nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<MirrorState>,
+    /// The connected Harvest user is not an administrator: Harvest lists only
+    /// some assignments, so memberships and rates may be incomplete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited_access: bool,
 }
 
 impl MirrorPassReport {
@@ -165,6 +169,7 @@ impl MirrorPassReport {
             deferred: Vec::new(),
             omitted_deferred: 0,
             idle: None,
+            limited_access: false,
         }
     }
 
@@ -243,4 +248,7 @@ pub struct MirrorStatus {
     pub rate_limit_wait_until: Option<DateTime<Utc>>,
     pub clock_skew_secs: Option<i64>,
     pub differences: Vec<MirrorDifference>,
+    /// The last pass found the connected Harvest user not an administrator:
+    /// memberships and rates may be incomplete.
+    pub limited_access: bool,
 }

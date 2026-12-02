@@ -226,6 +226,11 @@ pub(super) fn RunPanel(
                                 if skipped > 0 { " {presentation::count(skipped)} were skipped; the run lists why." }
                             }
                         }
+                        if report.as_ref().is_some_and(|report| report.limited_access) {
+                            div { class: "alert alert-warning", role: "status", "data-testid": "limited-access",
+                                {tr.harvest_run_limited_access()}
+                            }
+                        }
                         if report.as_ref().is_some_and(|report| report.summary.people.created > 0) {
                             p { class: "text-sm text-secondary",
                                 {tr.harvest_run_new_people()}

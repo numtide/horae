@@ -272,6 +272,12 @@ impl ApiImportError {
     }
 }
 
+/// Whether a Harvest user with these roles sees only part of the account's
+/// assignments, and so of its rates.
+pub(crate) fn limited(roles: &[String]) -> bool {
+    !roles.iter().any(|role| role == "administrator")
+}
+
 /// What a Harvest collection holds, in the words of a job's error.
 fn collection_label(collection: crate::models::HarvestCollection) -> &'static str {
     use crate::models::HarvestCollection;
@@ -528,6 +534,26 @@ async fn run_api_import_with_http(
         conn.token_expires_at = refreshed.expires_at;
     }
 
+    // A manager sees only some assignments, with no 403 for the rest: the
+    // run goes on and its report says so.
+    let (access, account) = (conn.access_token.clone(), conn.account_id.clone());
+    let (returned_connection, (returned_http, roles)) =
+        blocking_import_call(connection, move || {
+            let mut http = http;
+            let roles = http.access_roles(&access, &account);
+            (http, roles)
+        })
+        .await?;
+    connection = returned_connection;
+    let http = returned_http;
+    let limited_access = match roles {
+        Ok(roles) => limited(&roles),
+        Err(error) => {
+            release_import(connection).await?;
+            return Err(error.into());
+        }
+    };
+
     // Per-entity `updated_since` for an incremental run (FR-025).
     let since = match sync {
         SyncScope::Full => None,
@@ -548,6 +574,7 @@ async fn run_api_import_with_http(
                 since,
                 invoice_mark,
                 captured_at: capture_started_at,
+                limited_access,
             },
             mode,
             conn.access_token,
@@ -571,6 +598,7 @@ async fn run_api_import_with_http(
         default_currency,
         mode,
         capture_started_at,
+        limited_access,
         move |pages| streaming::fetch(http, &conn.access_token, &conn.account_id, window, pages),
         lease,
     )

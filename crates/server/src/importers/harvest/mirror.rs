@@ -248,6 +248,20 @@ async fn in_session(
         .await?;
         connection.access_token = refreshed.access_token;
     }
+    // A manager sees only some assignments, with no 403 for the rest: the
+    // pass goes on and its report says so.
+    let (access, account) = (
+        connection.access_token.clone(),
+        connection.account_id.clone(),
+    );
+    let (http, roles) = tokio::task::spawn_blocking(move || {
+        let mut http = http;
+        let roles = http.access_roles(&access, &account);
+        (http, roles)
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("Harvest HTTP task failed: {e}"))?;
+    report.limited_access = super::limited(&roles?);
     let currency = sqlx::query_scalar!(
         "SELECT default_currency FROM organizations WHERE id = $1",
         org_id

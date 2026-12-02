@@ -428,7 +428,7 @@ schedule across a daylight-saving change.
   carries the person's default rate, and a pass that reads a person updates it. When Harvest marks
   an assignment inactive, the membership stays, re-rated, for a person with time on the project,
   and is removed otherwise, as decided on 2026-12-01. *Active flag (decided 2026-12-02,
-  harvest-parity D-022):* a person the import or the mirror created follows Harvest's
+  harvest-parity D-022):* a person the import or the mirror created follows changes to Harvest's
   `is_active`. An account they matched by email keeps its own state, and the difference is
   recorded, as before.
 - **FR-013**: Each entity MUST have one stored watermark. When an entity's step finishes, a pass

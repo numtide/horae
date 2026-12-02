@@ -37,7 +37,19 @@ pub struct Server {
 }
 
 impl Server {
-    pub fn start(mut response: impl FnMut(&Url) -> Response + Send + 'static) -> Self {
+    /// A fixture whose connected user is an administrator.
+    pub fn start(response: impl FnMut(&Url) -> Response + Send + 'static) -> Self {
+        Self::start_as(&["administrator"], response)
+    }
+
+    /// A fixture whose connected user has `roles`. The server answers
+    /// `GET /users/me` itself, without counting, recording or passing it to
+    /// `response`, so fixtures of collections need not know about it.
+    pub fn start_as(
+        roles: &[&str],
+        mut response: impl FnMut(&Url) -> Response + Send + 'static,
+    ) -> Self {
+        let me = Response::json(serde_json::json!({ "id": 1, "access_roles": roles }));
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let base = Url::parse(&format!("http://{address}/v2/")).unwrap();
@@ -77,15 +89,23 @@ impl Server {
                     continue;
                 };
                 let url = origin.join(target).unwrap();
-                worker_count.fetch_add(1, Ordering::Release);
-                // Keep scale-fixture memory bounded too; protocol tests can
-                // inspect the first requests' complete headers.
-                let mut recorded = worker_requests.lock().unwrap();
-                if recorded.len() < 16 {
-                    recorded.push(request);
-                }
-                drop(recorded);
-                let response = response(&url);
+                let response = if url.path().ends_with("/users/me") {
+                    Response {
+                        status: me.status,
+                        headers: vec![],
+                        body: me.body.clone(),
+                    }
+                } else {
+                    worker_count.fetch_add(1, Ordering::Release);
+                    // Keep scale-fixture memory bounded too; protocol tests can
+                    // inspect the first requests' complete headers.
+                    let mut recorded = worker_requests.lock().unwrap();
+                    if recorded.len() < 16 {
+                        recorded.push(request);
+                    }
+                    drop(recorded);
+                    response(&url)
+                };
                 let mut headers = format!(
                     "HTTP/1.1 {} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n",
                     response.status,

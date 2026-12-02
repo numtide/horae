@@ -289,6 +289,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             rate_limit_wait_until: None,
             clock_skew_secs: None,
             differences: Vec::new(),
+            limited_access: false,
         });
     };
     let last_pass = match row.last_pass_job_id {
@@ -385,6 +386,10 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
     })
     .collect();
     let account = row.account.as_deref();
+    let limited_access = last_pass
+        .as_ref()
+        .and_then(|pass| pass.report.as_ref())
+        .is_some_and(|report| report.limited_access);
     Ok(MirrorStatus {
         state: mirror::state_of(&row.state),
         pause_reason: row.pause_reason.as_deref().map(|reason| match reason {
@@ -411,6 +416,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         rate_limit_wait_until: account.and_then(horae_harvest::http::limiter::wait_until),
         clock_skew_secs: account.and_then(horae_harvest::http::limiter::clock_skew_secs),
         differences,
+        limited_access,
     })
 }
 

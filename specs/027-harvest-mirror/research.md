@@ -100,8 +100,11 @@ assignments are the reconciliation's (FR-019, PR 5). `is_project_manager` is a d
 beyond the project, so it is never applied: it is counted as unsupported and recorded in
 `harvest_mirror_differences` for an administrator, as are a person's email and active flag (spec
 015: imported people never bring Harvest privileges). *Update 2026-12-02 (harvest-parity D-022):*
-the active flag is applied to people the import or the mirror created, and stays a recorded
-difference only for accounts matched by email. The last active administrator stays active. The import lock stays, so a pass and a manual
+changes to the active flag are applied to people the import or the mirror created (compared with
+the last value read, `harvest_import_map.harvest_active`), and the flag stays a recorded
+difference only for accounts matched by email. The last active administrator and the mirror's
+authority stay active. A pass whose connection is not a Harvest administrator still runs, and
+its report and the status say `limited_access`. The import lock stays, so a pass and a manual
 import can never run together.
 
 *Update 2026-12-01:* the import now brings how each project bills

@@ -33,6 +33,7 @@ enum Settings<'a> {
         currency: &'a str,
         mode: ImportMode,
         captured_at: DateTime<Utc>,
+        limited_access: bool,
     },
     Durable(Box<durable::Checkpoint>),
 }
@@ -161,12 +162,14 @@ pub(super) fn fetch(
 /// locking it. Cancelling SQL drops its transaction and receiver, but cannot
 /// release the advisory lock until the in-flight blocking HTTP request exits.
 /// This still needs only one pool connection, even when the pool maximum is one.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     connection: PoolConnection<Postgres>,
     org_id: Uuid,
     currency: &str,
     mode: ImportMode,
     captured_at: DateTime<Utc>,
+    limited_access: bool,
     fetch: impl FnOnce(&mpsc::Sender<Page>) -> anyhow::Result<()> + Send + 'static,
     lease: Option<&crate::jobs::JobLease>,
 ) -> anyhow::Result<ImportReport> {
@@ -177,6 +180,7 @@ pub(super) async fn run(
             currency,
             mode,
             captured_at,
+            limited_access,
         },
         fetch,
         lease,
@@ -208,13 +212,14 @@ async fn run_inner(
                     currency,
                     mode,
                     captured_at,
+                    limited_access,
                 } => {
                     apply(
                         &mut guard,
                         org_id,
                         currency,
                         mode,
-                        captured_at,
+                        (captured_at, limited_access),
                         &mut receive,
                         lease,
                     )
@@ -261,7 +266,7 @@ async fn apply(
     org_id: Uuid,
     currency: &str,
     mode: ImportMode,
-    captured_at: DateTime<Utc>,
+    (captured_at, limited_access): (DateTime<Utc>, bool),
     pages: &mut mpsc::Receiver<Page>,
     lease: Option<&crate::jobs::JobLease>,
 ) -> anyhow::Result<ImportReport> {
@@ -276,6 +281,7 @@ async fn apply(
     let mut cache = RunCache::default();
     let mut report = ImportReport::new(SourceKind::HarvestApi, mode);
     report.invoice_scan = catalog.entry_scan;
+    report.limited_access = limited_access;
     parents::apply(&mut tx, &mut cache, org, &catalog, &mut report).await?;
     let lookup = RowLookup::new(&catalog);
     let mut high_water = None;
