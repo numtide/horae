@@ -4,9 +4,7 @@ use super::pause;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading};
 use crate::components::table::DataTable;
 use crate::i18n::{Tr, use_tr};
-use crate::models::harvest_parity::{
-    LayerCounts, ParityMonths, ParityOverview, ParityRunSummary,
-};
+use crate::models::harvest_parity::{LayerCounts, ParityMonths, ParityOverview, ParityRunSummary};
 use crate::server_fns;
 
 /// The nightly time a schedule is turned on with; changed from the CLI.

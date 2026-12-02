@@ -566,7 +566,7 @@ schedule across a daylight-saving change.
   - deletion pending: a record gone from Harvest since the last reconciliation (mirror only);
   - in flight: a record changed after the snapshot (FR-027);
   - stale: an aggregate an in-flight record belongs to (FR-027).
-  A report amount one side withholds MUST be a difference, not a skipped comparison.
+    A report amount one side withholds MUST be a difference, not a skipped comparison.
 - **FR-032**: A difference MUST count as unexplained only when the same finding (same layer, entity,
   ids or aggregate, class and differing fields, whatever their values) appears in two consecutive
   runs that compared it: for a month or week compared in rotation, the latest earlier run that

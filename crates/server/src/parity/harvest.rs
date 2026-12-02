@@ -55,11 +55,14 @@ pub(super) struct Reader {
     pub stopped: Arc<AtomicBool>,
 }
 
+/// Offsets from the clock's origin of each report page sent, per account.
+type PagesSent = HashMap<String, Vec<Duration>>;
+
 /// When each report page was requested, per Harvest account, since the
 /// process started: shared by every run, so an on-demand run right after
 /// the nightly one still keeps under the Reports API limit.
 // shortcut: one process's clock; adopt the mirror's shared limiter (#496) once it lands.
-static REPORT_PAGES: LazyLock<(Instant, Mutex<HashMap<String, Vec<Duration>>>)> =
+static REPORT_PAGES: LazyLock<(Instant, Mutex<PagesSent>)> =
     LazyLock::new(|| (Instant::now(), Mutex::new(HashMap::new())));
 
 /// Waits until a report page may be requested for `account`, then records
@@ -68,7 +71,9 @@ fn pace(account: &str, stopped: &AtomicBool) -> anyhow::Result<()> {
     let (origin, pages) = &*REPORT_PAGES;
     loop {
         let wait = {
-            let mut pages = pages.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut pages = pages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let sent = pages.entry(account.to_owned()).or_default();
             let now = origin.elapsed();
             sent.retain(|at| now.saturating_sub(*at) < horae_core::parity::REPORT_WINDOW);

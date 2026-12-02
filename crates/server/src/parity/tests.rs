@@ -577,7 +577,14 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
     // The rounding rule's inputs are kept beside the key, not in it.
     assert_eq!(report.bound.as_ref().unwrap()["billable_entries"], 1);
     assert_eq!(report.bound.as_ref().unwrap()["expected_amount"], "100.00");
-    assert!(report.aggregate_key.as_ref().unwrap().get("entries").is_none());
+    assert!(
+        report
+            .aggregate_key
+            .as_ref()
+            .unwrap()
+            .get("entries")
+            .is_none()
+    );
     let rounding = find(&findings, "invoice", |f| f.harvest_id == Some(901));
     assert_eq!(class(rounding), ("known", Some("rounding")));
     assert_eq!(field(rounding, "total"), ("100.01", "100.00"));

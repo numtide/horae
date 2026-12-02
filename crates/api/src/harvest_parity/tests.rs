@@ -90,7 +90,7 @@ async fn only_administrators_download_findings(pool: PgPool) {
             .await
             .unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
-        assert!(text.contains("records,time_entry,11,,,different,,false,minutes,90,75,"));
+        assert!(text.contains("records,time_entry,11,,,,different,,false,minutes,90,75,"));
     }
     assert_eq!(
         super::response(&pool, member.org_id, member.user_id, run)

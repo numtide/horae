@@ -102,10 +102,8 @@ express.
 - `different`: both have it; `fields` lists every differing field.
 - `known` with a rule:
   - `rounding`: the difference is no larger than what rounding the aggregate's own entries
-    produced (FR-031). Hours: `|printed hours × 60 − Horae's minutes| ≤ |Σ hours × 60 − Σ whole
-    minutes| + half the last printed digit of each row`, over the aggregate's Harvest entries.
-    Amounts: Horae's value is the sum of its own lines, and `|Harvest − Horae| ≤ max(|Σ rate ×
-    hours − Σ Horae lines|, |Σ per-entry amounts − Σ Horae lines|) + half a step per row`. Entries
+    produced (FR-031). Hours: `|printed hours × 60 − Horae's minutes| ≤ |Σ hours × 60 − Σ whole minutes| + half the last printed digit of each row`, over the aggregate's Harvest entries.
+    Amounts: Horae's value is the sum of its own lines, and `|Harvest − Horae| ≤ max(|Σ rate × hours − Σ Horae lines|, |Σ per-entry amounts − Σ Horae lines|) + half a step per row`. Entries
     that convert exactly (whole minutes, whole hours) allow nothing, so a missing or extra entry is
     never rounding. All in integers;
   - `unsupported`: the difference comes from something Horae does not model (the share of projects
@@ -116,8 +114,7 @@ express.
     changes still show in the totals layer, where this rule never applies;
   - `deletion_pending`: missing in Harvest, and the last reconciliation ran before the record's
     disappearance could have been seen. Only with the mirror's reconciliation (PR 5);
-  - `created_in_horae`: a Horae record without Harvest provenance (an administrator from `horae
-    init`, a person provisioned at sign-in, an entry tracked in Horae). Counted, and stored as one
+  - `created_in_horae`: a Horae record without Harvest provenance (an administrator from `horae init`, a person provisioned at sign-in, an entry tracked in Horae). Counted, and stored as one
     finding per entity with the number of records; what it adds still shows in the totals layer;
   - `in_flight`: Harvest changed or created the record after the snapshot (the import's capture
     start with the mirror off, the watermark with it on), or the entry is a running timer;

@@ -276,7 +276,7 @@ impl Comparison {
         for ((layer, entity, field), (records, _)) in &self.not_imported {
             self.findings.push(known(
                 *layer,
-                *entity,
+                entity,
                 serde_json::json!({ "field": field }),
                 Rule::NotImported,
                 FieldDiff::new("records", records, ""),
@@ -285,7 +285,7 @@ impl Comparison {
         for ((layer, entity), records) in &self.created_in_horae {
             self.findings.push(known(
                 *layer,
-                *entity,
+                entity,
                 serde_json::json!({ "source": "horae" }),
                 Rule::CreatedInHorae,
                 FieldDiff::new("records", "", records),
@@ -317,7 +317,13 @@ impl Touched {
     }
 
     /// Whether a group was touched on a day from `first` to `last`.
-    pub fn within(&self, dimension: &'static str, group: &str, first: NaiveDate, last: NaiveDate) -> bool {
+    pub fn within(
+        &self,
+        dimension: &'static str,
+        group: &str,
+        first: NaiveDate,
+        last: NaiveDate,
+    ) -> bool {
         self.0
             .range((dimension, group.to_owned(), first)..=(dimension, group.to_owned(), last))
             .next()

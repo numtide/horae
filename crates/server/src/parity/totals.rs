@@ -252,7 +252,11 @@ fn amount(
 
 /// A single field's explanation, when it differs at all.
 fn explanations(different: bool, explained: Explained) -> Vec<Explained> {
-    if different { vec![explained] } else { Vec::new() }
+    if different {
+        vec![explained]
+    } else {
+        Vec::new()
+    }
 }
 
 /// Decimal text written with at least `places` decimals: `1.5` → `1.50`.
@@ -276,7 +280,10 @@ fn harvest_groups(
     rows.iter()
         .filter_map(|row| {
             Some((
-                (row_id(row)?.to_string(), currency_of(row.currency.as_deref())),
+                (
+                    row_id(row)?.to_string(),
+                    currency_of(row.currency.as_deref()),
+                ),
                 row,
             ))
         })
@@ -320,7 +327,10 @@ impl<'a> Period<'a> {
         let mut expected: HashMap<GroupKey, Expected> = HashMap::new();
         for entry in entries.iter().filter(|e| within(e.entry.spent_date)) {
             expected
-                .entry((entry.groups[dimension.index].clone(), entry.currency.clone()))
+                .entry((
+                    entry.groups[dimension.index].clone(),
+                    entry.currency.clone(),
+                ))
                 .or_default()
                 .add(entry);
         }
@@ -512,7 +522,10 @@ pub(super) async fn compare(
             );
         }
     }
-    weeks(tx, actor, scope, records, reports, provenance, &entries, lines, out).await?;
+    weeks(
+        tx, actor, scope, records, reports, provenance, &entries, lines, out,
+    )
+    .await?;
     uninvoiced(tx, actor, scope, reports, provenance, &entries, lines, out).await?;
     billing_by_person(scope, reports, out);
     Ok(())
@@ -660,8 +673,7 @@ async fn uninvoiced(
     let mut expected: HashMap<GroupKey, Expected> = HashMap::new();
     let mut expected_hours: HashMap<String, Expected> = HashMap::new();
     for entry in entries {
-        if entry.entry.billable && !entry.entry.is_billed && entry.entry.spent_date <= scope.today
-        {
+        if entry.entry.billable && !entry.entry.is_billed && entry.entry.spent_date <= scope.today {
             expected
                 .entry((entry.groups[0].clone(), entry.currency.clone()))
                 .or_default()

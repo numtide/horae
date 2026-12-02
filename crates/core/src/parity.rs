@@ -289,7 +289,8 @@ impl EntrySums {
         let step = i128::from(crate::money::amount_step(currency));
         let exact = i128::from(rate_cents) * scaled;
         self.exact_amount += exact;
-        self.amount_per_entry += i64::try_from(div_half_up(exact, SCALE * step) * step).unwrap_or(0);
+        self.amount_per_entry +=
+            i64::try_from(div_half_up(exact, SCALE * step) * step).unwrap_or(0);
         let minutes = i32::try_from(div_half_up(scaled * 60, SCALE)).unwrap_or(i32::MAX);
         match crate::invoice::line_amount_cents(rate_cents, minutes, currency) {
             Ok(line) => self.amount_of_lines += line,
@@ -351,9 +352,8 @@ pub fn amount_explained(
 /// Whether one entry's minutes are its decimal hours to within half a
 /// minute: the importer's half-up conversion, and nothing more.
 pub fn entry_minutes_match(harvest_hours: &str, horae_minutes: i64) -> bool {
-    scaled_hours(harvest_hours).is_some_and(|scaled| {
-        2 * (scaled * 60 - i128::from(horae_minutes) * SCALE).abs() <= SCALE
-    })
+    scaled_hours(harvest_hours)
+        .is_some_and(|scaled| 2 * (scaled * 60 - i128::from(horae_minutes) * SCALE).abs() <= SCALE)
 }
 
 /// The decimals of a decimal text: `"1.50"` → 2, `"3"` → 0.
@@ -594,7 +594,11 @@ pub fn fingerprint(key: &FindingKey<'_>) -> [u8; 32] {
     );
     part(key.aggregate_key.unwrap_or_default().as_bytes());
     part(key.class.as_str().as_bytes());
-    let mut names: Vec<&str> = key.fields.iter().map(|field| field.field.as_str()).collect();
+    let mut names: Vec<&str> = key
+        .fields
+        .iter()
+        .map(|field| field.field.as_str())
+        .collect();
     names.sort_unstable();
     names.dedup();
     for name in names {

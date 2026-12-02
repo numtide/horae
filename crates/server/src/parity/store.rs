@@ -172,7 +172,12 @@ async fn previous(
             Some((scope, run.id))
         })
         .collect();
-    let ids: Vec<Uuid> = runs.values().copied().collect::<HashSet<_>>().into_iter().collect();
+    let ids: Vec<Uuid> = runs
+        .values()
+        .copied()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
     let seen = sqlx::query!(
         r#"SELECT run_id, fingerprint, first_seen_run_id
              FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)"#,

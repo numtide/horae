@@ -123,8 +123,7 @@ async fn p3_a_by_person_project_does_not_hide_a_rate_error_elsewhere(pool: PgPoo
     ] {
         let found = report(&findings, entity, key, id)
             .filter(|f| {
-                f.aggregate_key.as_ref().unwrap()["month"]
-                    == today().format("%Y-%m").to_string()
+                f.aggregate_key.as_ref().unwrap()["month"] == today().format("%Y-%m").to_string()
             })
             .unwrap_or_else(|| panic!("{entity} finding"));
         if class(found) != ("different", None) {
@@ -167,7 +166,10 @@ async fn p4_an_older_month_difference_is_eventually_confirmed(pool: PgPool) {
         });
         seen.push(found.map(|f| f.confirmed));
     }
-    assert!(seen.contains(&Some(true)), "older month per night: {seen:?}");
+    assert!(
+        seen.contains(&Some(true)),
+        "older month per night: {seen:?}"
+    );
 }
 
 /// A difference whose value moves every night (a growing total, an edited

@@ -883,7 +883,9 @@ async fn time_entries(
         let groups = row.groups(provenance);
         let project = provenance.harvest(row.project_id);
         if project.is_some_and(|project| moved.contains(&project)) {
-            scope.touched.add("client", groups[0].clone(), row.spent_date);
+            scope
+                .touched
+                .add("client", groups[0].clone(), row.spent_date);
         }
         lines.push(Line {
             day: row.spent_date,
