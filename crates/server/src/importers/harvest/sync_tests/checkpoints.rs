@@ -30,7 +30,7 @@ pub(super) fn fixture_page(url: &openidconnect::url::Url, first: FirstEntry) -> 
             json!([{"id":3,"name":"Task","default_hourly_rate":serde_json::from_str::<serde_json::Value>("1.004999999999999999").unwrap()}])
         }
         "users" => json!([{"id":4,"email":"known@example.com"}]),
-        "invoices" => json!([]),
+        "task_assignments" | "user_assignments" | "invoices" => json!([]),
         "time_entries" => json!([{
             "id":if second {11} else {10}, "spent_date":"2026-01-01", "hours":1,
             "project":{"id":2}, "task":{"id":3},
@@ -525,7 +525,7 @@ async fn a_running_job_saves_the_catalog_total_once_downloaded(pool: PgPool) {
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgPool) {
     let org = setup(&pool).await;
-    use crate::models::JobErrorKind;
+    use crate::models::{HarvestCollection, JobErrorKind};
     for (path, status, outcome, message, kind) in [
         (
             "/users",
@@ -538,8 +538,17 @@ async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgP
             "/users",
             403,
             "failed",
-            "HTTP 403",
-            Some(JobErrorKind::Forbidden),
+            "refused access to people (HTTP 403)",
+            Some(JobErrorKind::CollectionForbidden(HarvestCollection::Users)),
+        ),
+        (
+            "/user_assignments",
+            403,
+            "failed",
+            "refused access to people's project assignments (HTTP 403)",
+            Some(JobErrorKind::CollectionForbidden(
+                HarvestCollection::UserAssignments,
+            )),
         ),
         (
             "/invoices",
@@ -676,10 +685,10 @@ async fn interrupted_api_batch(pool: PgPool, cancel: bool, mode: ImportMode) {
         }
         fixture_page(url, FirstEntry::Valid)
     });
-    // Six downloaded catalog pages (the last is the invoices), one parent
+    // Eight downloaded catalog pages (the last is the invoices), one parent
     // batch, then the first entry page.
     let committed = Committed {
-        remaining: Arc::new(AtomicUsize::new(8)),
+        remaining: Arc::new(AtomicUsize::new(10)),
         ready: Arc::new(tokio::sync::Notify::new()),
     };
     let subscriber = tracing_subscriber::registry().with(committed.clone());

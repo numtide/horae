@@ -136,11 +136,19 @@ impl World {
                 assignment(32, 7, "120"),
                 assignment(33, 8, "100"),
             ],
-            user_assignments: vec![json!({
-                "id": 40, "project": {"id": 2}, "user": {"id": 4}, "is_active": true,
-                "is_project_manager": false, "use_default_rates": true, "hourly_rate": null,
-                "budget": null, "updated_at": OLD,
-            })],
+            user_assignments: vec![
+                json!({
+                    "id": 40, "project": {"id": 2}, "user": {"id": 4}, "is_active": true,
+                    "is_project_manager": false, "use_default_rates": true, "hourly_rate": null,
+                    "budget": null, "updated_at": OLD,
+                }),
+                // The rate the project billed by person bills entry 13 at.
+                json!({
+                    "id": 41, "project": {"id": 7}, "user": {"id": 4}, "is_active": true,
+                    "is_project_manager": false, "use_default_rates": false, "hourly_rate": 120,
+                    "budget": null, "updated_at": OLD,
+                }),
+            ],
             entries: vec![
                 billed,
                 entry(11, today, "1.5", 2, "100"),

@@ -824,6 +824,21 @@ harvest-disconnected-toast = Harvest disconnected
 
 harvest-run-invoices-forbidden = The Harvest user who connected Horae can't read invoices, which the import needs.
 harvest-run-invoices-forbidden-hint = Reconnect as a Harvest administrator, or ask one to let this user create and edit invoices.
+# The Harvest collection the connected user cannot read, by its API name.
+harvest-run-collection-forbidden = { $collection ->
+    [clients] The Harvest user who connected Horae can't read clients, which the import needs.
+    [projects] The Harvest user who connected Horae can't read projects, which the import needs.
+    [tasks] The Harvest user who connected Horae can't read tasks, which the import needs.
+    [task_assignments] The Harvest user who connected Horae can't read the tasks of each project, which the import needs.
+    [users] The Harvest user who connected Horae can't read people, which the import needs.
+    [user_assignments] The Harvest user who connected Horae can't read people's project assignments, which the import needs.
+   *[time_entries] The Harvest user who connected Horae can't read time entries, which the import needs.
+}
+harvest-run-collection-forbidden-hint = Ask a Harvest administrator to connect Horae.
+harvest-run-limited-access = The Harvest user who connected Horae is not a Harvest administrator, so Harvest listed only the project assignments that user manages. Memberships and rates may be incomplete; connect as a Harvest administrator and import again to bring all of them.
+harvest-run-new-people = New { -people(case: "lower") } are members, active or deactivated as in Harvest; a CSV file adds them deactivated. Only active members can sign in: activate the others in { -people } if they should.
+harvest-errors-new-people-title = { -people } new to Horae, added as members
+harvest-errors-new-people-hint = Their time comes across under their name. They are active or deactivated as in Harvest, or deactivated from a CSV file, and only active members can sign in. Not an error; listed so you can check the emails.
 harvest-history-ready = Ready to import
 harvest-history-imported = Imported
 harvest-history-replaced = Replaced by a newer run

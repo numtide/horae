@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT pt.rate_cents FROM project_tasks pt JOIN projects p ON p.id = pt.project_id\n              WHERE p.org_id = $1",
+  "query": "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id\n              WHERE p.org_id = $1",
   "describe": {
     "columns": [
       {
@@ -18,5 +18,5 @@
       true
     ]
   },
-  "hash": "a55c69b05aa851f3e8a5a0f587d8b79fbc5522102c76d0264d8f16422990b70b"
+  "hash": "0d8d56ee559a99157e26ad9e950515bedf988b1824757f40d9febadee5eec63f"
 }

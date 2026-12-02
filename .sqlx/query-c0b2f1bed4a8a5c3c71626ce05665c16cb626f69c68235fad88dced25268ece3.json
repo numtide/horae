@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM assignments WHERE project_id = $1 AND user_id = $2)\n               OR EXISTS(SELECT 1 FROM time_entries WHERE project_id = $1 AND user_id = $2)\n           AS \"on_project!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "on_project!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c0b2f1bed4a8a5c3c71626ce05665c16cb626f69c68235fad88dced25268ece3"
+}

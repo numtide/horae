@@ -11,6 +11,7 @@
 pub mod account_switch;
 pub mod api_source;
 pub mod apply;
+pub mod billing;
 pub mod client_settings;
 pub mod credentials;
 pub mod csv_source;
@@ -192,6 +193,12 @@ pub enum ApiImportError {
         "Harvest refused access (HTTP 403) — reconnect Harvest as a user who can see all clients, projects, people and time entries"
     )]
     Forbidden,
+    /// The connected Harvest user cannot read one collection the import needs.
+    #[error(
+        "Harvest refused access to {} (HTTP 403): the connected Harvest user can't read them — ask a Harvest administrator to connect Harvest",
+        collection_label(*.0)
+    )]
+    CollectionForbidden(crate::models::HarvestCollection),
     /// A manager can read the rest of the account but not its invoices.
     #[error(
         "Harvest refused access to invoices (HTTP 403) — reconnect Harvest as an administrator, or as a manager who can create and edit invoices"
@@ -230,16 +237,24 @@ impl ApiImportError {
                 Self::NotConnected
                     | Self::ReconnectRequired
                     | Self::Forbidden
+                    | Self::CollectionForbidden(_)
                     | Self::InvoicesForbidden
             )
         )
     }
 
-    /// A 403 while reading invoices names what the connection lacks.
-    pub(super) fn on_invoices(error: anyhow::Error) -> anyhow::Error {
-        match error.downcast_ref() {
-            Some(horae_harvest::Error::Forbidden) => Self::InvoicesForbidden.into(),
-            _ => error,
+    /// A 403 while reading `collection` names the collection the connection
+    /// cannot read.
+    pub(super) fn reading(collection: &str) -> impl FnOnce(anyhow::Error) -> anyhow::Error + '_ {
+        move |error| {
+            if !matches!(error.downcast_ref(), Some(horae_harvest::Error::Forbidden)) {
+                return error;
+            }
+            match crate::models::HarvestCollection::from_name(collection) {
+                Some(collection) => Self::CollectionForbidden(collection).into(),
+                None if collection == "invoices" => Self::InvoicesForbidden.into(),
+                None => error,
+            }
         }
     }
 
@@ -249,10 +264,33 @@ impl ApiImportError {
         match error.downcast_ref::<Self>()? {
             Self::ReconnectRequired => Some(JobErrorKind::ReconnectRequired),
             Self::Forbidden => Some(JobErrorKind::Forbidden),
+            Self::CollectionForbidden(collection) => {
+                Some(JobErrorKind::CollectionForbidden(*collection))
+            }
             Self::InvoicesForbidden => Some(JobErrorKind::InvoicesForbidden),
             Self::Unavailable(_) => Some(JobErrorKind::Unavailable),
             Self::Busy | Self::NotConnected | Self::Other(_) => None,
         }
+    }
+}
+
+/// Whether a Harvest user with these roles sees only part of the account's
+/// assignments, and so of its rates.
+pub(crate) fn limited(roles: &[String]) -> bool {
+    !roles.iter().any(|role| role == "administrator")
+}
+
+/// What a Harvest collection holds, in the words of a job's error.
+fn collection_label(collection: crate::models::HarvestCollection) -> &'static str {
+    use crate::models::HarvestCollection;
+    match collection {
+        HarvestCollection::Clients => "clients",
+        HarvestCollection::Projects => "projects",
+        HarvestCollection::Tasks => "tasks",
+        HarvestCollection::TaskAssignments => "the tasks of each project",
+        HarvestCollection::Users => "people",
+        HarvestCollection::UserAssignments => "people's project assignments",
+        HarvestCollection::TimeEntries => "time entries",
     }
 }
 
@@ -342,7 +380,7 @@ pub async fn complete_cli_api_fixture(
             "projects" => json!([{"id":102,"name":"CLI API Project","client":{"id":101}}]),
             "tasks" => json!([{"id":103,"name":"CLI API Task"}]),
             "users" => json!([{"id":104,"email":email}]),
-            "invoices" => json!([]),
+            "task_assignments" | "user_assignments" | "invoices" => json!([]),
             "time_entries" => json!([{
                 "id":105,"spent_date":"2026-09-14","hours":1,
                 "notes":"cli-api-acceptance","project":{"id":102},
@@ -475,6 +513,23 @@ async fn run_api_import_with_http(
     }
     let (connection, conn) = load_connection(connection, org_id, cfg).await?;
 
+    // A manager sees only some assignments, with no 403 for the rest: the
+    // run goes on and its report says so.
+    let (access, account) = (conn.access_token.clone(), conn.account_id.clone());
+    let (connection, (http, roles)) = blocking_import_call(connection, move || {
+        let mut http = http;
+        let roles = http.access_roles(&access, &account);
+        (http, roles)
+    })
+    .await?;
+    let limited_access = match roles {
+        Ok(roles) => limited(&roles),
+        Err(error) => {
+            release_import(connection).await?;
+            return Err(error.into());
+        }
+    };
+
     // Per-entity `updated_since` for an incremental run (FR-025).
     let since = match sync {
         SyncScope::Full => None,
@@ -495,6 +550,7 @@ async fn run_api_import_with_http(
                 since,
                 invoice_mark,
                 captured_at: capture_started_at,
+                limited_access,
             },
             mode,
             conn.access_token,
@@ -519,6 +575,7 @@ async fn run_api_import_with_http(
         default_currency,
         mode,
         capture_started_at,
+        limited_access,
         move |pages| streaming::fetch(http, &conn.access_token, &conn.account_id, window, pages),
         lease,
     )

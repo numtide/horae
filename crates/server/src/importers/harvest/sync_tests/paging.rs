@@ -33,6 +33,7 @@ async fn durable_api_stale_commit_cannot_advance_data_or_watermark(pool: PgPool)
             "USD",
             ImportMode::Commit,
             day(4),
+            false,
             move |send| {
                 send.blocking_send(Page::Catalog(catalog))?;
                 for n in 0..3 {
@@ -136,6 +137,7 @@ async fn durable_api_cancel_waits_for_the_producer_before_acknowledging(pool: Pg
                 "USD",
                 ImportMode::Commit,
                 day(4),
+                false,
                 move |send| {
                     send.blocking_send(Page::Catalog(catalog))?;
                     for n in 1..=3 {
@@ -207,6 +209,7 @@ async fn later_download_failure_rolls_back_parents_rows_and_watermark(pool: PgPo
         "USD",
         ImportMode::Commit,
         day(4),
+        false,
         move |send| {
             send.blocking_send(Page::Catalog(catalog))?;
             send.blocking_send(Page::Entries(entries))?;
@@ -267,6 +270,7 @@ async fn cancelled_page_consumer_retains_lock_until_worker_exits_and_rolls_back(
         "USD",
         ImportMode::Commit,
         day(4),
+        false,
         move |send| {
             send.blocking_send(Page::Catalog(catalog))?;
             // A capacity-one channel cannot accept the third entry until SQL has

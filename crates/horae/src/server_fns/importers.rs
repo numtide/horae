@@ -445,6 +445,7 @@ fn map_api_error(e: crate::importers::harvest::ApiImportError) -> ServerFnError 
         ApiImportError::NotConnected => err(NOT_FOUND, e),
         ApiImportError::ReconnectRequired
         | ApiImportError::Forbidden
+        | ApiImportError::CollectionForbidden(_)
         | ApiImportError::InvoicesForbidden
         | ApiImportError::Busy => err(CONFLICT, e),
         ApiImportError::Unavailable(_) => err(INTERNAL_ERROR, e),

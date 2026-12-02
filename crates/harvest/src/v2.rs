@@ -80,9 +80,11 @@ pub struct ApiUser {
     pub last_name: String,
     #[serde(default = "yes")]
     pub is_active: bool,
-    // Read by the parity check; the importer does not carry them yet.
+    // Read by the parity check; the importer does not carry it yet.
     #[serde(default)]
     pub timezone: Option<String>,
+    /// The person's billable rate where a project bills by person and the
+    /// person's assignment uses the default rates.
     #[serde(default)]
     pub default_hourly_rate: Option<serde_json::Number>,
     #[serde(default)]

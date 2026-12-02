@@ -149,6 +149,10 @@ pub struct MirrorPassReport {
     /// Set when the pass found the mirror off or paused and did nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub idle: Option<MirrorState>,
+    /// The connected Harvest user is not an administrator: Harvest lists only
+    /// some assignments, so memberships and rates may be incomplete.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited_access: bool,
     /// The time entries the pass replayed through Horae's operations.
     #[serde(default)]
     pub operations: ReplayCounts,
@@ -190,6 +194,7 @@ impl MirrorPassReport {
             deferred: Vec::new(),
             omitted_deferred: 0,
             idle: None,
+            limited_access: false,
             operations: ReplayCounts::default(),
         }
     }
@@ -233,13 +238,17 @@ pub enum DifferenceKind {
     Manager,
     Email,
     Active,
+    /// How Harvest bills a Horae project the mirror matched rather than
+    /// created: the mirror leaves its billing to Horae. Names no person.
+    Billing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorDifference {
     pub kind: DifferenceKind,
-    pub person_id: Uuid,
-    pub person_name: String,
+    /// `None` for a [`DifferenceKind::Billing`] difference.
+    pub person_id: Option<Uuid>,
+    pub person_name: Option<String>,
     pub project_id: Option<Uuid>,
     pub project_name: Option<String>,
     pub harvest_value: String,
@@ -269,6 +278,9 @@ pub struct MirrorStatus {
     /// the mirror on, passes wait and records stay read only.
     #[serde(default)]
     pub server_switch: bool,
+    /// The last pass found the connected Harvest user not an administrator:
+    /// memberships and rates may be incomplete.
+    pub limited_access: bool,
     /// When a pass last left time entries unreplayed because it hit its replay cap.
     #[serde(default)]
     pub replay_cap_reached_at: Option<DateTime<Utc>>,

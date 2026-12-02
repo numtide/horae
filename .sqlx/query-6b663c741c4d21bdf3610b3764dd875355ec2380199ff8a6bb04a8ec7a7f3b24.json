@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             (SELECT horae_id FROM harvest_import_map WHERE org_id = $1\n                 AND harvest_entity_type = 'person' AND harvest_import_id = $2) AS \"person?\",\n             (SELECT horae_id FROM harvest_import_map WHERE org_id = $1\n                 AND harvest_entity_type = 'project' AND harvest_import_id = $3) AS \"project?\",\n             (SELECT horae_id FROM harvest_import_map WHERE org_id = $1\n                 AND harvest_entity_type = 'task' AND harvest_import_id = $4) AS \"task?\",\n             (SELECT m.horae_id FROM harvest_import_map m\n                 JOIN time_entries te ON te.id = m.horae_id AND te.org_id = m.org_id\n               WHERE m.org_id = $1 AND m.harvest_entity_type = 'time_entry'\n                 AND m.harvest_import_id = $5) AS \"entry?\",\n             u.active AS \"active?\", u.activated_at IS NOT NULL AS \"ever_activated?\",\n             -- The import inserts the person and the map row at one now().\n             pm.created_at = u.created_at AS \"import_created?\",\n             -- Harvest's flag as a run last read it; before any run recorded\n             -- it, the difference the mirror keeps where it disagrees.\n             COALESCE(pm.harvest_active,\n                      EXISTS (SELECT 1 FROM harvest_mirror_differences d\n                               WHERE d.org_id = $1 AND d.kind = 'active' AND d.harvest_id = $2\n                                 AND d.harvest_value = 'true')) AS \"active_in_harvest!\"\n           FROM (SELECT 1) one\n           LEFT JOIN harvest_import_map pm ON pm.org_id = $1\n                AND pm.harvest_entity_type = 'person' AND pm.harvest_import_id = $2\n           LEFT JOIN users u ON u.id = pm.horae_id AND u.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "person?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "project?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "task?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "entry?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "active?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "ever_activated?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
+        "name": "import_created?",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "active_in_harvest!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      true,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "6b663c741c4d21bdf3610b3764dd875355ec2380199ff8a6bb04a8ec7a7f3b24"
+}
