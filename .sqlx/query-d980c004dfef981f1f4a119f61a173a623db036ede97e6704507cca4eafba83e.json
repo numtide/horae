@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT data -> 'changes' -> 0 ->> 'budget_minutes' AS \"budget!\" FROM audit_log\n            WHERE org_id = $1 AND action = 'harvest_mirror.assignments_changed'\n              AND data -> 'changes' -> 0 ->> 'change' = 'removed'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "budget!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d980c004dfef981f1f4a119f61a173a623db036ede97e6704507cca4eafba83e"
+}

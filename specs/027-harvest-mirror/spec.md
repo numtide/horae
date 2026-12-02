@@ -449,7 +449,7 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   provenance today (007).
 - A record Harvest reports with a value Horae refuses (an invalid currency, an unknown time zone):
   the record is an error in the pass report, the rest of the pass continues, and the record's entity
-  watermark is held back so the next pass tries it again.
+  watermark stops just before it, so the next pass tries it again.
 - Parity's report layer needs more requests than the Reports API allows in one run: the job paces
   itself under the limit and, for long histories, spreads older months over several nights
   (FR-035).
@@ -530,9 +530,12 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   manager flag, and a person's email and active flag, are never applied and are recorded for an
   administrator (decided 2026-12-01, research R-3). Invoices are read before time entries, which
   link to them (the import's order).
-- **FR-013**: Each entity MUST have one stored watermark. A pass MUST advance an entity's watermark
-  only when that entity's step finished without errors that hold it back, to the time the step
-  started minus a safety margin. A pass interrupted part way MUST resume from the stored watermarks.
+- **FR-013**: Each entity MUST have one stored watermark. When an entity's step finishes, a pass
+  MUST store its watermark at the time the step started minus a safety margin, or one second before
+  the oldest record the step failed or deferred when that is earlier, so those records are read
+  again on the next pass while newer ones are not. A step that cannot place its failures (fewer
+  records than Harvest listed) MUST keep its watermark. A pass interrupted part way MUST resume from
+  the stored watermarks.
 - **FR-014**: A pass MUST NOT write a record that is unchanged since Horae last wrote it, and MUST
   count it as skipped.
 - **FR-015**: Passes MUST stay under Harvest's limits: at most 100 requests per 15 seconds for

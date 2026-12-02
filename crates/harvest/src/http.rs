@@ -17,7 +17,8 @@ pub mod test_server;
 
 use limiter::{Bucket, Limiters};
 
-const API_BASE: &str = "https://api.harvestapp.com/v2/";
+/// Harvest's data API; tests give their loopback server instead.
+pub const API_BASE: &str = "https://api.harvestapp.com/v2/";
 const PER_PAGE: usize = 100;
 const MAX_PAGE_RECORDS: usize = 2_000;
 const MAX_PAGE_BYTES: u64 = 10 * 1024 * 1024;
@@ -76,6 +77,11 @@ pub struct ApiHttp {
 
 impl ApiHttp {
     pub fn new() -> anyhow::Result<Self> {
+        Self::at(API_BASE)
+    }
+
+    /// A client of the data API at `base`, [`API_BASE`] in production.
+    pub fn at(base: &str) -> anyhow::Result<Self> {
         Ok(Self {
             agent: ureq::AgentBuilder::new()
                 .redirects(0)
@@ -84,7 +90,7 @@ impl ApiHttp {
                 // ownership must survive cancellation even past this deadline.
                 .timeout(Duration::from_secs(30))
                 .build(),
-            base: Url::parse(API_BASE)?,
+            base: Url::parse(base)?,
             interval: REQUEST_INTERVAL,
             last_request: None,
             limiters: Limiters::shared(),
@@ -108,6 +114,11 @@ impl ApiHttp {
     pub fn with_limiters(mut self, limiters: Limiters) -> Self {
         self.limiters = limiters;
         self
+    }
+
+    /// Harvest's clock minus ours, from the last response of `account`.
+    pub fn clock_skew_secs(&self, account: &str) -> Option<i64> {
+        self.limiters.account(account).clock_skew_secs()
     }
 
     pub fn pages<T: DeserializeOwned>(
@@ -212,8 +223,11 @@ impl ApiHttp {
             .append_pair("per_page", &PER_PAGE.to_string())
             .append_pair("page", "1");
         if let Some(since) = since {
+            // Whole seconds, as Harvest writes its own times; rounding down
+            // only reads a little more.
+            use chrono::SubsecRound;
             url.query_pairs_mut()
-                .append_pair("updated_since", &since.to_rfc3339());
+                .append_pair("updated_since", &since.trunc_subsecs(0).to_rfc3339());
         }
         Ok(PageCursor {
             version: 1,
@@ -296,6 +310,7 @@ impl ApiHttp {
                 wait(self.interval.saturating_sub(last.elapsed()), cancelled)?;
             }
             limiter.acquire(Bucket::of(url.path()), cancelled)?;
+            crate::outbound(url.as_str());
             self.last_request = Some(Instant::now());
             let response = self
                 .agent

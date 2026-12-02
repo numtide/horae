@@ -17,12 +17,7 @@ const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111
 const OLD: &str = "2026-01-01T00:00:00Z";
 
 fn config() -> HarvestConfig {
-    HarvestConfig {
-        client_id: "test".into(),
-        client_secret: "test".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    }
+    HarvestConfig::for_tests(KEY)
 }
 
 /// A number with its exact decimal text, as Harvest sends it.

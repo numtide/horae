@@ -24,13 +24,14 @@ CREATE TABLE harvest_mirrors (
 
 -- Differences the mirror leaves for an administrator to settle in Horae: a
 -- project manager designation and a person's email or active flag change
--- what someone may do beyond what Harvest shows (spec 015), so they are
+-- what someone may do beyond what Harvest shows (spec 015), and a membership
+-- Harvest ended still holds data only Horae has (`member`), so they are
 -- recorded here instead of applied. A row goes away when Horae and Harvest
 -- agree again.
 CREATE TABLE harvest_mirror_differences (
     org_id uuid NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
-    kind text NOT NULL CHECK (kind IN ('manager', 'email', 'active')),
-    -- The user assignment for `manager`, the person otherwise.
+    kind text NOT NULL CHECK (kind IN ('member', 'manager', 'email', 'active')),
+    -- The user assignment for `member` and `manager`, the person otherwise.
     harvest_id bigint NOT NULL,
     user_id uuid NOT NULL,
     project_id uuid,
@@ -38,7 +39,7 @@ CREATE TABLE harvest_mirror_differences (
     horae_value text NOT NULL,
     seen_at timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (org_id, kind, harvest_id),
-    CHECK ((kind = 'manager') = (project_id IS NOT NULL)),
+    CHECK ((kind IN ('member', 'manager')) = (project_id IS NOT NULL)),
     FOREIGN KEY (org_id, user_id) REFERENCES users (org_id, id) ON DELETE CASCADE,
     FOREIGN KEY (project_id, org_id) REFERENCES projects (id, org_id) ON DELETE CASCADE
 );

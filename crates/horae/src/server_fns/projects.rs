@@ -14,7 +14,9 @@ mod detail_view;
 pub use detail_view::get_project_detail_view;
 
 mod task_catalog;
-pub use task_catalog::load_task_catalog;
+pub use task_catalog::{
+    add_task_to_all_projects, archive_or_delete_tasks, delete_task, load_task_catalog,
+};
 
 #[cfg(feature = "server")]
 use crate::ops::projects::task_writes::{self, TaskDetails};

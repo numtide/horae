@@ -23,6 +23,8 @@ pub struct OAuthClient<'a> {
     pub client_secret: &'a str,
     /// Must match the redirect URL registered on the Harvest OAuth2 app.
     pub redirect_url: &'a str,
+    /// Harvest's identity host, [`ID_HOST`]; tests give their loopback server.
+    pub id_host: &'a str,
 }
 
 /// Printed in place of a secret by the hand-written `Debug` impls.
@@ -34,12 +36,13 @@ impl std::fmt::Debug for OAuthClient<'_> {
             .field("client_id", &self.client_id)
             .field("client_secret", &REDACTED)
             .field("redirect_url", &self.redirect_url)
+            .field("id_host", &self.id_host)
             .finish()
     }
 }
 
 /// Harvest identity host (authorize, token, accounts).
-const ID_HOST: &str = "https://id.getharvest.com";
+pub const ID_HOST: &str = "https://id.getharvest.com";
 
 /// Matches the data client's read timeout, so a silent identity host cannot
 /// hold the import worker or the OAuth callback forever.
@@ -163,7 +166,7 @@ pub fn authorize_url(cfg: &OAuthClient, state: &str) -> String {
             ("response_type", "code"),
         ])
         .finish();
-    format!("{ID_HOST}/oauth2/authorize?{query}")
+    format!("{}/oauth2/authorize?{query}", cfg.id_host)
 }
 
 /// Tokens returned by the token endpoint (exchange or refresh). Its `Debug`
@@ -212,12 +215,13 @@ impl TokenBody {
 /// Exchange an authorization `code` for tokens (server-side, blocking). A
 /// refusal is a [`TokenRefused`]; a 429 or 5xx is a [`TokenUnavailable`].
 pub fn exchange_code(cfg: &OAuthClient, code: &str) -> anyhow::Result<Tokens> {
-    exchange_code_at(&format!("{ID_HOST}{TOKEN_PATH}"), cfg, code)
+    exchange_code_at(&format!("{}{TOKEN_PATH}", cfg.id_host), cfg, code)
 }
 
 const TOKEN_PATH: &str = "/api/v2/oauth2/token";
 
 fn exchange_code_at(token_url: &str, cfg: &OAuthClient, code: &str) -> anyhow::Result<Tokens> {
+    crate::outbound(token_url);
     let body = agent()
         .post(token_url)
         .set("Accept", "application/json")
@@ -243,10 +247,11 @@ fn exchange_code_at(token_url: &str, cfg: &OAuthClient, code: &str) -> anyhow::R
 /// Refresh an expired access token with the stored refresh token (FR-024). A
 /// refused grant is [`Error::Unauthorized`]; anything else is a retryable error.
 pub fn refresh(cfg: &OAuthClient, refresh_token: &str) -> anyhow::Result<Tokens> {
-    refresh_at(&format!("{ID_HOST}{TOKEN_PATH}"), cfg, refresh_token)
+    refresh_at(&format!("{}{TOKEN_PATH}", cfg.id_host), cfg, refresh_token)
 }
 
 fn refresh_at(token_url: &str, cfg: &OAuthClient, refresh_token: &str) -> anyhow::Result<Tokens> {
+    crate::outbound(token_url);
     let body = agent()
         .post(token_url)
         .set("Accept", "application/json")
@@ -276,9 +281,11 @@ struct Account {
 
 /// Resolve the Harvest account id the tokens authorize (required on every data
 /// call). Prefers a Harvest-product account; falls back to the first listed.
-pub fn fetch_account_id(access_token: &str) -> anyhow::Result<String> {
+pub fn fetch_account_id(id_host: &str, access_token: &str) -> anyhow::Result<String> {
+    let url = format!("{id_host}/api/v2/accounts");
+    crate::outbound(&url);
     let body = agent()
-        .get(&format!("{ID_HOST}/api/v2/accounts"))
+        .get(&url)
         .set("Authorization", &format!("Bearer {access_token}"))
         .set("User-Agent", "Horae Importer (support@horae.app)")
         .set("Accept", "application/json")
@@ -304,6 +311,7 @@ mod tests {
             client_id: "abc123",
             client_secret: "secret",
             redirect_url: "https://horae.example.com/auth/harvest/callback",
+            id_host: ID_HOST,
         }
     }
 
@@ -514,6 +522,20 @@ mod tests {
                 Some(Error::Unauthorized)
             ));
         }
+    }
+
+    #[test]
+    fn a_refresh_asks_the_configured_identity_host() {
+        let url = fake_token_endpoint(400, refusal("invalid_grant"));
+        let client = OAuthClient {
+            id_host: url.trim_end_matches(TOKEN_PATH),
+            ..cfg()
+        };
+        let error = refresh(&client, "the-refresh-token").unwrap_err();
+        assert!(matches!(
+            error.downcast_ref::<Error>(),
+            Some(Error::Unauthorized)
+        ));
     }
 
     /// `agent()` is private and every token call builds it, so this covers the

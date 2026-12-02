@@ -418,6 +418,11 @@ pub struct HarvestConfig {
     /// tokens at rest. Rotating it makes existing tokens undecryptable — recovery
     /// is to reconnect (data-model.md).
     pub encryption_key_hex: String,
+    /// Harvest's identity host (`horae_harvest::oauth::ID_HOST`) and data API
+    /// (`horae_harvest::http::API_BASE`). Only tests change them, to their
+    /// loopback server: a test build refuses Harvest's real hosts.
+    pub id_host: String,
+    pub api_base: String,
 }
 
 /// Harvest settings read from `HORAE_HARVEST_CLIENT_ID`,
@@ -453,7 +458,31 @@ impl std::fmt::Debug for HarvestConfig {
             .field("client_secret", &REDACTED)
             .field("redirect_url", &self.redirect_url)
             .field("encryption_key_hex", &REDACTED)
+            .field("id_host", &self.id_host)
+            .field("api_base", &self.api_base)
             .finish()
+    }
+}
+
+/// A loopback address nothing listens on, for test configurations whose
+/// Harvest calls must fail at once rather than reach Harvest.
+#[cfg(any(test, feature = "test-support"))]
+pub const NO_HARVEST: &str = "http://127.0.0.1:9";
+
+#[cfg(any(test, feature = "test-support"))]
+impl HarvestConfig {
+    /// A test client sealing tokens with `encryption_key_hex`. Its token and
+    /// data calls go to [`NO_HARVEST`]; tests that talk to Harvest pass the
+    /// loopback test server's client as well.
+    pub fn for_tests(encryption_key_hex: &str) -> Self {
+        Self {
+            client_id: "test".into(),
+            client_secret: "test".into(),
+            redirect_url: "http://localhost/auth/harvest/callback".into(),
+            encryption_key_hex: encryption_key_hex.into(),
+            id_host: NO_HARVEST.into(),
+            api_base: format!("{NO_HARVEST}/v2/"),
+        }
     }
 }
 
@@ -743,6 +772,8 @@ mod tests {
             client_secret: "client-secret".into(),
             redirect_url: "https://horae.example/auth/harvest/callback".into(),
             encryption_key_hex: "encryption-key".into(),
+            id_host: super::NO_HARVEST.into(),
+            api_base: format!("{}/v2/", super::NO_HARVEST),
         };
         let deployment = super::HarvestDeployment::from(effective.clone());
         for rendered in [

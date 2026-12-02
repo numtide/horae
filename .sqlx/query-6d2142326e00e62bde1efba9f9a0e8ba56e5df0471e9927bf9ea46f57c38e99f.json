@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO horae_jobs (id, org_id, kind, payload, status, report)\n         VALUES ($1, $2, 'harvest_mirror_pass', '{}', 'succeeded', $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6d2142326e00e62bde1efba9f9a0e8ba56e5df0471e9927bf9ea46f57c38e99f"
+}

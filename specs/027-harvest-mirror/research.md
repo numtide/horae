@@ -48,10 +48,14 @@ Decision:
   Harvest while the step paged through. Re-reading a record costs a skip (FR-014).
 - The watermark is stored per entity in `harvest_credentials.synced_watermark`, the store the
   importer already uses for time entries and invoices. The mirror writes the other six keys.
-- A step that ends with record errors keeps its old watermark, as the importer does, so the next
-  pass tries those records again.
-- The status page shows clock skew by comparing Harvest's `Date` response header with Horae's clock,
-  and warns above 2 minutes.
+- A step that ends with failed or deferred records stores its watermark one second before the
+  oldest of them, when that is earlier than its start minus the margin, so the next pass reads those
+  records again and nothing newer. A record that fails on every pass then costs one re-read, and
+  never pins the watermark or forces full time-entry reads. A step that received fewer records
+  than Harvest listed keeps its old watermark. Running timers hold nothing: stopping one changes
+  its `updated_at`.
+- Horae compares Harvest's `Date` response header with its own clock. Above 2 minutes of skew no
+  watermark moves and the pass fails with that reason; the status shows the skew.
 
 Rationale: the importer already advances its watermark to its capture start; the mirror keeps that
 rule and adds the margin.

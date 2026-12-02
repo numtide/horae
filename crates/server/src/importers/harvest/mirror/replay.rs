@@ -114,7 +114,7 @@ pub(super) async fn page(
     pool: &PgPool,
     org_id: Uuid,
     pass_job_id: Option<Uuid>,
-    entries: &[ApiTimeEntry],
+    entries: &[&ApiTimeEntry],
     counts: &mut ReplayCounts,
 ) -> anyhow::Result<()> {
     for entry in entries {

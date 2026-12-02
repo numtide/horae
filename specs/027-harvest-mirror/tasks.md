@@ -66,7 +66,7 @@ ______________________________________________________________________
 ## Phase 4: PR 4, mirror engine (US2)
 
 - [x] T030 [US2] Tests first with the HTTP test server (`crates/harvest/src/http/test_server.rs`): a pass applies one change of every entity in dependency order; a second pass with no changes writes nothing and sends one request per entity; a time entry for a project created during the pass is retried next pass without an error, because the time-entry watermark stays where it was
-- [x] T031 [P] [US2] Tests first: a pass stopped after the projects step resumes from the stored watermarks; a step with record errors keeps its watermark; the watermark is the step start minus 5 minutes
+- [x] T031 [P] [US2] Tests first: a pass stopped after the projects step resumes from the stored watermarks; a step with record errors stores its watermark just before the oldest of them; the watermark is the step start minus 5 minutes
 - [x] T032 [P] [US2] Tests first for the limiter in `crates/harvest/src/http/limiter.rs`: 90 general requests per 15 s and 90 reports per 15 min per account; a 429 with `Retry-After: 3` waits 3 s and the status reports the wait
 - [x] T033 [P] [US2] Tests first: expenses and estimates are counted as unsupported, never errors; unsupported assignment fields are counted
 - [x] T034 [US2] Migration: `harvest_mirrors`; `harvest_entity_type` gains `task_assignment` and `user_assignment` (and `harvest_mirror_differences`, data-model.md)
@@ -78,7 +78,7 @@ ______________________________________________________________________
 - [x] T040 [US2] `ops::harvest_mirror::{enable, pause, resume, run_pass, set_interval, status}` (contracts/mirror.md) with audit entries; enable checks a completed full import and spec 026's delivery 2 migration, creates the schedules and enqueues a first pass (the pass schedule only; delivery 2 is a migration every schema has, contracts/mirror.md)
 - [x] T041 [US2] Refuse manual imports and account switches while the mirror is on or paused (FR-018), in `start_harvest_*` and `account_switch`
 - [x] T042 [US2] `HORAE_HARVEST_MIRROR` in `config.rs`; register the mirror kinds only when set
-- [ ] T043 [US2] Regenerate `.sqlx/`; quickstart section 2 tests pass
+- [x] T043 [US2] Regenerate `.sqlx/`; quickstart section 2 tests pass
 
 ## Phase 5: PR 5, deletions reconciliation (US6)
 

@@ -335,12 +335,7 @@ async fn durable_people_job(
     .unwrap();
     let server = Server::start(pages);
     let (lease, _stop) = jobs::claim_lease_for_test(pool).await;
-    let cfg = HarvestConfig {
-        client_id: "test".into(),
-        client_secret: "test".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    };
+    let cfg = HarvestConfig::for_tests(KEY);
     run_api_import_with_http(
         pool,
         org,

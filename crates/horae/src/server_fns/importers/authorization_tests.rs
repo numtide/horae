@@ -274,15 +274,7 @@ async fn job_endpoints_enforce_session_role_and_organization(pool: PgPool) {
             pool.clone(),
             Arc::new(crate::plugin::PluginRegistry::empty()),
         )
-        .with_harvest(
-            crate::config::HarvestConfig {
-                client_id: "test".into(),
-                client_secret: "test".into(),
-                redirect_url: "http://localhost/auth/harvest/callback".into(),
-                encryption_key_hex: "11".repeat(32),
-            }
-            .into(),
-        )
+        .with_harvest(crate::config::HarvestConfig::for_tests(&"11".repeat(32)).into())
         .with_version(crate::version::current()),
     )
     .await;

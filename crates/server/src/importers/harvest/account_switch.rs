@@ -365,12 +365,7 @@ mod tests {
         .unwrap();
         let (lease, _stop) = jobs::claim_lease_for_test(&pool).await;
         let server = Server::start(|_| Response::json(serde_json::json!({})));
-        let cfg = crate::config::HarvestConfig {
-            client_id: "test".into(),
-            client_secret: "test".into(),
-            redirect_url: "http://localhost/callback".into(),
-            encryption_key_hex: "invalid-key-must-not-be-read".into(),
-        };
+        let cfg = crate::config::HarvestConfig::for_tests("invalid-key-must-not-be-read");
         let error = super::super::run_api_import_with_http(
             &pool,
             org,

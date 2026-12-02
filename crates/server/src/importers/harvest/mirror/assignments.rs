@@ -1,7 +1,10 @@
 //! Task and user assignments. A task assignment maps onto the project's task
 //! (`project_tasks`). A user assignment is project membership (`assignments`,
 //! with its own rate unless it uses the default rates) and the person's
-//! budget on the project; an inactive one removes both. Membership follows
+//! budget on the project; an inactive one removes both, and the audit entry
+//! lists what went with them, unless the membership holds cost rates or task
+//! memberships only Horae has: then it stays, recorded as a `member`
+//! difference for an administrator. Membership follows
 //! Harvest because, while mirrored, Horae is read only: it only lets people
 //! see the projects Harvest already gives them (decided 2026-12-01). The
 //! project manager flag is a designation, access beyond the project, so it
@@ -19,7 +22,7 @@ use crate::models::harvest_mirror::{DifferenceKind, MirrorEntity, MirrorEntityCo
 use super::super::api_source::{ApiProject, ApiTaskAssignment, ApiUserAssignment, decimal};
 use super::super::resolve::RowFailure;
 use super::catalog::finish_record;
-use super::{Applied, Billing, Pass, cents, count, differences, known, remember};
+use super::{Applied, Billing, Pass, Seen, cents, count, differences, known, remember};
 
 /// How many assignments one transaction applies.
 const BATCH: usize = 200;
@@ -56,9 +59,18 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = task_assignment(&mut sp, self.org_id, assignment, billing).await;
                 finish_record(sp, &result).await?;
-                count(&mut self.report, &mut counts, result, || {
-                    format!("task_assignment {}", assignment.id)
-                });
+                let seen = Seen {
+                    marks: &self.marks,
+                    updated_at: assignment.updated_at,
+                };
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("task_assignment {}", assignment.id),
+                );
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
@@ -86,19 +98,22 @@ impl Pass<'_> {
                     changes.extend(done.change);
                     done.applied
                 });
-                count(&mut self.report, &mut counts, result, || {
-                    format!("user_assignment {}", assignment.id)
-                });
+                let seen = Seen {
+                    marks: &self.marks,
+                    updated_at: assignment.updated_at,
+                };
+                count(
+                    &mut self.report,
+                    &mut counts,
+                    &mut self.floor,
+                    seen,
+                    result,
+                    || format!("user_assignment {}", assignment.id),
+                );
             }
             // Membership is who may see a project: every change is audited,
             // with the batch that made it.
             if !changes.is_empty() {
-                let changes: Vec<_> = changes
-                    .into_iter()
-                    .map(|(change, project_id, user_id)| {
-                        serde_json::json!({"change": change, "project_id": project_id, "user_id": user_id})
-                    })
-                    .collect();
                 super::audit(
                     &mut tx,
                     self.org_id,
@@ -145,11 +160,15 @@ async fn task_assignment(
     assignment: &ApiTaskAssignment,
     billing: Option<&Billing>,
 ) -> Result<Applied, RowFailure> {
-    let (Some(project), Some(task)) = (
-        known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?,
-        known(conn, org_id, MirrorEntity::Task, assignment.task.id).await?,
-    ) else {
-        return Ok(Applied::Deferred);
+    let Some(project) = known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?
+    else {
+        return Ok(Applied::Deferred(
+            MirrorEntity::Project,
+            assignment.project.id,
+        ));
+    };
+    let Some(task) = known(conn, org_id, MirrorEntity::Task, assignment.task.id).await? else {
+        return Ok(Applied::Deferred(MirrorEntity::Task, assignment.task.id));
     };
     let current = sqlx::query!(
         "SELECT billable, rate_cents, active FROM project_tasks
@@ -213,15 +232,17 @@ async fn user_assignment(
     org_id: Uuid,
     assignment: &ApiUserAssignment,
 ) -> Result<UserAssignment, RowFailure> {
-    let (Some(project), Some(person)) = (
-        known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?,
-        known(conn, org_id, MirrorEntity::Person, assignment.user.id).await?,
-    ) else {
-        return Ok(UserAssignment {
-            applied: Applied::Deferred,
-            unsupported: 0,
-            change: None,
-        });
+    let waits = |parent, id| UserAssignment {
+        applied: Applied::Deferred(parent, id),
+        unsupported: 0,
+        change: None,
+    };
+    let Some(project) = known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?
+    else {
+        return Ok(waits(MirrorEntity::Project, assignment.project.id));
+    };
+    let Some(person) = known(conn, org_id, MirrorEntity::Person, assignment.user.id).await? else {
+        return Ok(waits(MirrorEntity::Person, assignment.user.id));
     };
     let (project_id, user_id) = (project.horae_id, person.horae_id);
     let state = sqlx::query!(
@@ -231,13 +252,20 @@ async fn user_assignment(
              EXISTS(SELECT 1 FROM project_management_assignments
                      WHERE org_id = $1 AND project_id = $2 AND manager_id = $3) AS "designated!",
              (SELECT budget_minutes FROM project_member_budgets
-               WHERE project_id = $2 AND user_id = $3) AS budget"#,
+               WHERE project_id = $2 AND user_id = $3) AS budget,
+             (SELECT count(*) FROM project_member_costs
+               WHERE project_id = $2 AND user_id = $3) AS "costs!",
+             (SELECT count(*) FROM project_task_members
+               WHERE project_id = $2 AND user_id = $3) AS "task_members!""#,
         org_id,
         project_id,
         user_id,
     )
     .fetch_one(&mut *conn)
     .await?;
+    // Removing a membership deletes, with it, cost rates and task
+    // memberships only Horae has: those stay until an administrator decides.
+    let horae_only = state.costs + state.task_members > 0;
     let current_rate = state.member.as_ref().map(|member| member["rate"].as_i64());
     let rate = if assignment.use_default_rates {
         None
@@ -270,7 +298,7 @@ async fn user_assignment(
             .await?;
             Some(Membership::Rerated)
         }
-        (Some(_), false) => {
+        (Some(_), false) if !horae_only => {
             // The person's budget on the project goes with it.
             sqlx::query!(
                 "DELETE FROM assignments WHERE project_id = $1 AND user_id = $2",
@@ -283,6 +311,21 @@ async fn user_assignment(
         }
         _ => None,
     };
+    let kept = state.member.is_some() && !assignment.is_active && horae_only;
+    differences::note(
+        conn,
+        org_id,
+        (DifferenceKind::Member, assignment.id),
+        (user_id, Some(project_id)),
+        kept.then(|| {
+            let held = format!(
+                "true ({} cost rates, {} task memberships)",
+                state.costs, state.task_members
+            );
+            ("false".to_owned(), held)
+        }),
+    )
+    .await?;
     let budget = match (&assignment.budget, assignment.is_active) {
         (Some(hours), true) => Some(convert::hours_to_minutes(&decimal(hours))?),
         _ => None,
@@ -348,10 +391,21 @@ async fn user_assignment(
         assignment.updated_at,
     )
     .await?;
-    let change = membership.map(|change| (change, project_id, user_id));
+    let change = membership.map(|change| {
+        let mut entry = serde_json::json!({
+            "change": change,
+            "project_id": project_id,
+            "user_id": user_id,
+        });
+        if matches!(change, Membership::Removed) {
+            // What the removal took with it.
+            entry["budget_minutes"] = state.budget.into();
+        }
+        entry
+    });
     Ok(UserAssignment {
         applied,
-        unsupported: u64::from(differs),
+        unsupported: u64::from(differs) + u64::from(kept),
         change,
     })
 }
@@ -367,7 +421,8 @@ enum Membership {
 
 struct UserAssignment {
     applied: Applied,
-    /// Fields Horae has no place to write from Harvest.
+    /// Fields Horae has no place to write from Harvest, or does not write.
     unsupported: u64,
-    change: Option<(Membership, Uuid, Uuid)>,
+    /// The membership change, as the audit entry lists it.
+    change: Option<serde_json::Value>,
 }
