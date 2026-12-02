@@ -118,7 +118,8 @@ let restoreSeededStates = () => {};
       await creationRate.fill(width === 1440 ? '0' : '125.50');
       await creation.getByRole('button', { name: 'Save task', exact: true }).click();
       await expect(creation).not.toBeVisible();
-      await expect(page.locator('.toast').filter({ hasText: 'Task created.' })).toBeVisible();
+      // Each width creates a task, so its toast may sit under the last one's.
+      await expect(page.locator('.toast').filter({ hasText: 'Task created.' }).last()).toBeVisible();
       const created = JSON.parse(sql(`SELECT row_to_json(t) FROM (SELECT id,default_rate_cents FROM tasks WHERE org_id='${actor.org_id}' AND name='Browser new task ${width}') t`));
       createdTasks.push(created.id);
       assert.equal(created.default_rate_cents, width === 1440 ? null : 12550);
