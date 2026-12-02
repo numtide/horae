@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET active = true\n              WHERE id = $1 AND org_id = $2 AND NOT active AND activated_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a2efd29cfb972af10b268c7d6859cfedd0c7c3d2e564babf925476a7c1123ec"
+}

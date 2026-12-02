@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min(replayed_at) AS \"at!: DateTime<Utc>\" FROM harvest_operation_replays\n            WHERE org_id = $1 AND pattern = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at!: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bytea"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ebd55eda4a62f3d91547158b93080d6d787b2770e48f29e2c01ca53f9597625d"
+}

@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id, f.layer, f.entity, r.harvest_id, r.horae_id,\n                  f.aggregate_key - 'sample' AS aggregate_key, f.class, f.rule, r.fields,\n                  f.confirmed, f.first_seen_run_id\n             FROM harvest_operation_replays r\n             JOIN harvest_parity_findings f\n               ON f.run_id = r.run_id AND f.org_id = r.org_id AND f.layer = 'operations'\n              AND f.fingerprint = r.pattern\n            WHERE r.org_id = $1 AND r.run_id = $2\n            ORDER BY r.replayed_at, r.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "layer",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "entity",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "harvest_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "aggregate_key",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "rule",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 8,
+        "name": "fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 9,
+        "name": "confirmed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "first_seen_run_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8a6bdcef360d28c6cd6ff09b7aae9a619d2e2af0bbc301422a585b2535abd2ef"
+}
