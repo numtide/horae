@@ -58,6 +58,9 @@ pub mod screen_state;
 pub mod select_field;
 #[path = "../src/components/session.rs"]
 pub mod session;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 #[path = "../src/components/table.rs"]
 pub mod table;
 #[path = "../src/components/toast.rs"]
@@ -65,9 +68,6 @@ pub mod toast;
 #[allow(dead_code)]
 #[path = "../src/components/today.rs"]
 pub mod today;
-#[allow(dead_code)]
-#[path = "../src/components/synced.rs"]
-pub mod synced;
 mod components {
     pub use super::{
         back_link, badge, button, card, combobox, confirm_dialog, controls, date_field, debounce,

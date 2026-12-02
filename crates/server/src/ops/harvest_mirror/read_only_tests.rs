@@ -12,7 +12,9 @@ use uuid::Uuid;
 
 use super::*;
 use crate::importers::harvest::mirror::READ_ONLY;
-use crate::models::client::{ClientBillingSnapshot, ClientProfile, ClientProfileEdit, ClientRateChange};
+use crate::models::client::{
+    ClientBillingSnapshot, ClientProfile, ClientProfileEdit, ClientRateChange,
+};
 use crate::models::invoice::InvoiceDraftSave;
 use crate::models::project_creation::ProjectEditRequest;
 use crate::models::scoped_time::{TimesheetCommand, TimesheetEntryInput, TimesheetWriteContext};
@@ -178,13 +180,39 @@ async fn refusals(pool: &PgPool, fixture: &Fixture) -> Vec<(&'static str, bool)>
         },
     };
     let command = |command: TimesheetCommand| {
-        async move |tx: &mut Tx, actor: &Actor| ops::time::apply(tx, actor, &context(actor), command).await
+        async move |tx: &mut Tx, actor: &Actor| {
+            ops::time::apply(tx, actor, &context(actor), command).await
+        }
     };
     vec![
-        ("clients::create", refused(pool, ids, async |tx, actor| clients::create(tx, actor, &profile, "").await).await),
-        ("clients::update", refused(pool, ids, async |tx, actor| clients::update(tx, actor, client, &edit).await).await),
-        ("clients::set_active", refused(pool, ids, async |tx, actor| clients::set_active(tx, actor, client, false).await).await),
-        ("projects::set_active", refused(pool, ids, async |tx, actor| projects::set_active(tx, actor, &[project], false, None).await).await),
+        (
+            "clients::create",
+            refused(pool, ids, async |tx, actor| {
+                clients::create(tx, actor, &profile, "").await
+            })
+            .await,
+        ),
+        (
+            "clients::update",
+            refused(pool, ids, async |tx, actor| {
+                clients::update(tx, actor, client, &edit).await
+            })
+            .await,
+        ),
+        (
+            "clients::set_active",
+            refused(pool, ids, async |tx, actor| {
+                clients::set_active(tx, actor, client, false).await
+            })
+            .await,
+        ),
+        (
+            "projects::set_active",
+            refused(pool, ids, async |tx, actor| {
+                projects::set_active(tx, actor, &[project], false, None).await
+            })
+            .await,
+        ),
         (
             "projects::editor::save",
             refused(pool, ids, async |tx, actor| {
@@ -211,51 +239,180 @@ async fn refusals(pool: &PgPool, fixture: &Fixture) -> Vec<(&'static str, bool)>
             })
             .await,
         ),
-        ("task_writes::create", refused(pool, ids, async |tx, actor| task_writes::create(tx, actor, actor.requester(), &task_details()).await).await),
-        ("task_writes::update", refused(pool, ids, async |tx, actor| task_writes::update(tx, actor, actor.requester(), task, &task_details()).await).await),
-        ("task_writes::set_active", refused(pool, ids, async |tx, actor| task_writes::set_active(tx, actor, actor.requester(), task, false).await).await),
+        (
+            "task_writes::create",
+            refused(pool, ids, async |tx, actor| {
+                task_writes::create(tx, actor, actor.requester(), &task_details()).await
+            })
+            .await,
+        ),
+        (
+            "task_writes::update",
+            refused(pool, ids, async |tx, actor| {
+                task_writes::update(tx, actor, actor.requester(), task, &task_details()).await
+            })
+            .await,
+        ),
+        (
+            "task_writes::set_active",
+            refused(pool, ids, async |tx, actor| {
+                task_writes::set_active(tx, actor, actor.requester(), task, false).await
+            })
+            .await,
+        ),
         (
             "people::add",
             refused(pool, ids, async |tx, actor| {
-                let person = NewPerson { email: "new@example.com".into(), name: "New".into() };
-                people::add(tx, actor, &[person], BuiltInProfile::Member, Activation::Active, people::Existing::Refuse).await
+                let person = NewPerson {
+                    email: "new@example.com".into(),
+                    name: "New".into(),
+                };
+                people::add(
+                    tx,
+                    actor,
+                    &[person],
+                    BuiltInProfile::Member,
+                    Activation::Active,
+                    people::Existing::Refuse,
+                )
+                .await
             })
             .await,
         ),
         (
             "people::rates::update",
             refused(pool, ids, async |tx, actor| {
-                people::rates::update(tx, actor, person, actor.requester(), "EUR", RateEdit::Set(100), RateEdit::Unchanged).await
+                people::rates::update(
+                    tx,
+                    actor,
+                    person,
+                    actor.requester(),
+                    "EUR",
+                    RateEdit::Set(100),
+                    RateEdit::Unchanged,
+                )
+                .await
             })
             .await,
         ),
-        ("time create", refused(pool, ids, command(TimesheetCommand::Create { entry: entry_input(ids) })).await),
-        ("time update", refused(pool, ids, command(TimesheetCommand::Update { entry_id: entry, entry: entry_input(ids) })).await),
-        ("time delete", refused(pool, ids, command(TimesheetCommand::Delete { entry_ids: vec![entry] })).await),
-        ("time start", refused(pool, ids, command(TimesheetCommand::StartTimer { project_id: project, task_id: task, notes: None })).await),
-        ("time restart", refused(pool, ids, command(TimesheetCommand::RestartTimer { entry_id: entry })).await),
         (
-            "time reschedule",
-            refused(pool, ids, command(TimesheetCommand::Reschedule {
-                entry_id: entry,
-                spent_date: NaiveDate::from_ymd_opt(2026, 9, 8).unwrap(),
-                start_minute: 540,
-                minutes: 60,
-            }))
+            "time create",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::Create {
+                    entry: entry_input(ids),
+                }),
+            )
             .await,
         ),
-        ("time::start_timer", refused(pool, ids, async |tx, actor| ops::time::start_timer(tx, actor, project, task, None).await).await),
-        ("time::stop_timer", refused(pool, ids, async |tx, actor| ops::time::stop_timer(tx, actor, entry).await).await),
+        (
+            "time update",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::Update {
+                    entry_id: entry,
+                    entry: entry_input(ids),
+                }),
+            )
+            .await,
+        ),
+        (
+            "time delete",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::Delete {
+                    entry_ids: vec![entry],
+                }),
+            )
+            .await,
+        ),
+        (
+            "time start",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::StartTimer {
+                    project_id: project,
+                    task_id: task,
+                    notes: None,
+                }),
+            )
+            .await,
+        ),
+        (
+            "time restart",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::RestartTimer { entry_id: entry }),
+            )
+            .await,
+        ),
+        (
+            "time reschedule",
+            refused(
+                pool,
+                ids,
+                command(TimesheetCommand::Reschedule {
+                    entry_id: entry,
+                    spent_date: NaiveDate::from_ymd_opt(2026, 9, 8).unwrap(),
+                    start_minute: 540,
+                    minutes: 60,
+                }),
+            )
+            .await,
+        ),
+        (
+            "time::start_timer",
+            refused(pool, ids, async |tx, actor| {
+                ops::time::start_timer(tx, actor, project, task, None).await
+            })
+            .await,
+        ),
+        (
+            "time::stop_timer",
+            refused(pool, ids, async |tx, actor| {
+                ops::time::stop_timer(tx, actor, entry).await
+            })
+            .await,
+        ),
         (
             "approvals::submit_week",
             refused(pool, ids, async |tx, actor| {
-                ops::approvals::submit_week(tx, actor, NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(), &context(actor)).await
+                ops::approvals::submit_week(
+                    tx,
+                    actor,
+                    NaiveDate::from_ymd_opt(2026, 9, 7).unwrap(),
+                    &context(actor),
+                )
+                .await
             })
             .await,
         ),
-        ("approvals::approve", refused(pool, ids, async |tx, actor| ops::approvals::approve(tx, actor, &[Uuid::now_v7()]).await).await),
-        ("approvals::reopen", refused(pool, ids, async |tx, actor| ops::approvals::reopen(tx, actor, Uuid::now_v7()).await).await),
-        ("invoices::set_status", refused(pool, ids, async |tx, actor| invoices::set_status(tx, actor, invoice, InvoiceStatus::Sent).await).await),
+        (
+            "approvals::approve",
+            refused(pool, ids, async |tx, actor| {
+                ops::approvals::approve(tx, actor, &[Uuid::now_v7()]).await
+            })
+            .await,
+        ),
+        (
+            "approvals::reopen",
+            refused(pool, ids, async |tx, actor| {
+                ops::approvals::reopen(tx, actor, Uuid::now_v7()).await
+            })
+            .await,
+        ),
+        (
+            "invoices::set_status",
+            refused(pool, ids, async |tx, actor| {
+                invoices::set_status(tx, actor, invoice, InvoiceStatus::Sent).await
+            })
+            .await,
+        ),
         (
             "invoices::editing::save",
             refused(pool, ids, async |tx, actor| {
@@ -274,13 +431,17 @@ async fn refusals(pool: &PgPool, fixture: &Fixture) -> Vec<(&'static str, bool)>
             "invoices::generate",
             refused(pool, ids, async |tx, actor| {
                 let day = NaiveDate::from_ymd_opt(2026, 9, 7).unwrap();
-                invoices::generate(tx, actor, invoices::Generation {
-                    client_id: client,
-                    period: (day, day),
-                    project_ids: None,
-                    overrides: None,
-                    request: None,
-                })
+                invoices::generate(
+                    tx,
+                    actor,
+                    invoices::Generation {
+                        client_id: client,
+                        period: (day, day),
+                        project_ids: None,
+                        overrides: None,
+                        request: None,
+                    },
+                )
                 .await
             })
             .await,
@@ -303,7 +464,11 @@ const CREATIONS: [&str; 10] = [
 ];
 
 fn not_refused(refusals: &[(&'static str, bool)]) -> Vec<&'static str> {
-    refusals.iter().filter(|(_, refused)| !refused).map(|(name, _)| *name).collect()
+    refusals
+        .iter()
+        .filter(|(_, refused)| !refused)
+        .map(|(name, _)| *name)
+        .collect()
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -341,10 +506,18 @@ async fn nothing_is_refused_with_the_mirror_off(pool: PgPool) {
     let fixture = fixture(&pool).await;
     from_harvest(&pool, &fixture).await;
     let never_on = refusals(&pool, &fixture).await;
-    assert_eq!(never_on.iter().filter(|(_, refused)| *refused).count(), 0, "{never_on:?}");
+    assert_eq!(
+        never_on.iter().filter(|(_, refused)| *refused).count(),
+        0,
+        "{never_on:?}"
+    );
     set_mirror(&pool, &fixture, "off").await;
     let turned_off = refusals(&pool, &fixture).await;
-    assert_eq!(turned_off.iter().filter(|(_, refused)| *refused).count(), 0, "{turned_off:?}");
+    assert_eq!(
+        turned_off.iter().filter(|(_, refused)| *refused).count(),
+        0,
+        "{turned_off:?}"
+    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

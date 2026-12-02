@@ -76,7 +76,7 @@ pub(super) async fn check(pool: &PgPool, api: &Api) {
             "task_id":ids.task_id,"task_name":"Dev","client_id":ids.client_id,"client_name":"Acme",
             "spent_date":"2026-09-07","minutes":60,"rounded_minutes":60,"notes":"Visible work notes",
             "billable":true,"is_running":false,"started_at":null,"start_minute":null,"sort_order":0,
-            "state":"open","created_at":"2026-09-07T12:00:00Z"}],
+            "state":"open","created_at":"2026-09-07T12:00:00Z","synced_from_harvest":false}],
         "next_after":null
     });
     let mut expected_sheet = expected.clone();

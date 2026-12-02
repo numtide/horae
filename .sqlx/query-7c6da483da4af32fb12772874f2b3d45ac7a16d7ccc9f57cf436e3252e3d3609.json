@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)\n         VALUES ($1, 'time_entry', 1, $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7c6da483da4af32fb12772874f2b3d45ac7a16d7ccc9f57cf436e3252e3d3609"
+}

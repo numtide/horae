@@ -21,10 +21,10 @@ use crate::components::icons::NavIcon;
 use crate::components::menu::{Menu, MenuDivider, MenuItem, RowActions};
 use crate::components::modal::{Modal, ModalAction, ModalBody, ModalHeader};
 use crate::components::page_header::PageHeader;
-use crate::components::synced::{SyncedBadge, UnavailableNew, use_mirror_read_only};
 use crate::components::screen_state::{
     EmptyState, ErrorState, LOAD_FAILED, LoadError, Loading, NoAccess, is_refusal, load_pinned,
 };
+use crate::components::synced::{SyncedBadge, UnavailableNew, use_mirror_read_only};
 use crate::components::toast::{Toast, ToastContainer};
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::project::ProjectOverview;

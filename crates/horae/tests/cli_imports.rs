@@ -414,10 +414,19 @@ async fn mirror_commands_use_the_documented_wire_contract() {
             .map(|(_, body)| body.clone())
             .unwrap_or_else(|| panic!("{path} was not called"))
     };
-    assert_eq!(body("/api/import/harvest/mirror/enable")["interval_secs"], 600);
-    assert_eq!(body("/api/import/harvest/mirror/interval")["interval_secs"], 900);
+    assert_eq!(
+        body("/api/import/harvest/mirror/enable")["interval_secs"],
+        600
+    );
+    assert_eq!(
+        body("/api/import/harvest/mirror/interval")["interval_secs"],
+        900
+    );
     assert_eq!(body("/api/import/harvest/mirror/run")["scope"], "full");
-    assert_eq!(body("/api/import/harvest/history")["kind"], "harvest_mirror_pass");
+    assert_eq!(
+        body("/api/import/harvest/history")["kind"],
+        "harvest_mirror_pass"
+    );
     server.abort();
 }
 
@@ -426,7 +435,11 @@ fn mirror_intervals_outside_one_to_sixty_minutes_are_usage_errors() {
     for args in [["mirror", "interval", "0"], ["mirror", "interval", "61"]] {
         let output = Command::new(env!("CARGO_BIN_EXE_horae"))
             .args(args)
-            .args(["--json", "--session-file", "/missing-horae-cli-session.json"])
+            .args([
+                "--json",
+                "--session-file",
+                "/missing-horae-cli-session.json",
+            ])
             .output()
             .unwrap();
         assert_eq!(output.status.code(), Some(2), "{args:?}");

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_mirrors SET state = 'off'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "9a147732eff01dafa2a5dc3bc094290be2fe60c54746cee36c0ac0b29116682a"
+}

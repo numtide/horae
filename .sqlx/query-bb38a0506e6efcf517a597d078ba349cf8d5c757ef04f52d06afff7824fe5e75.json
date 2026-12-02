@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO invoices (id, org_id, client_id, number, status, issued_on, due_on, currency,\n                               total_cents, discount_cents, tax1_cents, tax2_cents, subject)\n         VALUES ($1, $2, $3, 'I-1', 'draft', '2026-09-07', '2026-09-07', 'EUR', 0, 0, 0, 0, '')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bb38a0506e6efcf517a597d078ba349cf8d5c757ef04f52d06afff7824fe5e75"
+}

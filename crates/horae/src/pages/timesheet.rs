@@ -2636,6 +2636,7 @@ mod tests {
                     },
                     subject_id: Uuid::nil(),
                 }),
+                false,
                 crate::i18n::Tr::default(),
             )
         });

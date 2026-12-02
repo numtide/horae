@@ -8,11 +8,11 @@ use uuid::Uuid;
 
 use super::{Actor, Done, OpError, Tx, harvest_mirror};
 use crate::importers::harvest::mirror;
-use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::client::{
     ClientBilling, ClientDetailView, ClientDetails, ClientOverview, ClientProfile,
     ClientProfileEdit, ClientRateChange, ClientSummary,
 };
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::{Client, Invoice};
 use crate::plugin::AppEvent;

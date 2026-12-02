@@ -290,6 +290,7 @@ async fn directory_scopes_before_activity_and_returns_no_grants(pool: PgPool) {
                 "id",
                 "name",
                 "profile",
+                "synced_from_harvest",
                 "week"
             ]
         );

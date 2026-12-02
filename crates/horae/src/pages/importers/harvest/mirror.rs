@@ -85,6 +85,8 @@ pub(super) fn MirrorPanel() -> Element {
             }
         });
     });
+    let confirm = use_callback(move |_| run.call(*confirming.peek()));
+    let dismiss = use_callback(move |_| confirming.set(None));
 
     let current = status.read();
     let mirror = match &*current {
@@ -175,8 +177,8 @@ pub(super) fn MirrorPanel() -> Element {
                 },
                 tone: ConfirmTone::Neutral,
                 busy: busy_now,
-                on_confirm: move |_| run.call(confirming()),
-                on_dismiss: move |_| confirming.set(None),
+                on_confirm: confirm,
+                on_dismiss: dismiss,
                 p { class: "m-0", "{confirm_body}" }
             }
         }
@@ -191,7 +193,7 @@ fn Facts(mirror: MirrorStatus) -> Element {
     let interval = tr.harvest_mirror_interval(i64::from(mirror.interval_secs / 60));
     let next = mirror
         .next_pass_at
-        .map_or_else(|| tr.harvest_mirror_next_pass_none(), |at| when(at));
+        .map_or_else(|| tr.harvest_mirror_next_pass_none(), when);
     let skew = mirror
         .clock_skew_secs
         .filter(|secs| secs.abs() > SKEW_WARNING_SECS);
@@ -313,9 +315,11 @@ fn Differences(kind: DifferenceKind, rows: Vec<MirrorDifference>) -> Element {
                     row.harvest_value,
                     row.horae_value,
                 ),
-                None => {
-                    tr.harvest_mirror_difference_row(row.person_name, row.harvest_value, row.horae_value)
-                }
+                None => tr.harvest_mirror_difference_row(
+                    row.person_name,
+                    row.harvest_value,
+                    row.horae_value,
+                ),
             };
             (key, line)
         })

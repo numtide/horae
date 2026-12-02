@@ -4,9 +4,14 @@
 // status panel pauses, resumes and starts a pass. The server runs without
 // HORAE_HARVEST_MIRROR, so no pass ever reaches Harvest. Fixtures are
 // restricted to the browser runner's disposable database and removed at the end.
+// With HORAE_BROWSER_ARTIFACTS it saves 1280px dark and light screenshots of each state.
 const { chromium, expect } = require(process.env.PLAYWRIGHT_MODULE || 'playwright/test');
 const { execFileSync } = require('node:child_process');
+const { mkdirSync } = require('node:fs');
+const { join } = require('node:path');
 const assert = require('node:assert/strict');
+const evidence = process.env.HORAE_BROWSER_ARTIFACTS;
+if (evidence) mkdirSync(evidence, { recursive: true });
 const base = process.env.HORAE_TEST_URL;
 const target = new URL(base);
 const database = new URL(process.env.DATABASE_URL);
@@ -45,6 +50,13 @@ const cleanUp = () => sql(`BEGIN;
   const page = await browser.newPage({ viewport: { width: 1280, height: 900 } });
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
+  const shoot = async name => {
+    if (!evidence) return;
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate(t => { document.documentElement.dataset.theme = t; }, theme);
+      await page.screenshot({ path: join(evidence, `mirror-${name}-1280-${theme}.png`), animations: 'disabled' });
+    }
+  };
   try {
     await page.goto(`${base}/auth/login`);
     await page.getByRole('button', { name: 'Sign in as Admin', exact: true }).click();
@@ -60,6 +72,7 @@ const cleanUp = () => sql(`BEGIN;
     await dialog.getByRole('button', { name: 'Save entry', exact: true }).click();
     await expect(dialog.getByRole('alert')).toContainText(REFUSED);
     assert.equal(sql(`SELECT minutes FROM time_entries WHERE id = '${entry}'`), minutes);
+    await shoot('refused-edit');
     console.log('PASS: an edit saved after the mirror took the entry over is refused with its message');
 
     // Reloaded, the entry says so and offers no edit; nothing new can be added.
@@ -70,6 +83,7 @@ const cleanUp = () => sql(`BEGIN;
     await expect(page.locator('#ts-add')).toBeDisabled();
     await expect(page.locator('#ts-add')).toHaveAttribute('title', READ_ONLY);
     await expect(page.locator('#ts-mirror')).toHaveText(READ_ONLY);
+    await shoot('timesheet');
     await page.locator('#sidebar-timer-trigger').click();
     await expect(page.getByTestId('sidebar-timer-mirror')).toHaveText(READ_ONLY);
     await page.keyboard.press('Escape');
@@ -80,6 +94,8 @@ const cleanUp = () => sql(`BEGIN;
     const panel = page.getByTestId('mirror-panel');
     await expect(panel.getByTestId('mirror-state')).toHaveText('On');
     await expect(panel).toContainText("This server doesn't run the mirror");
+    await panel.scrollIntoViewIfNeeded();
+    await shoot('status');
     await panel.getByTestId('mirror-pause').click();
     await page.locator('#mirror-confirm-confirm').click();
     await expect(panel.getByTestId('mirror-state')).toHaveText('Paused');

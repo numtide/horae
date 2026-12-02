@@ -806,7 +806,6 @@ harvest-mirror-run-full = Start a full pass
 harvest-mirror-run-full-title = Start a full pass?
 harvest-mirror-run-full-hint = A full pass reads every record from Harvest again, which takes longer and uses more of Harvest's rate limit.
 harvest-mirror-pass-queued = Pass queued.
-harvest-mirror-change-interval = Change interval
 harvest-mirror-interval-minutes-label = Minutes between passes
 harvest-mirror-interval-invalid = Enter a whole number of minutes from 1 to 60.
 harvest-mirror-save-interval = Save interval

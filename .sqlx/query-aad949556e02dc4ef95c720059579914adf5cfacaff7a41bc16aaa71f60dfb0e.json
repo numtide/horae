@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE horae_jobs SET status = 'failed', last_error = $2,\n                    finished_at = now() - make_interval(mins => $3)\n              WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aad949556e02dc4ef95c720059579914adf5cfacaff7a41bc16aaa71f60dfb0e"
+}

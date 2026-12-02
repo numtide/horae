@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.horae_id FROM harvest_import_map m\n            WHERE m.org_id = $1 AND m.harvest_entity_type = $2::text::harvest_entity_type\n              AND m.horae_id = ANY($3)\n              AND EXISTS(SELECT 1 FROM harvest_mirrors WHERE org_id = $1 AND state <> 'off')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "44ddb6e7a15d51a4f0e4e7af87b63dd227a91e552fbfe540db8046de9d5d36fc"
+}

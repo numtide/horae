@@ -5,8 +5,8 @@ use uuid::Uuid;
 
 use super::*;
 use crate::config::JobPolicy;
-use crate::models::harvest_mirror::{MirrorEntityCounts, MirrorPassReport};
 use crate::jobs::{self, JobPayload};
+use crate::models::harvest_mirror::{MirrorEntityCounts, MirrorPassReport};
 use crate::ops::{Caller, NoEvents, OpError, begin};
 use horae_core::importers::harvest::types::{ImportMode, SyncScope};
 
@@ -172,10 +172,7 @@ async fn only_administrators_reach_the_mirror(pool: PgPool) {
         run_pass(tx, actor, PassScope::Full).await
     })
     .await;
-    assert!(
-        matches!(refused, Err(OpError::Forbidden(_))),
-        "{refused:?}"
-    );
+    assert!(matches!(refused, Err(OpError::Forbidden(_))), "{refused:?}");
     let mut read = crate::ops::begin_read(&pool, Caller::session(member.id, member.admin))
         .await
         .unwrap();

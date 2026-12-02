@@ -625,12 +625,7 @@ async fn mirrored_entries_are_refused_with_422_while_the_mirror_runs(pool: PgPoo
     for request in [
         json_request("PATCH", &uri, &team.member_token, &json!({ "hours": 2 })),
         bare("DELETE", &uri, &team.member_token),
-        json_request(
-            "POST",
-            "/harvest/v2/time_entries",
-            &team.member_token,
-            &new,
-        ),
+        json_request("POST", "/harvest/v2/time_entries", &team.member_token, &new),
     ] {
         let (status, refused) = send(&app, request).await;
         assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{refused}");

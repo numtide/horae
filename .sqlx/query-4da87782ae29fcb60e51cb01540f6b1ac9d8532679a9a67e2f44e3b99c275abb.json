@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE horae_jobs SET status = 'succeeded', started_at = now() - interval '70 seconds',\n                finished_at = now() - interval '10 seconds', report = $2\n          WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4da87782ae29fcb60e51cb01540f6b1ac9d8532679a9a67e2f44e3b99c275abb"
+}

@@ -54,15 +54,15 @@ pub mod permission_description;
 pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 #[path = "../src/components/table.rs"]
 pub mod table;
 #[path = "../src/components/toast.rs"]
 pub mod toast;
 #[path = "../src/components/today.rs"]
 pub mod today;
-#[allow(dead_code)]
-#[path = "../src/components/synced.rs"]
-pub mod synced;
 mod components {
     pub use super::{
         avatar, badge, button, confirm_dialog, controls, filter_bar, form, icons, menu, modal,
