@@ -193,7 +193,7 @@ if (!selectionOnly && !fixturesOnly) {
     hold = false;
     release();
     await expect(dialog).not.toBeVisible();
-    await expect(page.getByRole('status').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
     await expect(page.locator('.proj-row')).toHaveCount(0);
     await page.getByRole('button', { name: /^Active projects/ }).click();
     await page.getByRole('menuitem', { name: /^Archived projects/ }).click();
@@ -201,7 +201,7 @@ if (!selectionOnly && !fixturesOnly) {
     await all.click();
     dialog = await confirmDialog('Reactivate');
     await dialog.getByRole('button', { name: 'Reactivate projects', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Reactivated 2 projects' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Reactivated 2 projects' })).toBeVisible();
     console.log('PASS: cancel/focus, failure retry, pending guard and archive/reactivate confirmation');
 
     amount = 101; fixtures = undefined;
@@ -243,7 +243,7 @@ if (!selectionOnly && !fixturesOnly) {
     await trigger.click();
     await bulkMenu.getByRole('menuitem', { name: 'Archive projects', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Archive projects', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
     assert.deepEqual(history(), originalHistory, 'Archiving changes status only, not billing/history/assignments');
     assert.deepEqual(revisions(), Object.fromEntries(Object.entries(originalRevisions).map(([id, revision]) => [id, revision + 1])),
       'Each archived project invalidates an open editor exactly once');

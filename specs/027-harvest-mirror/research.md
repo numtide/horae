@@ -63,14 +63,28 @@ rule and adds the margin.
 Alternatives considered: the greatest `updated_at` seen in a step. It uses Harvest's clock, but a
 record committed late with an earlier `updated_at` than one already seen would be skipped forever.
 
-Not confirmed from the docs, to check in the rehearsal (T073):
+Confirmed on 2026-12-01 by probes on the Harvest test account (fixtures created and deleted; the
+fixture project archived for the probe and reactivated):
 
-- whether a payment moves its invoice's `updated_at` (spec 025 relies on `due_amount` changing; if the
-  invoice does not move, the invoice step also lists invoices whose state is open, which are few);
-- whether moving a project to another client moves the project's time entries' `updated_at`;
-- whether archiving a project or changing a task assignment's rate moves anything but the
-  assignment;
-- whether `updated_since` is inclusive (harmless either way with the margin).
+- P1: `updated_since` is exclusive. A record whose `updated_at` equals the bound is not returned,
+  so the 5-minute margin is required, not only a safeguard.
+- P2: renaming a task moves only the task.
+- P3: changing a task assignment's `hourly_rate` moves the task assignment, the user assignment and
+  every unbilled time entry of that task on the project, whose `billable_rate` becomes the new rate.
+  Harvest re-rates existing entries, so parity compares each entry's rate, and an entry re-rated
+  after an import is in flight until the next one.
+- P4: changing a task's default rate moves only the task; projects keep the rate they copied.
+- P5: moving a project to another client moves only the project. The entries' `updated_at` does not
+  change, but reading an entry returns the new client. Harvest refuses the move when the project
+  has invoices ("Client does not match linked invoices"). Parity therefore marks as stale every
+  aggregate whose period has entries of a project changed after the snapshot.
+- P7: changing a user assignment's `hourly_rate` on a project billed by task moved nothing
+  observable.
+- P8: marking an invoice sent and recording a payment both move the invoice's `updated_at`, and
+  `updated_since` lists the invoice after the payment.
+- P9: archiving a project moves only the project, not its assignments or entries.
+
+A client rename was not measured reliably.
 
 ## R-3. The importer's current shape and what the mirror reuses
 
@@ -254,3 +268,97 @@ period with reports and invoices reconciled, and zero unexplained mirror errors.
 error" means a pass error not caused by Harvest's availability (5xx, timeouts) or by a record Harvest
 itself holds invalid. The status page counts days since the last unexplained difference and since the
 last unexplained error, so the criterion can be read off it.
+
+## R-12. Shadow operations
+
+Decided on 2026-12-01 ("option 1"): while the mirror is on, a pass replays each time entry it is
+about to create or update through Horae's own time operation, as the entry's person, and rolls the
+replay back before applying Harvest's version. Parity's records and totals layers compare stored
+data; neither runs Horae's validation or permission rules, which are what people use after the
+cutover.
+
+Decisions:
+
+- The replay calls `ops::time::apply` with the Timesheet's `Create` (no provenance yet) or `Update`
+  (the entry's provenance), with the project, task, date, minutes (the importer's half-up
+  conversion of `hours`), notes and billable Harvest stored. The start time is the Horae entry's own:
+  Harvest's API does not give one the importer keeps. The caller is `Caller::session(org, person)`,
+  so the replay is refused exactly as that person's own Timesheet would be.
+- The replay transaction comes from `ops::begin_replay`, which returns a `ReplayTx` with no commit:
+  dropping or finishing it rolls back. It sets the transaction-local setting `horae.replay` to the
+  transaction's id (`txid_current()`), and `ops::replaying(tx)` is true only when the two match. PR
+  6's read-only guard skips its refusal on the same comparison, so a value that outlives the
+  transaction never lets a later one through, and a transaction that has it can never commit.
+- People the import created are inactive in Horae until someone activates them (spec 015), and
+  `ops::time` refuses time for an inactive person whoever asks. Replaying as stored would refuse
+  nearly every change during validation, when almost nobody is activated. Decided with the
+  maintainer (2026-12-01): inside a replay, and only there, a person the import created who has
+  never been activated (`users.activated_at` null) and whom Harvest has active is treated as
+  active, with the
+  permissions their stored profile gives them. The replay predicts how Horae's rules will treat
+  them after the cutover, when they will be active; being active is an account state, not one of
+  the rules observed. `ops::begin_replay(pool, caller, ReplayAccount::TreatNeverActivatedAsActive)`
+  sets `active = true` on that person inside the replay's own transaction before loading the
+  actor, so `Actor::load` and `ops::time` run unchanged and the rollback undoes it; a session or a
+  pooled connection never sees it. Someone deactivated in Horae (`activated_at` set), created
+  inactive in Horae and matched by the import, or inactive in Harvest (the mirror records Harvest's
+  active flag in `harvest_mirror_differences` only where it differs from Horae's, so a
+  never-activated person is active in Harvest exactly when that difference says `true`) is skipped
+  with the reason. Each replay records `treated_as_active`, the pattern includes it, and so findings
+  of treated people group apart and say so.
+- Who the import created: it inserts the person (`resolve.rs`, inactive) and their
+  `harvest_import_map` row in one transaction, so both carry the same `now()`; a person it matched
+  by email was created earlier. `begin_replay` and the replay's account check both require
+  `map.created_at = users.created_at`, so an error in that test lands on the safe side (skipped).
+  Migration 0022 backfills `activated_at` from every trace of having been active (an OIDC binding,
+  an API token, an OAuth grant, an audit entry or an approval of theirs) and for everyone the import
+  did not create (reviewed 2026-12-02).
+- Lock order: the replay takes the organization `FOR SHARE` before it activates the person, as
+  `Actor::load` and every access change lock (organization, then person). Activating first
+  deadlocked with an administrator changing the same person, and Postgres aborted the
+  administrator's request (reviewed 2026-12-02).
+- Transient failures (`OpError::Internal`, from a lost connection or a statement timeout, and the
+  lost-race conflict from 40001 or 40P01) say nothing about Horae's rules. The replay retries once;
+  a second failure is counted as `errored` in the pass report and stored nowhere, so it raises no
+  finding. A storage error of the replay itself (its reads or its row) is counted the same way and
+  never fails the pass, which goes on to apply Harvest's data.
+- No side effects. The time operations return their plugin events in `Done` and never write the
+  audit log or the outbox; budget notifications are the adapter's work after a commit. A replay
+  never commits, so its events are dropped with it, and its rows go with the rollback. The tests
+  count every table a write could touch before and after.
+- Running the replay before the page's import transaction, on a connection of its own, keeps the
+  two from waiting on each other's locks: the import transaction for the page begins only after the
+  replay has rolled back.
+- Cost: only entries the pass is about to apply, at most 500 replays that run the operation per
+  pass. One replay is one transaction of about twenty statements; the rest are counted as not
+  replayed. Skips cost a read or two and no transaction, so they do not count: after Harvest touches
+  many entries without changing what the operation edits (a re-approval, an invoicing run), the
+  real changes later in the pass are still replayed.
+- An entry whose editable fields (project, task, date, minutes, notes, billable) equal Horae's
+  current entry is skipped: Harvest changed only what the operation does not edit (approval,
+  invoice, rate), or the margin re-read an unchanged record.
+- Rates are not compared. The time operation never chooses a rate: Horae resolves it from the
+  catalog when it reports, and the records layer already compares every entry's rate with
+  Harvest's (contracts/parity.md). Comparing it here would report the same difference twice.
+
+Known classes, read from `ops::time::write` and its helpers:
+
+| Refusal or difference | Where | Class |
+| --- | --- | --- |
+| `Forbidden` as the owner (no `TimeWriteOwn`, or permission state `Actor::load` refuses) | `authorize`, `eligible`, `Actor::load` | unexplained: `MEMBER_FLOOR` puts `TimeWriteOwn` in every valid profile, so this means broken permission state, which would stop the person tracking any time after the cutover. What a manager may do and the owner may not comes back as the "cannot currently track" conflict below. (A first draft explained it as `owner_refused`; dropped after review, 2026-12-02.) |
+| `Unauthenticated` (the account is not active, which after the account rule above means it was deactivated or removed during the pass) | `ops::begin_replay` | skipped, "person not active at replay" |
+| "Approval or billing coverage requires the approval editing integration" (an approval covers the day, or the entry is submitted, approved or invoiced) | `write` | known `approval_lock`: a Horae boundary Harvest does not have; Harvest lets approvers edit submitted time and unlocks approved or invoiced entries when the approval or the invoice goes |
+| "The selected person cannot currently track this project/task" (archived project, client or task, inactive task on the project, no assignment, restricted task) | `eligible` | unexplained: Harvest also refuses time on archived projects and for people not assigned, so a refusal here points at the mirror's mapping or at an ordering inside the pass, which needs looking at |
+| Daily limit ("Daily hours cannot exceed 240") | `ensure_daily_limit`, `normalize_start` | unexplained: the same rule as Harvest's |
+| Minutes stored differently (clamped at midnight) | `normalize_start` | unexplained: needs a start time Harvest does not give, so it should not occur |
+| `billable` stored false where Harvest stored true | `write` (the pair's billability) | unexplained: Harvest derives billable from the same task assignment the mirror copies |
+| Any other refusal or difference | | unexplained |
+
+Rules Harvest has and Horae does not cannot be observed this way: the mirror only sees changes
+Harvest accepted.
+
+Confirmation: an operations finding counts as unexplained the first time it appears (decided with
+the maintainer, 2026-12-01). The two-run rule (FR-032) filters data caught in flux by a snapshot
+comparison; a replay is one deterministic observation of a change Harvest accepted, and it cannot
+be repeated once Harvest's version is applied. Findings are grouped per pattern so a recurring
+refusal reads as one finding with a count.

@@ -175,7 +175,9 @@ fn app(probe: Probe) -> Element {
     use_context_provider(|| probe);
     // AppLayout provides the session above every page.
     session::use_session_provider()?;
+    toast::use_toast_provider();
     rsx! {
+        toast::ToastStack {}
         HistoryProvider {
             history: move |_| Rc::new(MemoryHistory::with_initial_path(initial_path.clone())) as Rc<dyn History>,
             Router::<route::Route> {}
@@ -943,30 +945,6 @@ async fn pending_or_failed_project_assignments_never_show_previous_assignments()
 // models, form/table components, router and resource implementation are real.
 fn is_administrator(own: &Result<own_permissions::OwnPermissions, ServerFnError>) -> bool {
     matches!(own, Ok(own) if own.is_administrator)
-}
-
-// Mirrors the production helper only for tests that opt into client or project activity.
-fn run_action<O: 'static, T: 'static>(
-    future: impl std::future::Future<Output = Result<O, ServerFnError>> + 'static,
-    mut resource: Resource<T>,
-    mut error: Signal<Option<String>>,
-    on_ok: impl FnOnce() + 'static,
-) {
-    let probe = consume_context::<Probe>();
-    assert!(
-        probe.allow_client_activity || probe.allow_project_activity,
-        "navigation must not trigger a mutation"
-    );
-    spawn(async move {
-        match future.await {
-            Ok(_) => {
-                error.set(None);
-                on_ok();
-                resource.restart();
-            }
-            Err(problem) => error.set(Some(problem.to_string())),
-        }
-    });
 }
 
 mod server_fns {

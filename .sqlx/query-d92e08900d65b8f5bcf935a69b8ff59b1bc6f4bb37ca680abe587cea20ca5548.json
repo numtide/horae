@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM projects\n             WHERE org_id = $1 AND client_id = $2 AND harvest_norm(name) = $3",
+  "query": "SELECT id FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
   "describe": {
     "columns": [
       {
@@ -11,14 +11,12 @@
     ],
     "parameters": {
       "Left": [
-        "Uuid",
-        "Uuid",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "7a421cc81e6c05c8ecc59c3303e0b7c9d050fc369a7d6b61d596d1bdb8a667ea"
+  "hash": "d92e08900d65b8f5bcf935a69b8ff59b1bc6f4bb37ca680abe587cea20ca5548"
 }

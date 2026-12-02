@@ -64,7 +64,8 @@ cargo run -p horae --features server -- <subcommand>     # run the server binary
 CLI subcommands: `serve`, `init --org-name … --admin-email … --admin-name …` (bootstrap: one org + one admin, refuses if an org exists), `migrate run`, `migrate reset --confirm`, `seed` (demo data; `--api-token-file FILE` also writes an API token of the demo administrator, for test harnesses), `user list`, `user create --email … --name … --profile …`, `user link-oidc --user-id … --issuer … --subject …` (binds an OIDC identity to an existing active account; never replaces a binding).
 
 Remote administrator commands: `import harvest-api`, `import harvest-csv FILE`,
-and `jobs status|list|report|errors|cancel|retry|wait`. They require a running
+`jobs status|list|report|errors|findings|cancel|retry|wait`, and `parity run|runs|schedule`
+(the Harvest parity check; see `specs/027-harvest-mirror/quickstart.md`). They require a running
 server and a private session file selected by `--session-file` or
 `HORAE_SESSION_FILE`; they do not load deployment configuration, connect to
 PostgreSQL or start workers. See `specs/006-harvest-jobs-cli/quickstart.md` for

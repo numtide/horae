@@ -75,11 +75,11 @@ WITH unbilled_time AS (
              UNION ALL
              SELECT client_id, 'fee', currency, 0::bigint, sum(cents)::bigint FROM fees_due GROUP BY 1, 2, 3
            )
-           SELECT c.id AS "client_id!", c.name AS "client_name!", s.kind AS "kind!",
+           SELECT c.id AS "client_id!", c.name AS "client_name!", c.active AS "client_active!", s.kind AS "kind!",
                   btrim(s.currency) AS "currency!", s.minutes AS "minutes!", s.cents AS "cents!",
                   last.id AS "last_id?", last.number AS "last_number?",
                   last.issued_on AS "last_issued_on?: NaiveDate", last.covered_to AS "last_covered_to?: NaiveDate"
-           FROM sums s JOIN clients c ON c.id = s.client_id AND c.org_id = $1 AND c.active
+           FROM sums s JOIN clients c ON c.id = s.client_id AND c.org_id = $1
            LEFT JOIN LATERAL (
              SELECT i.id, i.number, i.issued_on,
                     COALESCE(GREATEST(max(te.spent_date), max(f.due_on),

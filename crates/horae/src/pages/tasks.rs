@@ -13,6 +13,7 @@ use crate::components::button::{Button, ButtonVariant};
 use crate::components::export_dialog::ExportDialog;
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{NoAccess, is_refusal, load_pinned};
+use crate::components::toast::{ToastKind, ToastSpec, use_toast};
 use crate::i18n::Tr;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::task::{TaskCatalogEntry, TaskCatalogPage};
@@ -42,7 +43,8 @@ type Catalog = Resource<Result<TaskCatalogPage, ServerFnError>>;
 
 /// How a mutation ended, as the screen reports it.
 enum Outcome {
-    Done(String),
+    /// The confirmation, raised as a toast.
+    Done(ToastSpec),
     /// The session or the person's task permissions changed.
     Denied,
     /// The server refused the input; its message says why.
@@ -51,7 +53,7 @@ enum Outcome {
     Unconfirmed,
 }
 
-fn outcome<T>(result: Result<T, ServerFnError>, done: impl FnOnce(T) -> String) -> Outcome {
+fn outcome<T>(result: Result<T, ServerFnError>, done: impl FnOnce(T) -> ToastSpec) -> Outcome {
     match result {
         Ok(value) => Outcome::Done(done(value)),
         Err(ServerFnError::ServerError {
@@ -103,8 +105,15 @@ pub fn TaskCatalog() -> Element {
         }
         result
     });
-    let on_done = use_callback(move |message: String| {
-        notice.set(Some(message));
+    let toasts = use_toast();
+    let on_done = use_callback(move |toast: ToastSpec| {
+        toasts.show(toast);
+        selected.write().clear();
+        catalog.restart();
+    });
+    // No answer arrived: the list loads again so the person can check it.
+    let on_unconfirmed = use_callback(move |()| {
+        notice.set(Some(tr.tasks_action_failed()));
         selected.write().clear();
         catalog.restart();
     });
@@ -160,11 +169,11 @@ pub fn TaskCatalog() -> Element {
             } else {
                 tr.tasks_restored_notice()
             };
-            match outcome(result, |_| restored) {
-                Outcome::Done(message) => on_done.call(message),
+            match outcome(result, |_| ToastSpec::success(restored)) {
+                Outcome::Done(toast) => on_done.call(toast),
                 Outcome::Denied => on_denied.call(()),
                 Outcome::Refused(message) => notice.set(Some(message)),
-                Outcome::Unconfirmed => on_done.call(tr.tasks_action_failed()),
+                Outcome::Unconfirmed => on_unconfirmed.call(()),
             }
         });
     });
@@ -200,9 +209,9 @@ pub fn TaskCatalog() -> Element {
             .unwrap_or_default();
         format!("/api/tasks/export/{format}?status={scope}{pin}")
     });
-    let on_saved = use_callback(move |message: String| {
+    let on_saved = use_callback(move |toast: ToastSpec| {
         editing.set(None);
-        on_done.call(message);
+        on_done.call(toast);
     });
 
     let response = catalog.read();
@@ -234,7 +243,7 @@ pub fn TaskCatalog() -> Element {
                 list::Listing { catalog, status, query, selected, restoring, on_row, on_restore, on_bulk }
             }
             editor::TaskEditor { selected: editing, on_saved, on_denied }
-            actions::ActionDialog { pending, requester, on_done, on_denied, on_refused }
+            actions::ActionDialog { pending, requester, on_done, on_unconfirmed, on_denied, on_refused }
             ExportDialog { id: "tasks-export-dialog", title_id: "tasks-export-title", title: tr.tasks_export_title(),
                 open: export_open(), scope_label: tr.tasks_export_scope(),
                 scopes: vec![

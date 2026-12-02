@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id FROM tasks WHERE org_id = $1 AND harvest_norm(name) = $2",
+  "query": "SELECT id FROM harvest_parity_runs WHERE org_id = $1 AND (id = $2 OR job_id = $2)\n          ORDER BY started_at DESC LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -12,12 +12,12 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Text"
+        "Uuid"
       ]
     },
     "nullable": [
       false
     ]
   },
-  "hash": "21116742b10593136eb706ff77f8c3705501daa82d9926bff3a57a3aa3aa5ccf"
+  "hash": "036ff8a6e998935a3fe3dda8f9d5daf3132b81c7f38bdf0391a7d73c206552f9"
 }

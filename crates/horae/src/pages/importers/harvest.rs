@@ -38,6 +38,8 @@ mod missing_person_row;
 mod oauth;
 #[path = "harvest/overview.rs"]
 mod overview;
+#[path = "harvest/parity.rs"]
+mod parity;
 #[path = "harvest/presentation.rs"]
 mod presentation;
 #[path = "harvest/redirect_url_field.rs"]

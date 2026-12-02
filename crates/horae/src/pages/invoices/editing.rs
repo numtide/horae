@@ -18,7 +18,7 @@ use crate::components::confirm_dialog::{ConfirmDialog, ConfirmTone};
 use crate::components::form::{FormGroup, Input};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{LoadError, NoAccess, Skeleton};
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::toast::use_toast;
 use crate::i18n::{Tr, use_tr};
 use crate::models::invoice::*;
 use crate::route::Route;
@@ -40,12 +40,11 @@ pub(super) fn DraftEditorPage(id: Uuid) -> Element {
         Ok::<_, ServerFnError>((editor?, invoice?.invoice.number))
     });
     let retry = use_callback(move |()| editor.restart());
-    let mut notice = use_signal(|| None::<String>);
+    let toasts = use_toast();
     let saved = use_callback(move |()| {
-        notice.set(Some(tr.invoices_draft_saved()));
+        toasts.success(tr.invoices_draft_saved());
         editor.restart();
     });
-    let dismiss = use_callback(move |_: MouseEvent| notice.set(None));
     let title = match &*editor.read() {
         Some(Ok((_, number))) => tr.invoices_edit_title(number.clone()),
         _ => tr.invoices_edit_draft(),
@@ -69,11 +68,6 @@ pub(super) fn DraftEditorPage(id: Uuid) -> Element {
                             DraftEditForm { key: "{revision}", id, snapshot: snapshot.clone(), onsaved: saved }
                         }
                     },
-                }
-            }
-            ToastContainer {
-                if let Some(message) = notice() {
-                    Toast { message, variant: "success", icon: "✓", dismissible: true, ondismiss: dismiss }
                 }
             }
         }

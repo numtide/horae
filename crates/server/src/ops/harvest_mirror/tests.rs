@@ -302,6 +302,32 @@ async fn status_reports_the_last_pass_and_the_failed_ones(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn status_says_when_a_pass_last_hit_the_replay_cap(pool: PgPool) {
+    let org = enabled(&pool).await;
+    let read_status = async || {
+        let mut read = crate::ops::begin_read(&pool, Caller::session(org.id, org.admin))
+            .await
+            .unwrap();
+        status(&mut read.tx, &read.actor).await.unwrap()
+    };
+    assert_eq!(read_status().await.replay_cap_reached_at, None);
+
+    let pass = pass_jobs(&pool, &org).await[0].0;
+    let mut report = crate::models::harvest_mirror::MirrorPassReport::new(PassScope::Full);
+    report.operations.not_replayed = 3;
+    let finished = sqlx::query_scalar!(
+        r#"UPDATE horae_jobs SET status = 'succeeded', finished_at = now(), report = $2
+            WHERE id = $1 RETURNING finished_at AS "at!: chrono::DateTime<Utc>""#,
+        pass,
+        serde_json::to_value(&report).unwrap(),
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(read_status().await.replay_cap_reached_at, Some(finished));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_refused_connection_resumes_only_once_renewed(pool: PgPool) {
     let org = enabled(&pool).await;
     let mut conn = pool.acquire().await.unwrap();

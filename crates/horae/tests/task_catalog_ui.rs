@@ -14,6 +14,9 @@ pub mod button;
 pub mod confirm_dialog;
 #[path = "../src/components/controls.rs"]
 pub mod controls;
+#[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
 #[path = "../src/components/export_dialog.rs"]
 pub mod export_dialog;
 #[path = "../src/components/filter_bar.rs"]
@@ -42,10 +45,13 @@ pub mod synced;
 #[allow(dead_code)]
 #[path = "../src/components/table.rs"]
 pub mod table;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 mod components {
     pub use super::{
-        button, confirm_dialog, controls, export_dialog, filter_bar, form, icons, menu, modal,
-        page_header, screen_state, select_field, synced, table,
+        button, confirm_dialog, controls, debounce, export_dialog, filter_bar, form, icons, menu,
+        modal, page_header, screen_state, select_field, synced, table, toast,
     };
 }
 pub use horae_types::{permission_editor, task};
@@ -89,7 +95,11 @@ impl Probe {
 }
 fn app(probe: Probe) -> Element {
     use_context_provider(|| probe);
-    rsx! { page::TaskCatalog {} }
+    toast::use_toast_provider();
+    rsx! {
+        page::TaskCatalog {}
+        toast::ToastStack {}
+    }
 }
 struct Harness {
     dom: VirtualDom,

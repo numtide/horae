@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT max(COALESCE(finished_at, updated_at)) AS \"at: DateTime<Utc>\"\n             FROM horae_jobs\n            WHERE org_id = $1 AND kind = $2\n              AND (report -> 'operations' ->> 'not_replayed')::bigint > 0",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c24c350ae6c1f0dded94fefa19c4f5f1206191c128e9073f85b4320e2d4403da"
+}

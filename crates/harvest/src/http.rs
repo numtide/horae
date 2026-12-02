@@ -155,10 +155,62 @@ impl ApiHttp {
                     | "user_assignments"
                     | "expenses"
                     | "estimates"
+                    | "reports/time/clients"
+                    | "reports/time/projects"
+                    | "reports/time/tasks"
+                    | "reports/time/team"
+                    | "reports/uninvoiced"
             ),
             "unsupported Harvest collection"
         );
         Ok(self.base.join(collection)?)
+    }
+
+    /// Every page of `collection` with the given filters, 2000 records a
+    /// page. Reports list their rows under `results`.
+    pub fn list<T: DeserializeOwned>(
+        &mut self,
+        access: &str,
+        account: &str,
+        collection: &str,
+        filters: &[(&str, String)],
+        cancelled: impl Fn() -> bool,
+        mut consume: impl FnMut(Vec<T>) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let mut url = self.endpoint(collection)?;
+        url.query_pairs_mut()
+            .append_pair("per_page", &MAX_PAGE_RECORDS.to_string());
+        for (key, value) in filters {
+            url.query_pairs_mut().append_pair(key, value);
+        }
+        let mut cursor = PageCursor {
+            version: 1,
+            anchor: url.clone(),
+            next: Some(url),
+            distance: 0,
+            window: 1,
+            total: None,
+        };
+        self.pages_from(
+            access,
+            account,
+            collection,
+            &mut cursor,
+            cancelled,
+            |records, _| consume(records),
+        )
+    }
+
+    /// The account's company record (`/v2/company`).
+    pub fn company(
+        &mut self,
+        access: &str,
+        account: &str,
+        cancelled: impl Fn() -> bool,
+    ) -> anyhow::Result<crate::v2::ApiCompany> {
+        let url = self.base.join("company")?;
+        let body = self.get(&url, access, account, &cancelled)?;
+        serde_json::from_slice(&body).context("invalid Harvest company JSON")
     }
 
     pub fn cursor(
@@ -218,7 +270,11 @@ impl ApiHttp {
             let next = next_url(&page, url)?;
             let total = cursor.total.or_else(|| page.get("total_entries")?.as_u64());
             let items = page
-                .get_mut(collection)
+                .get_mut(if collection.starts_with("reports/") {
+                    "results"
+                } else {
+                    collection
+                })
                 .and_then(serde_json::Value::as_array_mut)
                 .context("Harvest page is missing its record array")?;
             ensure!(

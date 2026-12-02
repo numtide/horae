@@ -45,7 +45,10 @@ fn main() -> anyhow::Result<()> {
     let command = cli.command();
     if matches!(
         &command,
-        Commands::Import { .. } | Commands::Jobs { .. } | Commands::Mirror { .. }
+        Commands::Import { .. }
+            | Commands::Jobs { .. }
+            | Commands::Mirror { .. }
+            | Commands::Parity { .. }
     ) {
         let code = cli::imports::run(&command, &remote);
         std::process::exit(i32::from(code));
@@ -53,7 +56,10 @@ fn main() -> anyhow::Result<()> {
     let cfg = AppConfig::from_env()?;
 
     match command {
-        Commands::Import { .. } | Commands::Jobs { .. } | Commands::Mirror { .. } => {
+        Commands::Import { .. }
+        | Commands::Jobs { .. }
+        | Commands::Mirror { .. }
+        | Commands::Parity { .. } => {
             anyhow::bail!("Remote command was not dispatched");
         }
         Commands::Init {

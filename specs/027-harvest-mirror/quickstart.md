@@ -51,7 +51,47 @@ Expected: every planted difference is found in its class and layer (FR-036), a f
 pending and a second is unexplained, a rounding difference within the bound is `known/rounding`, and
 an untouched import reports zero unexplained findings (SC-003).
 
-`horae mirror parity --wait`, then `horae jobs findings <job id> --output parity.csv`.
+### Parity on shipyard, after a full import (no mirror)
+
+Parity compares the data the last import brought in with Harvest as it is now. It needs the Harvest
+connection and a committed full import; the mirror can stay off.
+
+1. Sign in to shipyard as an administrator and save a CLI session file (spec 006's quickstart).
+
+1. Run a full import if the last one is old: `horae import harvest-api --full --wait`. A record
+   changed in Harvest after the import started is reported as in flight, not as a difference, so a
+   fresh import gives the cleanest run.
+
+1. Start a check of every month and wait for it:
+
+   ```sh
+   horae --session-file ~/.config/horae/shipyard.json parity run --all-months --wait
+   ```
+
+   It prints the job id. A run over a three-year history sends about 150 report requests, so with
+   `--all-months` it waits for Harvest's Reports API window (90 requests per 15 minutes) and takes
+   about 20 minutes; the nightly window (16 months) fits in one.
+
+1. Read the summary: `horae jobs report <job id>` prints the run's `ParityRunSummary`. Look at
+   `harvest_rounding` against `horae_rounding`, the per-field `not_imported` list (fields the import
+   does not carry yet, and whether they change amounts), `expenses_excluded`, and the counts per
+   layer. The Harvest section of the web app shows the same panel, with a download link.
+
+1. Download the findings: `horae jobs findings <job id> --output parity.csv`. One row per differing
+   field:
+
+   ```text
+   layer,entity,harvest_id,horae_id,aggregate_key,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id
+   ```
+
+   Sort by `class` and `rule`. Rows with `class = known` are explained (`rounding`, `unsupported`
+   for projects billed by person and draft invoices, `not_imported`, `in_flight`, `stale`). The
+   others are the differences to look at: `missing_in_horae`, `extra_in_horae` (with the mirror off
+   this includes records deleted in Harvest since the import) and `different`. A first run shows
+   them as pending (`confirmed = false`); run again to confirm them.
+
+1. To keep checking every night: `horae parity schedule --at 02:30` (organization time zone);
+   `horae parity schedule --off` stops it.
 
 ## 4. Rehearsal on the Harvest test account (T071 to T074)
 

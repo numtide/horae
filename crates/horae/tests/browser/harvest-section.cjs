@@ -66,6 +66,9 @@ const user = email => ({ id: '019956ed-0000-7000-8000-0000000000a0', email, name
         account_generation: 2, connection_revision: 4, has_provenance: false, active_imports: 0 });
     }
     if (pathname === '/api/import/harvest/history') return reply([run(commitId, 'Commit', 'queued'), run(previewId, 'DryRun')]);
+    if (pathname === '/api/import/harvest/parity/overview') {
+      return reply({ schedule: null, runs: [], days_since_unexplained: null, ready: false });
+    }
     if (pathname === '/api/import/harvest/status') {
       statusReads++;
       const { job_id } = request.postDataJSON();

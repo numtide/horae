@@ -136,7 +136,7 @@ Status, list, cancel and retry keep their current signatures and move with the c
 | `oauth_cleanup` | server, PR 3 | 1, n/a | `sweep:oauth` | -1 |
 | `harvest_mirror_pass` | server, PR 4 | 3, 30 s, ×2, 5 min | `harvest:<org>:pass` | 10 |
 | `harvest_mirror_reconcile` | server, PR 5 | 3, 1 min, ×2, 15 min | `harvest:<org>:reconcile` | 5 |
-| `harvest_parity_check` | server, PR 7 | 2, 10 min, ×1, 10 min | `harvest:<org>:parity` | 0 |
+| `harvest_parity_check` | server, PR 7 | 1 (a failed run is stored as failed; the next run is the retry) | `harvest:<org>:parity` | 0 |
 | `harvest_mirror_cutover` | server, PR 9 | 1, n/a | `harvest:<org>:cutover` | 10 |
 
 Sweeps run with one attempt because the next firing is the retry. The three Harvest kinds share the
@@ -148,11 +148,12 @@ both take the importer's lock for the organization.
 ```json
 {"version": 1, "payload": {"kind": "harvest_mirror_pass", "value": {"scope": "incremental"}}}
 {"version": 1, "payload": {"kind": "harvest_mirror_reconcile", "value": {}}}
-{"version": 1, "payload": {"kind": "harvest_parity_check", "value": {"months": "nightly"}}}
+{"version": 1, "payload": {"authority_id": "018f…", "months": "nightly"}}
 ```
 
 `scope` is `incremental` or `full`; `months` is `nightly` (current and three previous, plus the
-rotation) or `all`.
+rotation) or `all`. The parity payload is a plain struct, not a tagged enum: its kind is the job's
+`kind`, and `authority_id` is the administrator whose authority the run reads Horae with.
 
 ### Reports
 
@@ -173,7 +174,11 @@ paused and did nothing.
 - Without an invoice mark, entries are read in full; the invoice mark is stored once that read has
   paged through every entry, whatever its record errors (they stay behind the entry mark), and only
   if no invoice errored.
-- A pause takes effect at the next pass: a pass already running finishes its steps. A reconciliation's report counts
-  removed, archived and kept records per entity. A parity job's report is the run's counts and its run
-  id. All stay under the existing 16 KiB report budget; detail goes to the error chunks (pass,
-  reconciliation) or to `harvest_parity_findings`.
+- A pause takes effect at the next pass: a pass already running finishes its steps.
+
+The pass report's `operations` counts the replays of PR 11 (`equal`, `different`, `refused`,
+`skipped`, `errored` for transient failures that failed again after one retry, and `not_replayed`
+past the per-pass cap, which counts only replays that ran the operation). A reconciliation's report
+counts removed, archived and kept records per entity. A parity job's report is the run's
+`ParityRunSummary`. All stay under the existing 16 KiB report budget; detail goes to the error
+chunks (pass, reconciliation), to `harvest_operation_replays` or to `harvest_parity_findings`.

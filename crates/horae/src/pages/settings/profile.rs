@@ -4,6 +4,7 @@ use crate::components::form::{FormGroup, Input};
 use crate::components::page_header::PageHeader;
 use crate::components::select_field::SelectField;
 use crate::components::session::use_session;
+use crate::components::toast::use_toast;
 use crate::models::user::{CurrentUser, ProfileOptions, profile_name_is_valid};
 use crate::server_fns;
 
@@ -40,7 +41,7 @@ fn ProfileForm(
     let mut error = use_signal(|| None::<String>);
     // The id of the control a refused save names, so only it is marked invalid.
     let mut invalid = use_signal(|| None::<&'static str>);
-    let mut saved = use_signal(|| false);
+    let toasts = use_toast();
     // The server trims the name, so stray spaces alone are no change.
     let changed = name.read().trim() != me.name || *zone.read() != saved_zone;
     let error_for =
@@ -65,14 +66,8 @@ fn ProfileForm(
     ))
     .chain(zones.into_iter().map(|zone| (zone.clone(), zone)))
     .collect();
-    let edit_name = use_callback(move |e: FormEvent| {
-        name.set(e.value());
-        saved.set(false);
-    });
-    let pick_zone = use_callback(move |value: String| {
-        zone.set(value);
-        saved.set(false);
-    });
+    let edit_name = use_callback(move |e: FormEvent| name.set(e.value()));
+    let pick_zone = use_callback(move |value: String| zone.set(value));
 
     let save = move |_| {
         if *saving.peek() {
@@ -81,14 +76,13 @@ fn ProfileForm(
         saving.set(true);
         error.set(None);
         invalid.set(None);
-        saved.set(false);
         let (new_name, new_zone) = (name(), zone());
         let name_is_valid = profile_name_is_valid(new_name.trim());
         spawn(async move {
             let new_zone = (!new_zone.is_empty()).then_some(new_zone);
             match server_fns::update_own_profile(new_name, new_zone).await {
                 Ok(()) => {
-                    saved.set(true);
+                    toasts.success(tr.settings_profile_saved());
                     session.refresh();
                 }
                 Err(ServerFnError::ServerError {
@@ -145,9 +139,6 @@ fn ProfileForm(
             p { id: "profile-error", class: "alert alert-danger", role: "alert", "{message}" }
         }
         div { class: "flex flex-wrap items-center justify-end gap-2",
-            if saved() && !changed {
-                span { class: "text-sm text-success", role: "status", {tr.settings_profile_saved()} }
-            }
             button { id: "profile-cancel", r#type: "button", class: "btn btn-secondary", disabled: !changed || saving(),
                 onclick: reset, {tr.settings_profile_cancel()}
             }

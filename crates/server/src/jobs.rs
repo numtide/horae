@@ -802,6 +802,9 @@ fn registry(state: &AppState) -> Registry {
         .register(ImportJob {
             state: state.clone(),
             kind: "harvest_csv_import",
+        })
+        .register(crate::parity::ParityJob {
+            state: state.clone(),
         });
     #[cfg(test)]
     registry.register(ImportJob {
