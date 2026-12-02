@@ -30,6 +30,9 @@ pub mod confirm_dialog;
 pub mod controls;
 #[path = "../src/components/date_picker.rs"]
 pub mod date_picker;
+#[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
 #[path = "../src/components/filter_bar.rs"]
 pub mod filter_bar;
 #[path = "../src/components/form.rs"]
@@ -62,9 +65,9 @@ pub mod toast;
 pub mod today;
 mod components {
     pub use super::{
-        avatar, badge, button, confirm_dialog, controls, filter_bar, form, icons, menu, modal,
-        page_header, period_nav, permission_description, screen_state, select_field, session,
-        table, toast, today,
+        avatar, badge, button, confirm_dialog, controls, debounce, filter_bar, form, icons, menu,
+        modal, page_header, period_nav, permission_description, screen_state, select_field,
+        session, table, toast, today,
     };
 }
 pub use horae_types::{
@@ -406,11 +409,12 @@ fn app(probe: Probe) -> Element {
     });
     let histories = probe.histories.clone();
     let view_history = use_callback(move |person: Uuid| histories.borrow_mut().push(person));
+    toast::use_toast_provider();
     if probe.page_access.is_some() {
         return rsx! { PeoplePageHost {} };
     }
     if let Some(can_edit_permissions) = probe.directory {
-        return rsx! { people::PeopleDirectory {
+        return rsx! { toast::ToastStack {} people::PeopleDirectory {
             can_edit_permissions, can_manage_people: probe.manage_people,
             first_day: chrono::Weekday::Mon, today: TODAY,
             on_saved: move |changed| probe.saved.borrow_mut().push(changed),

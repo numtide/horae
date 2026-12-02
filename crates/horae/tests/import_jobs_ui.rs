@@ -81,12 +81,19 @@ pub mod card;
 #[path = "../src/components/confirm_dialog.rs"]
 pub mod confirm_dialog;
 #[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
+#[allow(dead_code)]
 #[path = "../src/components/table.rs"]
 pub mod table;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 
 mod components {
     pub use crate::{
-        back_link, badge, card, confirm_dialog, icons, menu, page_header, screen_state, table,
+        back_link, badge, card, confirm_dialog, debounce, icons, menu, page_header, screen_state,
+        table, toast,
     };
 }
 

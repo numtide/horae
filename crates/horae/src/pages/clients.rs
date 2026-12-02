@@ -10,7 +10,7 @@ use crate::components::menu::{Menu, MenuDivider, MenuItem, RowActions};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading, NoAccess};
 use crate::components::session::use_session;
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::toast::{ToastId, ToastSpec, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::route::Route;
 use crate::server_fns;
@@ -136,26 +136,22 @@ pub fn ClientList(filter: ClientFilter) -> Element {
 
     // `Some(id)` while editing an existing client, `None` while creating.
     let mut editing_id = use_signal(|| None::<Uuid>);
-    let mut action_error = use_signal(|| None::<String>);
-    let mut archiving = use_signal(|| None::<status::ArchiveTarget>);
-    // The client whose archive is in flight, shared with the confirmation.
-    let archive_pending = use_signal(|| None::<Uuid>);
+    let mut action_error = use_signal(|| None::<status::StatusError>);
+    // The client whose archive is in flight; one at a time.
+    let mut archive_pending = use_signal(|| None::<Uuid>);
     // Clients whose restore is in flight; each control ignores its own repeats.
     let mut restoring = use_signal(BTreeSet::<Uuid>::new);
-    let mut saved = use_signal(|| None::<String>);
+    let toasts = use_toast();
+    // The clients each archive toast's Undo restores.
+    let mut archived = use_signal(Vec::<(ToastId, Uuid, String)>::new);
     // The opener to refocus after a save's reload; see `restore_opener_focus`.
     let mut refocus = use_signal(|| None::<String>);
 
     let binding = use_signal(|| None::<Binding>);
     let mut clients = use_resource(move || async move {
-        // An editor or idle confirmation opened under the previous authority must
-        // not survive a refresh. An archive already in flight keeps its
-        // confirmation through an ordinary refresh; the settled result decides.
+        // An editor opened under the previous authority must not survive a refresh.
         editing_id.set(None);
         show_form.set(false);
-        if archive_pending.peek().is_none() {
-            archiving.set(None);
-        }
         let overview = server_fns::client_overview(*binding.peek()).await?;
         bind(binding, overview.requester)?;
         Ok::<_, ServerFnError>(overview)
@@ -167,11 +163,11 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             return;
         }
         let managed = matches!(&*clients.peek(), Some(Ok(overview)) if overview.can_manage);
-        // A notice or confirmation names a client of the bound account; a failed,
-        // denied or rebound reload must not keep it, even while it is pending.
+        // Undo needs the authority to manage clients; a failed, denied or
+        // rebound reload takes it off the toasts this page raised.
         if !managed {
-            saved.set(None);
-            archiving.set(None);
+            toasts.drop_actions();
+            archived.write().clear();
         }
         // One-shot: a failed, denied or rebound reload consumes it without focusing.
         if let Some(opener) = refocus.take()
@@ -240,28 +236,69 @@ pub fn ClientList(filter: ClientFilter) -> Element {
         editing_id.set(Some(id));
         show_form.set(true);
     });
-    // One archive request at a time, even after its confirmation was closed by
-    // a failed reload.
-    let on_archive = use_callback(move |target: status::ArchiveTarget| {
-        if archive_pending.peek().is_none() {
-            archiving.set(Some(target));
-        }
-    });
-    let on_restore = use_callback(move |(id, name): (Uuid, String)| {
+    // Restores a client from its row, or from the Undo of the toast that
+    // confirmed its archive, which then confirms the restore instead.
+    let mut restore = move |id: Uuid, name: String, toast: Option<ToastId>| {
         if !restoring.write().insert(id) {
             return;
         }
+        let before = toast.and_then(|toast| toasts.begin(toast));
         spawn(async move {
             let result = server_fns::set_client_active(id.to_string(), true).await;
             restoring.write().remove(&id);
-            match result {
-                Ok(_) => {
+            match (result, toast) {
+                (Ok(_), toast) => {
                     action_error.set(None);
-                    saved.set(Some(tr.clients_restored_toast(&name)));
+                    let done = ToastSpec::success(tr.clients_restored_toast(&name));
+                    match toast {
+                        Some(toast) => {
+                            archived.write().retain(|(t, ..)| *t != toast);
+                            toasts.update(toast, done)
+                        }
+                        None => toasts.show(done),
+                    };
                     refocus.set(Some(actions_trigger(id)));
                     clients.restart();
                 }
-                Err(error) => action_error.set(Some(error.to_string())),
+                (Err(error), Some(toast)) => {
+                    let shown = toasts.fail(toast, before, tr.toast_undo_failed(error.to_string()));
+                    for entry in archived.write().iter_mut().filter(|(t, ..)| *t == toast) {
+                        entry.0 = shown;
+                    }
+                }
+                (Err(error), None) => action_error.set(Some(status::StatusError::new(id, error))),
+            }
+        });
+    };
+    let on_restore = use_callback(move |(id, name): (Uuid, String)| restore(id, name, None));
+    let undo_archive = use_callback(move |toast: ToastId| {
+        let found = archived.peek().iter().find(|(t, ..)| *t == toast).cloned();
+        if let Some((_, id, name)) = found {
+            restore(id, name, Some(toast));
+        }
+    });
+    // Archiving one client carries no other record, so it applies at once and
+    // its toast offers Undo. One archive request at a time.
+    let on_archive = use_callback(move |client: status::ArchiveTarget| {
+        if archive_pending.peek().is_some() {
+            return;
+        }
+        archive_pending.set(Some(client.id));
+        action_error.set(None);
+        spawn(async move {
+            let result = server_fns::set_client_active(client.id.to_string(), false).await;
+            archive_pending.set(None);
+            match result {
+                Ok(_) => {
+                    let toast = toasts.show(
+                        ToastSpec::success(tr.clients_archived_toast(&client.name))
+                            .with_action(tr.toast_undo(), undo_archive),
+                    );
+                    archived.write().push((toast, client.id, client.name));
+                    refocus.set(Some(actions_trigger(client.id)));
+                    clients.restart();
+                }
+                Err(error) => action_error.set(Some(status::StatusError::new(client.id, error))),
             }
         });
     });
@@ -313,7 +350,12 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             form::ClientEditor { open: show_form() && can_manage, client_id: editing_id(), focus_fallback: "clients-heading",
                 on_dismiss: move |_| reset_form(),
                 on_saved: move |_| {
-                    refocus.set(Some(match *editing_id.peek() {
+                    let editing = *editing_id.peek();
+                    toasts.success(match editing {
+                        Some(_) => tr.clients_saved_toast(),
+                        None => tr.clients_created_toast(),
+                    });
+                    refocus.set(Some(match editing {
                         Some(id) => actions_trigger(id),
                         None => "clients-new".to_owned(),
                     }));
@@ -322,23 +364,8 @@ pub fn ClientList(filter: ClientFilter) -> Element {
                 },
             }
 
-            status::ArchiveDialog { target: archiving, pending: archive_pending, focus_fallback: "clients-heading",
-                on_archived: move |client: status::ArchiveTarget| {
-                    action_error.set(None);
-                    saved.set(Some(tr.clients_archived_toast(&client.name)));
-                    refocus.set(Some(actions_trigger(client.id)));
-                    clients.restart();
-                },
-            }
-            ToastContainer {
-                // Only beside the settled, bound list it describes.
-                if let (true, Some(message)) = (can_manage, saved()) {
-                    Toast { message, variant: "success", dismissible: true, ondismiss: move |_| saved.set(None) }
-                }
-            }
-
-            if let Some(message) = action_error() {
-                div { class: "alert alert-danger", role: "alert", "Could not change client status: {message}" }
+            if let Some(error) = action_error() {
+                status::StatusAlert { error }
             }
 
             // A failed list stays up, its retry disabled, while the retry runs.

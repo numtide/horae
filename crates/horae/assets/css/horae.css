@@ -161,7 +161,20 @@
   --width-ts-remove: 2.75rem;
   --width-assignment-picker: 16.25rem;
   --width-milestone-amount: 8.75rem;
-  --width-toast: 280px;
+  --width-toast-max: 32rem;
+  --space-toast: 1.75rem;   /* the toast stack's distance from the bottom edge */
+  /* The toast is the same black panel in both themes (Toast.dc.html). */
+  --toast-bg: #000000;
+  --toast-border: #322E26;
+  --toast-text: #EFEAE0;
+  --toast-muted: #8F8676;
+  --toast-action: #4FB79A;
+  --toast-action-hover: #6ECAB0;
+  --toast-success: #4FB79A;
+  --toast-info: #A29C8D;
+  --toast-warning: #E0B45F;
+  --toast-error: #EC8683;
+  --shadow-toast: 0 24px 60px -18px rgba(0, 0, 0, 0.8);
   --height-form-control: 2.75rem;
   --line-height-copy: 1.55;
 
@@ -1498,31 +1511,43 @@ tbody tr.table-state td { padding: 0; }
 .chip-danger  { background: var(--color-danger-bg);  border-color: var(--color-danger-line);  color: var(--color-danger-fg); }
 .chip-info    { background: var(--color-primary-bg); border-color: var(--color-primary-border); color: var(--color-primary-light); }
 
-/* Toasts */
+/* Toasts (Toast.dc.html): a black panel at the bottom centre in both themes,
+   so its colours are fixed rather than themed. The message wraps instead of
+   truncating. The newest toast sits at the bottom, nearest the edge. */
 .toast-container {
-  position: fixed; bottom: var(--space-6); right: var(--space-6);
-  min-width: min(var(--width-toast), calc(100% - var(--space-6) - var(--space-6)));
-  max-width: calc(100% - var(--space-6) - var(--space-6));
-  display: flex; flex-direction: column; gap: var(--space-2); z-index: 1000;
+  position: fixed; left: 50%; bottom: var(--space-toast); z-index: 1000; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-2);
+  width: max-content; max-width: min(var(--width-toast-max), calc(100vw - 2 * var(--space-4)));
+  pointer-events: none;
 }
+.toast-container > * { max-width: 100%; pointer-events: auto; }
 .toast {
-  display: flex; align-items: center; gap: var(--space-3);
-  min-width: min(var(--width-toast), 100%); max-width: 100%; padding: var(--space-3) var(--space-4);
-  background: var(--color-bg); border: 1px solid var(--color-border);
-  border-left: 3px solid var(--color-text-muted);
-  border-radius: var(--radius-lg); box-shadow: var(--shadow-menu);
-  font-size: var(--font-size-sm); color: var(--color-text);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--toast-bg); border: 1px solid var(--toast-border);
+  border-radius: var(--radius-icon); box-shadow: var(--shadow-toast);
+  font-size: var(--font-size-sm); color: var(--toast-text);
 }
-.toast.success { border-left-color: var(--color-success); }
-.toast.danger { border-left-color: var(--color-danger); }
-.toast.warning { border-left-color: var(--color-warning); }
-.toast.info { border-left-color: var(--color-primary); }
-.toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.toast-close {
-  background: none; border: none; cursor: pointer; padding: 0 var(--space-1);
-  color: var(--color-text-muted); font-size: 18px; line-height: 1;
+.toast-icon { display: inline-flex; flex: none; }
+.toast-icon svg, .toast-close svg { width: 16px; height: 16px; }
+.toast-success .toast-icon { color: var(--toast-success); }
+.toast-info .toast-icon { color: var(--toast-info); }
+.toast-warning .toast-icon { color: var(--toast-warning); }
+.toast-error .toast-icon { color: var(--toast-error); }
+/* At least about a word wide: on a narrow screen with large text the action and
+   close button wrap onto a second line (pushed right) instead of squeezing it. */
+.toast-msg { flex: 1 1 0; min-width: min(5em, 100%); overflow-wrap: anywhere; line-height: var(--line-height-copy); }
+.toast-msg + .toast-action, .toast-msg + .toast-close { margin-left: auto; }
+.toast-action, .toast-close {
+  flex: none; background: none; border: none; padding: 0; cursor: pointer;
+  font: inherit; border-radius: var(--radius-sm);
 }
-.toast-close:hover { color: var(--color-text); }
+.toast-action { font-weight: 600; color: var(--toast-action); white-space: nowrap; }
+.toast-action:hover { color: var(--toast-action-hover); }
+.toast-action.is-disabled { opacity: 0.6; cursor: progress; }
+.toast-close { display: inline-flex; margin-left: var(--space-1); color: var(--toast-muted); }
+.toast-close:hover { color: var(--toast-text); }
+.toast-action:focus-visible, .toast-close:focus-visible { outline: none; box-shadow: var(--ring); }
 
 /* ── Kit additions ─────────────────────────────────────────────────────────
    Components the design kit specifies that the app now provides. Token-driven;
