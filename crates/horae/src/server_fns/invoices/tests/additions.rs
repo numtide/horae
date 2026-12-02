@@ -743,10 +743,18 @@ async fn archiving_ends_a_monthly_fee_schedule_on_the_archive_date(pool: PgPool)
     .execute(&pool)
     .await
     .unwrap();
-    let today = sqlx::query_scalar!(r#"SELECT current_date AS "today!: chrono::NaiveDate""#)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
+    // Archive dates are read in the organization's zone, 13 hours ahead of
+    // UTC at the end of March 2026.
+    sqlx::query!(
+        "UPDATE organizations SET timezone = 'Pacific/Auckland' WHERE id = $1",
+        ids.org_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read = begin_read(&pool, ids.org_id, ids.user_id).await.unwrap();
+    let today = read.actor.organization().unwrap().today();
+    read.finish(Ok(())).await.unwrap();
     // Every month from January to this one is due on its first day.
     let months = (today.year() - 2026) * 12 + today.month() as i32;
     let active = i64::from(months) * 1000;
@@ -756,7 +764,8 @@ async fn archiving_ends_a_monthly_fee_schedule_on_the_archive_date(pool: PgPool)
         active
     );
 
-    // Archived on 10 March: January to March are still owed, nothing after.
+    // Archived at 09:00 on 1 April in Auckland, still 31 March in UTC: the
+    // fee due that morning is owed, nothing after.
     sqlx::query!(
         "UPDATE projects SET active = false WHERE id = $1",
         ids.project_id
@@ -765,16 +774,16 @@ async fn archiving_ends_a_monthly_fee_schedule_on_the_archive_date(pool: PgPool)
     .await
     .unwrap();
     sqlx::query!(
-        "UPDATE projects SET archived_at = '2026-03-10T12:00:00Z' WHERE id = $1 AND archived_at IS NOT NULL",
+        "UPDATE projects SET archived_at = '2026-03-31T20:00:00Z' WHERE id = $1 AND archived_at IS NOT NULL",
         ids.project_id
     )
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(previewed_fees(&pool, &ids, today).await, 3000);
+    assert_eq!(previewed_fees(&pool, &ids, today).await, 4000);
     assert_eq!(
         uninvoiced(&pool, &ids).await.unwrap()[0].fees[0].cents,
-        3000
+        4000
     );
 
     // Restoring the project runs the schedule as if it had never been archived.

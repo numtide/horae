@@ -245,11 +245,12 @@ async fn scheduled_fees(
                 FeeProject,
                 r#"SELECT p.id, p.name, p.currency,
                   COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) as "starts_on!: NaiveDate",
-                  LEAST(p.ends_on, (p.archived_at AT TIME ZONE 'UTC')::date,
-                        (c.archived_at AT TIME ZONE 'UTC')::date) as "ends_on: NaiveDate",
+                  LEAST(p.ends_on, (p.archived_at AT TIME ZONE o.timezone)::date,
+                        (c.archived_at AT TIME ZONE o.timezone)::date) as "ends_on: NaiveDate",
                   s.fee_mode as "fee_mode!", s.fee_amount_cents, s.monthly_day
            FROM projects p JOIN project_settings s ON s.project_id = p.id
            JOIN clients c ON c.id = p.client_id
+           JOIN organizations o ON o.id = p.org_id
            WHERE p.org_id = $1 AND p.client_id = $2 AND p.project_type = 'fixed_fee'
              AND s.fee_mode IS NOT NULL
              AND ($3::uuid[] IS NULL OR p.id = ANY($3))
