@@ -739,7 +739,7 @@ harvest-billing-conflicts-more = { $count ->
 ## Importers: parity
 
 harvest-parity-title = Parity with Harvest
-harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it.
+harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it. Changes the mirror replayed through { -brand }'s own rules count the first time.
 harvest-parity-not-ready = Run a full import first: the check compares Horae with what it imported.
 harvest-parity-run = Run parity check
 harvest-parity-starting = Starting…
