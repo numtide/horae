@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT d.kind, d.user_id, u.name AS person_name, d.project_id, p.name AS \"project_name?\",\n                  d.harvest_value, d.horae_value, d.seen_at AS \"seen_at: DateTime<Utc>\"\n             FROM harvest_mirror_differences d\n             JOIN users u ON u.id = d.user_id\n             LEFT JOIN projects p ON p.id = d.project_id\n            WHERE d.org_id = $1\n            ORDER BY d.kind, u.name, p.name",
+  "query": "SELECT d.kind, d.user_id, u.name AS \"person_name?\", d.project_id, p.name AS \"project_name?\",\n                  d.harvest_value, d.horae_value, d.seen_at AS \"seen_at: DateTime<Utc>\"\n             FROM harvest_mirror_differences d\n             LEFT JOIN users u ON u.id = d.user_id\n             LEFT JOIN projects p ON p.id = d.project_id\n            WHERE d.org_id = $1\n            ORDER BY d.kind, u.name, p.name",
   "describe": {
     "columns": [
       {
@@ -15,7 +15,7 @@
       },
       {
         "ordinal": 2,
-        "name": "person_name",
+        "name": "person_name?",
         "type_info": "Text"
       },
       {
@@ -51,7 +51,7 @@
     },
     "nullable": [
       false,
-      false,
+      true,
       false,
       true,
       false,
@@ -60,5 +60,5 @@
       false
     ]
   },
-  "hash": "d861f212ede5086e563693b1bb0bdc66ab06fcbe30c00eea5bc9a622b34b2c92"
+  "hash": "64c9ff75ae22ec248432b78f190a2d13b3e7ff3d17a0ed1a076d4e2dd19e4583"
 }

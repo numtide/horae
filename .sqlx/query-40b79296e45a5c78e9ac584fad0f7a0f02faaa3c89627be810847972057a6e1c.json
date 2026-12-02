@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT report_visibility, include_nonbillable, budget_scope, alert_enabled,\n                terms_days, creator_id FROM project_settings WHERE project_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "report_visibility",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "include_nonbillable",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "budget_scope",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "alert_enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "terms_days",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 5,
+        "name": "creator_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "40b79296e45a5c78e9ac584fad0f7a0f02faaa3c89627be810847972057a6e1c"
+}

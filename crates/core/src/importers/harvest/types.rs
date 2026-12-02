@@ -536,6 +536,11 @@ pub struct ImportReport {
     /// API runs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_scan: Option<EntryScan>,
+    /// The connected Harvest user is not an administrator. Harvest then
+    /// lists only some project and task assignments, so memberships and
+    /// rates may be incomplete. API runs only.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub limited_access: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error_archive: Option<ErrorArchive>,
 }
@@ -578,6 +583,8 @@ struct ImportReportWire {
     invoices_removed: Vec<String>,
     #[serde(default)]
     invoice_scan: Option<EntryScan>,
+    #[serde(default)]
+    limited_access: bool,
     error_archive: Option<ErrorArchive>,
 }
 
@@ -613,6 +620,7 @@ impl TryFrom<ImportReportWire> for ImportReport {
             invoices_voided_drafts: wire.invoices_voided_drafts,
             invoices_removed: wire.invoices_removed,
             invoice_scan: wire.invoice_scan,
+            limited_access: wire.limited_access,
             error_archive: wire.error_archive,
         };
         if !report.reconciles() {
@@ -640,6 +648,7 @@ impl ImportReport {
             invoices_voided_drafts: 0,
             invoices_removed: Vec::new(),
             invoice_scan: None,
+            limited_access: false,
             error_archive: None,
         }
     }

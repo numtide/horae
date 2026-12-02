@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id, harvest_value, horae_value FROM harvest_mirror_differences\n          WHERE org_id = $1 AND kind = 'active'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "harvest_value",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "horae_value",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "49876b6a663d987a8ef95b281a04c9d073321d752eb143747e9d445faa3aa806"
+}

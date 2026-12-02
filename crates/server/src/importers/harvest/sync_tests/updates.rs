@@ -46,7 +46,7 @@ async fn sync_pages(
             "projects" => json!([{"id":2,"name":"Project","client":{"id":1}}]),
             "tasks" => json!([{"id":3,"name":"Task"}]),
             "users" => json!([{"id":4,"email":"known@example.com"}]),
-            "invoices" => json!([]),
+            "task_assignments" | "user_assignments" | "invoices" => json!([]),
             "time_entries" => {
                 let page: usize = url
                     .query_pairs()

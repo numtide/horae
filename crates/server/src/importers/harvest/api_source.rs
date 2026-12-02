@@ -25,7 +25,13 @@ pub struct HarvestData {
     pub clients: Vec<ApiClient>,
     pub projects: Vec<ApiProject>,
     pub tasks: Vec<ApiTask>,
+    /// Absent from checkpoints saved before task assignments were imported.
+    #[serde(default)]
+    pub task_assignments: Vec<ApiTaskAssignment>,
     pub users: Vec<ApiUser>,
+    /// Absent from checkpoints saved before assignments were imported.
+    #[serde(default)]
+    pub user_assignments: Vec<ApiUserAssignment>,
     /// Absent from checkpoints saved before invoices were imported.
     #[serde(default)]
     pub invoices: Vec<ApiInvoice>,

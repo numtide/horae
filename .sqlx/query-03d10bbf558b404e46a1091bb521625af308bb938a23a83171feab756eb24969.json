@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT ps.rate_mode AS \"rate_mode?\", p.rate_cents,\n                  CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END AS \"currency!\"\n             FROM projects p JOIN clients c ON c.id = p.client_id\n             LEFT JOIN project_settings ps ON ps.project_id = p.id\n            WHERE p.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "rate_mode?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "rate_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "currency!",
+        "type_info": "Bpchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "03d10bbf558b404e46a1091bb521625af308bb938a23a83171feab756eb24969"
+}

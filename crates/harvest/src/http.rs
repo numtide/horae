@@ -121,6 +121,21 @@ impl ApiHttp {
         self.limiters.account(account).clock_skew_secs()
     }
 
+    /// The roles of the Harvest user the connection acts as, from
+    /// `GET /users/me`: `administrator`, `manager` or `member`, plus finer
+    /// manager permissions.
+    pub fn access_roles(&mut self, access: &str, account: &str) -> anyhow::Result<Vec<String>> {
+        #[derive(Deserialize)]
+        struct Me {
+            #[serde(default)]
+            access_roles: Vec<String>,
+        }
+        let url = self.base.join("users/me")?;
+        let body = self.get(&url, access, account, &|| false)?;
+        let me: Me = serde_json::from_slice(&body).context("invalid Harvest user JSON")?;
+        Ok(me.access_roles)
+    }
+
     pub fn pages<T: DeserializeOwned>(
         &mut self,
         access: &str,
