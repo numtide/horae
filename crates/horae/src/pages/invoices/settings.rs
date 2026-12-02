@@ -12,6 +12,7 @@ use crate::components::controls::Radio;
 use crate::components::form::{FormGroup, Input, Textarea};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{LoadError, Loading};
+use crate::components::toast::use_toast;
 use crate::i18n::{Tr, use_tr};
 use crate::models::own_permissions::OwnPermissions;
 use crate::models::{OrgBranding, branding_value_error};
@@ -268,7 +269,7 @@ fn SettingsCard(card: Card, saved: Signal<OrgBranding>, draft: Signal<OrgBrandin
     let tr = use_tr();
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut notice = use_signal(|| false);
+    let toasts = use_toast();
     let mut invalid = use_signal(|| None::<(&'static str, String)>);
     let heading = format!("{}-title", card.fields()[0].id);
 
@@ -277,7 +278,6 @@ fn SettingsCard(card: Card, saved: Signal<OrgBranding>, draft: Signal<OrgBrandin
         if busy() {
             return;
         }
-        notice.set(false);
         error.set(None);
         invalid.set(card.first_error(tr, &draft.peek()));
         if invalid.peek().is_some() {
@@ -295,7 +295,7 @@ fn SettingsCard(card: Card, saved: Signal<OrgBranding>, draft: Signal<OrgBrandin
                     }
                     draft.set(current);
                     saved.set(stored);
-                    notice.set(true);
+                    toasts.success(tr.invoices_settings_saved());
                 }
                 // A conflict keeps the draft; the message says how to recover.
                 Err(failure) => error.set(Some(message_of(failure))),
@@ -318,7 +318,6 @@ fn SettingsCard(card: Card, saved: Signal<OrgBranding>, draft: Signal<OrgBrandin
                         let message = invalid().filter(|(id, _)| *id == field.id).map(|(_, message)| message);
                         let error_id = message.as_ref().map(|_| format!("{}-error", field.id));
                         let edit = move |event: FormEvent| {
-                            notice.set(false);
                             if invalid.peek().as_ref().is_some_and(|(id, _)| *id == field.id) {
                                 invalid.set(None);
                             }
@@ -342,9 +341,6 @@ fn SettingsCard(card: Card, saved: Signal<OrgBranding>, draft: Signal<OrgBrandin
             div { class: "flex flex-wrap items-center gap-3",
                 button { r#type: "submit", class: "btn btn-primary", disabled: busy(),
                     if busy() { {tr.invoices_settings_saving()} } else { {card.save_label(tr)} }
-                }
-                p { class: "text-sm text-secondary m-0", role: "status",
-                    if notice() { {tr.invoices_settings_saved()} }
                 }
             }
         }
@@ -390,14 +386,13 @@ fn RoundingForm(initial: RoundingMethod) -> Element {
     let mut choice = use_signal(|| initial);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
-    let mut notice = use_signal(|| false);
+    let toasts = use_toast();
 
     let save = move |event: FormEvent| {
         event.prevent_default();
         if busy() {
             return;
         }
-        notice.set(false);
         error.set(None);
         busy.set(true);
         let method = *choice.peek();
@@ -405,7 +400,7 @@ fn RoundingForm(initial: RoundingMethod) -> Element {
             match server_fns::set_invoice_rounding(method).await {
                 Ok(stored) => {
                     choice.set(stored);
-                    notice.set(true);
+                    toasts.success(tr.invoices_settings_saved());
                 }
                 Err(failure) => error.set(Some(message_of(failure))),
             }
@@ -424,7 +419,7 @@ fn RoundingForm(initial: RoundingMethod) -> Element {
                 div { class: "flex flex-col gap-2 mb-4", role: "radiogroup",
                     aria_labelledby: "inv-settings-rounding-title",
                     for method in [RoundingMethod::HalfUp, RoundingMethod::Down, RoundingMethod::Up] {
-                        RoundingChoice { key: "{method}", method, choice, notice }
+                        RoundingChoice { key: "{method}", method, choice }
                     }
                 }
             }
@@ -432,26 +427,16 @@ fn RoundingForm(initial: RoundingMethod) -> Element {
                 button { r#type: "submit", class: "btn btn-primary", disabled: busy(),
                     if busy() { {tr.invoices_settings_saving()} } else { {tr.invoices_settings_save_rounding()} }
                 }
-                p { class: "text-sm text-secondary m-0", role: "status",
-                    if notice() { {tr.invoices_settings_saved()} }
-                }
             }
         }
     }
 }
 
 #[component]
-fn RoundingChoice(
-    method: RoundingMethod,
-    choice: Signal<RoundingMethod>,
-    notice: Signal<bool>,
-) -> Element {
+fn RoundingChoice(method: RoundingMethod, choice: Signal<RoundingMethod>) -> Element {
     let tr = use_tr();
-    let (mut choice, mut notice) = (choice, notice);
-    let choose = use_callback(move |_: MouseEvent| {
-        notice.set(false);
-        choice.set(method);
-    });
+    let mut choice = choice;
+    let choose = use_callback(move |_: MouseEvent| choice.set(method));
     let (label, hint) = rounding_label(tr, method);
     rsx! {
         Radio { id: "inv-settings-rounding-{method}", selected: choice() == method, label, hint, onclick: choose }

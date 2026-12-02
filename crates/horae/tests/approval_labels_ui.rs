@@ -25,6 +25,9 @@ pub mod avatar;
 pub mod badge;
 #[path = "../src/components/controls.rs"]
 pub mod controls;
+#[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
 #[path = "../src/components/filter_bar.rs"]
 pub mod filter_bar;
 #[allow(dead_code)]
@@ -41,12 +44,15 @@ pub mod screen_state;
 pub mod session;
 #[path = "../src/components/table.rs"]
 pub mod table;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 #[path = "../src/components/today.rs"]
 pub mod today;
 mod components {
     pub use super::{
-        avatar, badge, controls, filter_bar, icons, page_header, screen_state, session, table,
-        today,
+        avatar, badge, controls, debounce, filter_bar, icons, page_header, screen_state, session,
+        table, toast, today,
     };
 }
 mod models {
@@ -104,11 +110,14 @@ fn app(probe: Probe) -> Element {
     use_context_provider(|| probe);
     // AppLayout provides the session above every page.
     session::use_session_provider()?;
+    // And the toast stack that confirms an approval.
+    toast::use_toast_provider();
     rsx! {
         HistoryProvider {
             history: move |_| Rc::new(MemoryHistory::with_initial_path(path.clone())) as Rc<dyn History>,
             Router::<route::Route> {}
         }
+        toast::ToastStack {}
     }
 }
 
@@ -602,7 +611,7 @@ async fn a_failed_permission_read_leaves_the_decision_to_the_server() {
 
 // T-U9
 #[tokio::test]
-async fn bulk_approval_reports_the_servers_count_for_its_week_only() {
+async fn bulk_approval_confirms_the_servers_count_in_a_toast() {
     dioxus::html::set_event_converter(Box::new(dioxus_html::SerializedHtmlEventConverter));
     let probe = Probe {
         approved: Some(2),
@@ -611,9 +620,14 @@ async fn bulk_approval_reports_the_servers_count_for_its_week_only() {
     let (mut dom, _) = render(&probe);
     let bulk = by_id(&dom, "approvals-approve-all");
     click(&mut dom, bulk);
-    assert!(html(&dom).contains("Approved 2 of 3 timesheets"));
-    go_to(&mut dom, &probe, "2026-09-28");
-    assert!(!html(&dom).contains("Approved 2 of 3 timesheets"));
+    let page = html(&dom);
+    let toast = page
+        .split("class=\"toast ")
+        .nth(1)
+        .expect("a toast confirms the approval");
+    assert!(toast.contains("role=\"status\""), "{page}");
+    assert!(toast.contains("Approved 2 of 3 timesheets"), "{page}");
+    assert!(!page.contains("alert-success"), "{page}");
 }
 
 pub mod server_fns {

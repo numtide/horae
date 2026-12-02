@@ -178,7 +178,7 @@ Status:
 | `Avatar` | `avatar.rs` | Data display | in use (3, plus the sidebar) |
 | `Chip` | `avatar.rs` | Data display | kept, not yet used (0 calls; New Project's tag chips are hand-written) |
 | `BulkBar` | `table.rs` | Data display | kept, not yet used (the gallery; Tasks and Projects adopt it) |
-| `Toast`, `ToastContainer` | `toast.rs` | Feedback | in use (3 pages, each with its own container); one container in `AppLayout` and the new look in PR-9 |
+| `Toast`, `ToastStack`, `use_toast()` | `toast.rs` | Feedback | in use: one stack in `AppLayout`, raised by every screen through `use_toast()` |
 | `NoTrackingHint` | `no_tracking.rs` | Feedback | in use (Timesheet, `TimerWidget`) |
 | `EmptyState`, `ErrorState`, `LoadError`, `Loading`, `Skeleton` | `screen_state.rs` | Feedback | in use (`Skeleton` in the Invoices screens, People and the audit log) |
 | `Modal`, `ModalHeader`, `ModalBody`, `ModalActions` | `modal.rs` | Overlays | in use (10 dialogs) |
@@ -252,7 +252,7 @@ Status:
 
 #### Feedback
 
-- `Toast` and `ToastContainer` (`toast.rs`) confirm a completed action: a `role=status` notice with an optional action ("Undo") and close button, inside a fixed stack. Today each page renders its own container; PR-9 moves the single container into `AppLayout` and gives the toast its bottom-centre look. Props of `Toast`: `message`, `variant` (`success`, `danger`, `warning`, `info` or empty), `icon`, `dismissible`, `ondismiss`, `action_label`, `action_busy`, `onaction`. See [Toast](#toast-srccomponentstoastrs).
+- `Toast`, `ToastStack` and `use_toast()` (`toast.rs`) confirm a completed action. `AppLayout` owns the one stack (`use_toast_provider` and `ToastStack`); a page calls `use_toast()` and raises `toasts.success(message)`, or `toasts.show(ToastSpec)` for an action such as Undo, then changes that toast with `update`, `edit` or `set_busy`. `Toast` is only the drawing (props: `message`, `kind`, `role`, `action_label`, `action_busy`, `onaction`, `ondismiss`), used by the stack and the gallery. See [Toast](#toast-srccomponentstoastrs).
 - `NoTrackingHint` (`no_tracking.rs`) explains why the person cannot track time (no project assigned) wherever a start or add control would sit disabled without a reason, and links managers to Projects. Point the disabled control's `aria-describedby` at its `id`. Props: `id`, `assignee`, `can_manage`, `on_follow`. `no_tracking_message` gives the same sentence as text.
 - `EmptyState`, `ErrorState`, `LoadError`, `Loading` and `Skeleton` (`screen_state.rs`) draw a region with nothing to show, a region that failed to load and a region that is loading. `LoadError` picks the right `ErrorState` for a failed server read, and `loaded` (re-exported as `pages::loaded`) renders a resource with all three. Props and rules in [Empty, loading and error states](#empty-loading-and-error-states-srccomponentsscreen_staters).
 
@@ -386,7 +386,9 @@ Every successful action is confirmed with a toast, the one in `Toast.dc.html`, s
 - Bottom centre of the viewport, on a black (`#000`) panel with a hairline border, in both themes.
 - A leading icon by kind: success, info, warning or error.
 - The message, an optional inline action ("Undo" after archiving or restoring) and a close button. A long message wraps onto several lines instead of being truncated, so the toast never cuts off what it confirms; the prototype's single truncated line is overridden.
-- One container in `AppLayout` shows them, so pages raise toasts instead of rendering their own.
+- One container in `AppLayout` shows them, so pages raise toasts instead of rendering their own. Toasts stack with the newest at the bottom, at most four at once; a plain confirmation outlives the page that raised it, so a save that navigates still confirms on the next screen.
+- A toast leaves by itself after 5 seconds, or 10 when it offers an action, and the count pauses while the pointer is over it, while it holds focus and while its action runs. An error toast stays until closed.
+- Confirmations are `role=status`. Errors stay inline on the page; the one exception is a failed action started from a toast (a failed Undo), which turns that toast into an error with `role=alert`, keeping its action to retry. A toast with an action leaves with the screen that raised it, since the action belongs to that screen.
 
 `.alert-success` stays only for a state that must remain visible on the page (an import that finished, say), not to confirm an action. Inline "Saved." text, green `text-success` notes and `role=status` paragraphs used as confirmations are replaced by the toast. The kit's *Form dirty state* asks for the same: saving confirms with a toast, never silence.
 

@@ -16,7 +16,7 @@ use crate::components::screen_state::{
 };
 use crate::components::select_field::SelectField;
 use crate::components::table::{BulkBar, DataTable, NameCell, TableMessage, TableSkeleton};
-use crate::components::toast::Toast;
+use crate::components::toast::{Toast, ToastKind};
 
 /// Number, client, issued, amount, status and its badge variant.
 const GALLERY_INVOICES: [(&str, &str, &str, &str, &str, &str); 3] = [
@@ -392,9 +392,11 @@ pub fn Gallery() -> Element {
             section { class: "gallery-section",
                 h2 { class: "gallery-heading", "Toast" }
                 div { class: "gallery-row",
-                    Toast { message: "Invoice sent to Acme.", variant: "success", icon: "✓" }
-                    Toast { message: "Timer still running.", variant: "warning", icon: "⏱" }
-                    Toast { message: "Draft saved.", dismissible: true }
+                    Toast { message: "Invoice marked as sent" }
+                    Toast { message: "Project archived", action_label: "Undo" }
+                    Toast { message: "Timer still running", kind: ToastKind::Warning }
+                    Toast { message: "Exchange rates refreshed", kind: ToastKind::Info }
+                    Toast { message: "Could not confirm restore. Retry Undo.", kind: ToastKind::Error, role: "alert", action_label: "Undo" }
                 }
             }
 

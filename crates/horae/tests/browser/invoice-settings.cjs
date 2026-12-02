@@ -63,6 +63,15 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await expect(page.locator('.nav-item.active')).toHaveText(/Invoices/);
     await expect(page.getByLabel('Payment terms', { exact: true })).toHaveValue(before.invoice_payment_terms ?? '');
 
+    // Each save is confirmed by one toast; closing it keeps the next check to the next save.
+    const confirmSaved = async () => {
+      const toast = page.locator('.toast').filter({ hasText: 'Settings saved' });
+      await expect(toast).toHaveCount(1);
+      await expect(toast).toHaveAttribute('role', 'status');
+      await toast.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(toast).toHaveCount(0);
+    };
+
     // One save per card: the company save leaves an unsaved bank edit alone.
     const company = page.locator('form', { has: page.getByRole('heading', { name: 'Company information' }) });
     await page.getByLabel('Company name', { exact: true }).fill('Acme Studio S.L.');
@@ -70,7 +79,7 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await page.getByLabel('Tax ID', { exact: true }).fill('ESB12345678');
     await page.getByLabel('Bank name', { exact: true }).fill('Unsaved bank');
     await company.getByRole('button', { name: 'Save company information' }).click();
-    await expect(company.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('provider_name'), 'Acme Studio S.L.');
     assert.equal(branding('provider_address'), 'Calle Mayor 1\n28013 Madrid');
     assert.equal(branding('bank_name'), before.bank_name ?? '<null>');
@@ -92,7 +101,7 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await iban.fill('ES91 2100 0418 4502 0005 1332');
     await expect(iban).not.toHaveAttribute('aria-invalid', 'true');
     await payment.getByRole('button', { name: 'Save payment details' }).click();
-    await expect(payment.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('bank_iban'), 'ES91 2100 0418 4502 0005 1332');
     assert.equal(branding('bank_name'), 'Unsaved bank');
 
@@ -100,7 +109,7 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await page.getByLabel('Payment terms', { exact: true }).fill('');
     await page.getByLabel('Invoice notes', { exact: true }).fill('Thank you for your business.');
     await defaults.getByRole('button', { name: 'Save default values' }).click();
-    await expect(defaults.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('invoice_payment_terms'), '<null>');
     assert.equal(branding('invoice_notes'), 'Thank you for your business.');
     await page.reload();
@@ -118,7 +127,7 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await expect(halfUp).toHaveAttribute('aria-checked', 'false');
     assert.equal(branding('invoice_rounding::text'), before.invoice_rounding);
     await rounding.getByRole('button', { name: 'Save rounding' }).click();
-    await expect(rounding.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('invoice_rounding::text'), 'down');
     await page.reload();
     await expect(down).toHaveAttribute('aria-checked', 'true');

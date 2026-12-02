@@ -114,6 +114,9 @@ select-field-choose-label = Choose { $label }
 select-field-search-label = Search { $label }
 select-field-search-placeholder = Search…
 select-field-loading = Loading choices…
+toast-region-label = Notifications
+toast-close = Close
+toast-undo = Undo
 
 ## Settings
 
@@ -132,7 +135,7 @@ settings-profile-zone-hint = Decides which day is today on your timesheet and wh
 # Completes "Choose …" and "Search …" in the picker's accessible names.
 settings-profile-zone-choice = time zone
 settings-profile-zone-default = Workspace default ({ $zone })
-settings-profile-saved = Profile saved.
+settings-profile-saved = Profile saved
 settings-profile-save-failed = Could not save your profile. Try again.
 settings-profile-cancel = Cancel
 settings-profile-save = Save
@@ -420,6 +423,8 @@ clients-restore = Restore client
 clients-restoring = Restoring client…
 clients-archived-toast = { $name } archived
 clients-restored-toast = { $name } restored
+clients-created-toast = Client created
+clients-saved-toast = Client saved
 clients-form-currency = Currency
 clients-status-active = Active clients ({ $count })
 clients-status-archived = Archived clients ({ $count })
@@ -661,7 +666,7 @@ invoices-settings-save-company = Save company information
 invoices-settings-save-payment = Save payment details
 invoices-settings-save-defaults = Save default values
 invoices-settings-saving = Saving…
-invoices-settings-saved = Saved.
+invoices-settings-saved = Settings saved
 invoices-settings-name = Company name
 invoices-settings-address = Address
 invoices-settings-tax-id = Tax ID
@@ -782,7 +787,6 @@ people-rates = Rates…
 people-permission-history = Permission history
 people-archive = Archive
 people-restore = Restore
-people-undo = Undo
 people-added = Person added
 people-archived-toast = Person archived
 people-restored = Person restored
@@ -928,6 +932,8 @@ approvals-approved-notice = { $requested ->
     [one] Approved { $approved } of { $requested } timesheet
    *[other] Approved { $approved } of { $requested } timesheets
 }
+approvals-approved-toast = Timesheet approved
+approvals-reopened-toast = Timesheet reopened
 approvals-approve-for = Approve { $name }'s week
 approvals-reopen-for = Reopen { $name }'s week
 
@@ -936,6 +942,19 @@ approvals-reopen-for = Reopen { $name }'s week
 projects-title = Projects
 projects-load-failed = Could not load projects
 projects-archive-failed = Could not archive the project. Try again, or refresh the page.
+projects-bulk-archived = { $count ->
+    [one] Archived { $count } project
+   *[other] Archived { $count } projects
+}
+projects-bulk-reactivated = { $count ->
+    [one] Reactivated { $count } project
+   *[other] Reactivated { $count } projects
+}
+projects-created-toast = Project created
+projects-saved-toast = Project saved
+projects-archived-toast = Project archived
+projects-reactivated-toast = Project reactivated
+projects-undo-failed = Could not confirm restore. Retry Undo.
 projects-status-active = Active projects ({ $count })
 projects-status-budgeted = Budgeted projects ({ $count })
 projects-status-archived = Archived projects ({ $count })

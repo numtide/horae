@@ -18,6 +18,9 @@ pub mod badge;
 #[path = "../src/components/button.rs"]
 pub mod button;
 #[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
+#[allow(dead_code)]
 #[path = "../src/components/form.rs"]
 pub mod form;
 #[allow(dead_code)]
@@ -37,9 +40,13 @@ pub mod select_field;
 pub mod session;
 #[path = "../src/components/table.rs"]
 pub mod table;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 mod components {
     pub use super::{
-        badge, button, form, icons, page_header, screen_state, select_field, session, table,
+        badge, button, debounce, form, icons, page_header, screen_state, select_field, session,
+        table, toast,
     };
 }
 pub use horae_types::{own_permissions as own_permissions_model, user as user_model};
@@ -116,7 +123,11 @@ impl Probe {
 fn profile_app(probe: Probe) -> Element {
     use_context_provider(|| probe);
     session::use_session_provider()?;
-    rsx! { profile::SettingsProfile {} }
+    toast::use_toast_provider();
+    rsx! {
+        profile::SettingsProfile {}
+        toast::ToastStack {}
+    }
 }
 
 fn workspace_app(probe: Probe) -> Element {
@@ -346,7 +357,8 @@ async fn saving_sends_the_name_and_zone_and_rereads_the_session() {
     );
     assert_eq!(probe.me_reads.get(), 2, "the session must be re-read");
     let html = html(&dom);
-    assert!(html.contains("Profile saved."), "{html}");
+    assert!(html.contains("role=\"status\""), "{html}");
+    assert!(html.contains("Profile saved"), "{html}");
     assert!(disabled(&html, "profile-save"), "{html}");
 }
 
@@ -357,7 +369,7 @@ async fn a_name_saved_with_stray_spaces_counts_as_saved() {
     type_into(&mut dom, "profile-name", "  Ana Ruiz ");
     click(&mut dom, "profile-save");
     let html = html(&dom);
-    assert!(html.contains("Profile saved."), "{html}");
+    assert!(html.contains("Profile saved"), "{html}");
     assert!(disabled(&html, "profile-save"), "{html}");
     assert!(disabled(&html, "profile-cancel"), "{html}");
 }

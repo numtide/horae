@@ -26,6 +26,8 @@ pub fn AppLayout() -> Element {
     let me = crate::components::session::use_session().me;
     let offset = use_memo(move || me.read().utc_offset_seconds);
     use_context_provider(|| crate::components::today::UtcOffset(offset));
+    // One toast stack for every screen; it outlives the page that raised a toast.
+    crate::components::toast::use_toast_provider();
 
     // Owned here (not in the sidebar) so the shell class can narrow the content
     // area together with the rail, and the edge handle can resize it.
@@ -79,6 +81,7 @@ pub fn AppLayout() -> Element {
                 // A screen that fails to render loses only itself: the rail stays.
                 ErrorBoundary { handle_error: screen_failed, Outlet::<crate::route::Route> {} }
             }
+            crate::components::toast::ToastStack {}
 
             // While dragging, a full-viewport catcher tracks the pointer so the
             // resize keeps working over the content (and any embedded iframe).

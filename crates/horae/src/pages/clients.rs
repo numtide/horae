@@ -10,7 +10,7 @@ use crate::components::menu::{Menu, MenuDivider, MenuItem, RowActions};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading, NoAccess};
 use crate::components::session::use_session;
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::toast::{ToastId, ToastSpec, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::route::Route;
 use crate::server_fns;
@@ -142,7 +142,7 @@ pub fn ClientList(filter: ClientFilter) -> Element {
     let archive_pending = use_signal(|| None::<Uuid>);
     // Clients whose restore is in flight; each control ignores its own repeats.
     let mut restoring = use_signal(BTreeSet::<Uuid>::new);
-    let mut saved = use_signal(|| None::<String>);
+    let toasts = use_toast();
     // The opener to refocus after a save's reload; see `restore_opener_focus`.
     let mut refocus = use_signal(|| None::<String>);
 
@@ -167,10 +167,9 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             return;
         }
         let managed = matches!(&*clients.peek(), Some(Ok(overview)) if overview.can_manage);
-        // A notice or confirmation names a client of the bound account; a failed,
-        // denied or rebound reload must not keep it, even while it is pending.
+        // A confirmation names a client of the bound account; a failed, denied
+        // or rebound reload must not keep it, even while it is pending.
         if !managed {
-            saved.set(None);
             archiving.set(None);
         }
         // One-shot: a failed, denied or rebound reload consumes it without focusing.
@@ -247,9 +246,16 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             archiving.set(Some(target));
         }
     });
-    let on_restore = use_callback(move |(id, name): (Uuid, String)| {
+    // The clients each archive toast's Undo restores.
+    let mut archived = use_signal(Vec::<(ToastId, Uuid, String)>::new);
+    // Restores a client from its row, or from the Undo of the toast that
+    // confirmed its archive, which then confirms the restore instead.
+    let mut restore = move |id: Uuid, name: String, toast: Option<ToastId>| {
         if !restoring.write().insert(id) {
             return;
+        }
+        if let Some(toast) = toast {
+            toasts.set_busy(toast, true);
         }
         spawn(async move {
             let result = server_fns::set_client_active(id.to_string(), true).await;
@@ -257,13 +263,32 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             match result {
                 Ok(_) => {
                     action_error.set(None);
-                    saved.set(Some(tr.clients_restored_toast(&name)));
+                    let done = ToastSpec::success(tr.clients_restored_toast(&name));
+                    match toast {
+                        Some(toast) => {
+                            archived.write().retain(|(t, ..)| *t != toast);
+                            toasts.update(toast, done)
+                        }
+                        None => toasts.show(done),
+                    };
                     refocus.set(Some(actions_trigger(id)));
                     clients.restart();
                 }
-                Err(error) => action_error.set(Some(error.to_string())),
+                Err(error) => {
+                    action_error.set(Some(error.to_string()));
+                    if let Some(toast) = toast {
+                        toasts.set_busy(toast, false);
+                    }
+                }
             }
         });
+    };
+    let on_restore = use_callback(move |(id, name): (Uuid, String)| restore(id, name, None));
+    let undo_archive = use_callback(move |toast: ToastId| {
+        let found = archived.peek().iter().find(|(t, ..)| *t == toast).cloned();
+        if let Some((_, id, name)) = found {
+            restore(id, name, Some(toast));
+        }
     });
 
     rsx! {
@@ -313,7 +338,12 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             form::ClientEditor { open: show_form() && can_manage, client_id: editing_id(), focus_fallback: "clients-heading",
                 on_dismiss: move |_| reset_form(),
                 on_saved: move |_| {
-                    refocus.set(Some(match *editing_id.peek() {
+                    let editing = *editing_id.peek();
+                    toasts.success(match editing {
+                        Some(_) => tr.clients_saved_toast(),
+                        None => tr.clients_created_toast(),
+                    });
+                    refocus.set(Some(match editing {
                         Some(id) => actions_trigger(id),
                         None => "clients-new".to_owned(),
                     }));
@@ -325,16 +355,14 @@ pub fn ClientList(filter: ClientFilter) -> Element {
             status::ArchiveDialog { target: archiving, pending: archive_pending, focus_fallback: "clients-heading",
                 on_archived: move |client: status::ArchiveTarget| {
                     action_error.set(None);
-                    saved.set(Some(tr.clients_archived_toast(&client.name)));
+                    let toast = toasts.show(
+                        ToastSpec::success(tr.clients_archived_toast(&client.name))
+                            .with_action(tr.toast_undo(), undo_archive),
+                    );
+                    archived.write().push((toast, client.id, client.name));
                     refocus.set(Some(actions_trigger(client.id)));
                     clients.restart();
                 },
-            }
-            ToastContainer {
-                // Only beside the settled, bound list it describes.
-                if let (true, Some(message)) = (can_manage, saved()) {
-                    Toast { message, variant: "success", dismissible: true, ondismiss: move |_| saved.set(None) }
-                }
             }
 
             if let Some(message) = action_error() {

@@ -172,7 +172,9 @@ fn app(probe: Probe) -> Element {
     use_context_provider(|| probe);
     // AppLayout provides the session above every page.
     session::use_session_provider()?;
+    toast::use_toast_provider();
     rsx! {
+        toast::ToastStack {}
         HistoryProvider {
             history: move |_| Rc::new(MemoryHistory::with_initial_path(initial_path.clone())) as Rc<dyn History>,
             Router::<route::Route> {}

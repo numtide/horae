@@ -15,6 +15,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{EmptyState, NoAccess};
 use crate::components::session::{use_session, use_week_start};
 use crate::components::table::DataTable;
+use crate::components::toast::{Toasts, use_toast};
 use crate::components::today::today;
 use crate::models::own_permissions::OwnPermissions;
 use crate::route::Route;
@@ -105,21 +106,24 @@ fn pager_step(target: Option<NaiveDate>, side: &str, label: &str, glyph: &str) -
     }
 }
 
-/// Run a mutating server action, then clear/report the error and bump `refresh`
-/// so the list re-loads. Every action button is disabled while `busy` is set,
-/// so one action cannot be submitted twice or overlap another.
+/// Run a mutating server action, confirm it with the toast its result names,
+/// or report the error, then bump `refresh` so the list re-loads. Every action
+/// button is disabled while `busy` is set, so one action cannot be submitted
+/// twice or overlap another.
 fn spawn_action(
-    fut: impl std::future::Future<Output = Result<(), ServerFnError>> + 'static,
+    fut: impl std::future::Future<Output = Result<String, ServerFnError>> + 'static,
     mut refresh: Signal<u32>,
     mut error: Signal<Option<String>>,
     mut busy: Signal<bool>,
-    mut notice: Signal<Option<(NaiveDate, String)>>,
+    toasts: Toasts,
 ) {
     busy.set(true);
-    notice.set(None);
     spawn(async move {
         match fut.await {
-            Ok(()) => error.set(None),
+            Ok(message) => {
+                error.set(None);
+                toasts.success(message);
+            }
             Err(e) => error.set(Some(e.to_string())),
         }
         busy.set(false);
@@ -146,8 +150,7 @@ pub fn Approvals(week: String) -> Element {
     let refresh = use_signal(|| 0u32);
     let action_error = use_signal(|| None::<String>);
     let busy = use_signal(|| false);
-    // The bulk result, kept with the week it belongs to.
-    let notice = use_signal(|| None::<(NaiveDate, String)>);
+    let toasts = use_toast();
 
     let selected = use_memo(use_reactive!(|(week, first_day)| {
         selected_week(&week, first_day)
@@ -196,23 +199,20 @@ pub fn Approvals(week: String) -> Element {
     let approve_all = {
         let ids = pending_ids.clone();
         move |_| {
-            let Some(start) = shown_start else { return };
+            if shown_start.is_none() {
+                return;
+            }
             let ids = ids.clone();
-            let mut notice = notice;
             spawn_action(
                 async move {
                     let requested = ids.len();
                     let approved = server_fns::approve_submissions(ids).await?;
-                    notice.set(Some((
-                        start,
-                        tr.approvals_approved_notice(approved as i64, requested as i64),
-                    )));
-                    Ok(())
+                    Ok(tr.approvals_approved_notice(approved as i64, requested as i64))
                 },
                 refresh,
                 action_error,
                 busy,
-                notice,
+                toasts,
             )
         }
     };
@@ -244,10 +244,6 @@ pub fn Approvals(week: String) -> Element {
                             Some(Some((loaded_start, rows))) if *loaded_start == start => Some(rows.clone()),
                             _ => None,
                         };
-                        let notice_text = match &*notice.read() {
-                            Some((notice_start, text)) if *notice_start == start => Some(text.clone()),
-                            _ => None,
-                        };
                         rsx! {
                             // The status stays a Segmented control: it switches views.
                             FilterBar {
@@ -275,9 +271,6 @@ pub fn Approvals(week: String) -> Element {
 
                             if let Some(err) = &*action_error.read() {
                                 div { class: "alert alert-danger mb-4", "{err}" }
-                            }
-                            if let Some(text) = notice_text {
-                                div { class: "alert alert-success mb-4", "{text}" }
                             }
 
                             {loaded(&shown, Failure {
@@ -381,8 +374,8 @@ pub fn Approvals(week: String) -> Element {
                                                                                     onclick: {
                                                                                         let aid = aid.clone();
                                                                                         move |_| spawn_action(
-                                                                                            { let aid = aid.clone(); async move { server_fns::reject_submission(aid).await } },
-                                                                                            refresh, action_error, busy, notice,
+                                                                                            { let aid = aid.clone(); async move { server_fns::reject_submission(aid).await.map(|()| tr.approvals_reopened_toast()) } },
+                                                                                            refresh, action_error, busy, toasts,
                                                                                         )
                                                                                     },
                                                                                     "Reopen"
@@ -396,8 +389,8 @@ pub fn Approvals(week: String) -> Element {
                                                                                         onclick: {
                                                                                             let aid = aid.clone();
                                                                                             move |_| spawn_action(
-                                                                                                { let aid = aid.clone(); async move { server_fns::approve_submission(aid).await.map(|_| ()) } },
-                                                                                                refresh, action_error, busy, notice,
+                                                                                                { let aid = aid.clone(); async move { server_fns::approve_submission(aid).await.map(|_| tr.approvals_approved_toast()) } },
+                                                                                                refresh, action_error, busy, toasts,
                                                                                             )
                                                                                         },
                                                                                         "Approve"

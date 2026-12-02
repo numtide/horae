@@ -58,6 +58,18 @@ fn mount(probe: &Probe) -> VirtualDom {
     dom
 }
 
+/// The page without the toast region, and the region's text, so a toast
+/// naming a client does not count as the list showing it.
+fn page_and_toasts(dom: &VirtualDom) -> (String, String) {
+    let html = dioxus::ssr::render(dom);
+    let start = html.find("<section class=\"toast-container\"").unwrap();
+    let end = start + html[start..].find("</section>").unwrap() + "</section>".len();
+    (
+        format!("{}{}", &html[..start], &html[end..]),
+        html[start..end].to_string(),
+    )
+}
+
 fn list(probe: Probe) -> Probe {
     Probe {
         initial_path: Some("/clients".into()),
@@ -222,7 +234,8 @@ async fn pending_refresh_withholds_previous_manager_controls_and_editor() {
     assert!(probe.client_status_changes.borrow().is_empty());
     click(&mut dom, "client-archive-dialog-confirm");
     assert_eq!(*probe.client_status_changes.borrow(), [(id, false)]);
-    let html = dioxus::ssr::render(&dom);
+    let (html, toasts) = page_and_toasts(&dom);
+    assert!(toasts.contains("Client-1 archived"), "{toasts}");
     assert!(html.contains("Loading clients"), "{html}");
     for hidden in [
         "Client-1",
@@ -268,7 +281,7 @@ async fn list_refresh_rejects_changed_account_or_organization() {
         changed.clients[0].client.name = "Other account client".into();
         send.send(Ok(changed)).unwrap();
         settle(&mut dom);
-        let html = dioxus::ssr::render(&dom);
+        let (html, _) = page_and_toasts(&dom);
         assert!(html.contains("Could not load clients"), "{change}: {html}");
         for hidden in ["Other account client", "Client-1"] {
             assert!(!html.contains(hidden), "{change} shown {hidden}: {html}");
