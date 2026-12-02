@@ -29,24 +29,3 @@ pub(crate) fn is_administrator(own: &Result<OwnPermissions, ServerFnError>) -> b
 }
 
 pub(crate) use crate::components::screen_state::{Failure, loaded};
-
-/// Run a mutating server action: on success clear `error`, run `on_ok` (form
-/// reset / close), and restart `resource` so the list re-loads; on failure
-/// surface the error.
-pub(crate) fn run_action<O: 'static, T: 'static>(
-    fut: impl std::future::Future<Output = Result<O, ServerFnError>> + 'static,
-    mut resource: Resource<T>,
-    mut error: Signal<Option<String>>,
-    on_ok: impl FnOnce() + 'static,
-) {
-    spawn(async move {
-        match fut.await {
-            Ok(_) => {
-                error.set(None);
-                on_ok();
-                resource.restart();
-            }
-            Err(e) => error.set(Some(e.to_string())),
-        }
-    });
-}

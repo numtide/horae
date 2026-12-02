@@ -3,8 +3,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use uuid::Uuid;
 
-use super::run_action;
-
 #[path = "projects/filter.rs"]
 mod filter;
 pub use filter::ProjectFilter;
@@ -24,7 +22,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{
     EmptyState, ErrorState, LOAD_FAILED, LoadError, Loading, NoAccess, is_refusal, load_pinned,
 };
-use crate::components::toast::{ToastId, ToastKind, ToastSpec, use_toast};
+use crate::components::toast::{ToastId, ToastKind, ToastSpec, return_focus, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::project::ProjectOverview;
 use crate::models::{Project, ProjectBudgetOverview, ProjectDetails, ProjectTagLink};
@@ -717,7 +715,71 @@ fn ProjectListContent(
 
     let tr = crate::i18n::use_tr();
     let navigator = use_navigator();
-    let action_error = use_signal(|| None::<String>);
+    let mut action_error = use_signal(|| None::<String>);
+    // The project each row archive toast's Undo restores.
+    let mut archived = use_signal(Vec::<(ToastId, Uuid)>::new);
+    // Archives or restores one project from its row, or from the Undo of the
+    // toast that confirmed its archive, which then confirms the restore.
+    let write_row =
+        move |id: Uuid, active: bool, undo: Option<Callback<ToastId>>, toast: Option<ToastId>| {
+            let before = toast.and_then(|toast| toasts.begin(toast));
+            spawn(async move {
+                match server_fns::set_project_active(id.to_string(), active, Some(requester)).await
+                {
+                    Ok(_) => {
+                        action_error.set(None);
+                        let message = if active {
+                            tr.projects_reactivated_toast()
+                        } else {
+                            tr.projects_archived_toast()
+                        };
+                        match (toast, undo) {
+                            (Some(toast), _) => {
+                                archived.write().retain(|(t, _)| *t != toast);
+                                toasts.update(toast, ToastSpec::success(message));
+                                return_focus(
+                                    &format!("project-actions-{id}-trigger"),
+                                    "project-list-heading",
+                                );
+                            }
+                            (None, Some(undo)) => {
+                                let toast = toasts.show(
+                                    ToastSpec::success(message).with_action(tr.toast_undo(), undo),
+                                );
+                                archived.write().push((toast, id));
+                            }
+                            (None, None) => {
+                                toasts.success(message);
+                            }
+                        }
+                        projects.restart();
+                    }
+                    Err(error) => match toast {
+                        Some(toast) => {
+                            let shown =
+                                toasts.fail(toast, before, tr.toast_undo_failed(error.to_string()));
+                            for entry in archived.write().iter_mut().filter(|(t, _)| *t == toast) {
+                                entry.0 = shown;
+                            }
+                        }
+                        None => action_error.set(Some(error.to_string())),
+                    },
+                }
+            });
+        };
+    let undo_archive = use_callback(move |toast: ToastId| {
+        let found = archived
+            .peek()
+            .iter()
+            .find(|(t, _)| *t == toast)
+            .map(|(_, id)| *id);
+        if let Some(id) = found {
+            write_row(id, true, None, Some(toast));
+        }
+    });
+    let set_row_active = use_callback(move |(id, active): (Uuid, bool)| {
+        write_row(id, active, (!active).then_some(undo_archive), None);
+    });
 
     // Filters over the loaded list (client-side; the status, client and tag
     // menus and the search all narrow the same set). They follow the URL, and
@@ -1329,12 +1391,7 @@ fn ProjectListContent(
                                                             onclick: {
                                                                 let id = p.id;
                                                                 let next_active = !p.active;
-                                                                move |_| run_action(
-                                                                    server_fns::set_project_active(id.to_string(), next_active, Some(requester)),
-                                                                    projects,
-                                                                    action_error,
-                                                                    || (),
-                                                                )
+                                                                move |_| set_row_active.call((id, next_active))
                                                             },
                                                             if p.active { "Archive" } else { "Unarchive" }
                                                         }
@@ -1506,7 +1563,8 @@ fn ProjectDetailContent(id: Uuid) -> Element {
         status_failed.set(false);
         status_refused.set(None);
         if undoing && let Some((toast, _)) = &*status_toast.peek() {
-            toasts.set_busy(*toast, true);
+            // The toast's spec is kept in `status_toast`, for a failure below.
+            toasts.begin(*toast);
         }
         spawn(async move {
             match server_fns::set_project_active(id.to_string(), active, Some(requester)).await {

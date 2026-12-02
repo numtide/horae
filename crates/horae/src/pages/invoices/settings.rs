@@ -295,7 +295,7 @@ fn SettingsCard(card: Card, saved: Signal<OrgBranding>, draft: Signal<OrgBrandin
                     }
                     draft.set(current);
                     saved.set(stored);
-                    toasts.success(tr.invoices_settings_saved());
+                    toasts.success(tr.common_settings_saved());
                 }
                 // A conflict keeps the draft; the message says how to recover.
                 Err(failure) => error.set(Some(message_of(failure))),
@@ -400,7 +400,7 @@ fn RoundingForm(initial: RoundingMethod) -> Element {
             match server_fns::set_invoice_rounding(method).await {
                 Ok(stored) => {
                     choice.set(stored);
-                    toasts.success(tr.invoices_settings_saved());
+                    toasts.success(tr.common_settings_saved());
                 }
                 Err(failure) => error.set(Some(message_of(failure))),
             }

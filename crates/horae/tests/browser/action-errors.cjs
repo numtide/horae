@@ -29,7 +29,7 @@ sql(`INSERT INTO clients (id, org_id, name, currency, active)
       name: 'client activation', path: '/clients', resource: 'client_overview',
       endpoint: 'set_client_active', form: 'New client',
       formEndpoint: 'create_client_profile', submit: 'Create client',
-      // Restore is the direct action; archive failures stay in its dialog (clients.cjs).
+      // Restore fails here; archive failures, with their refusal link, are in clients.cjs.
       action: async () => {
         await page.locator('#client-scope-menu-trigger').click();
         await page.getByRole('menuitem', { name: /^Archived clients/ }).click();
@@ -129,8 +129,6 @@ sql(`INSERT INTO clients (id, org_id, name, currency, active)
           const changed = page.waitForResponse(r => r.url().includes('/api/set_client_active'));
           await row.getByRole('button', { name: `Actions for ${name}`, exact: true }).click();
           await row.getByRole('menuitem', { name: 'Archive', exact: true }).click();
-          await page.getByRole('dialog', { name: `Archive ${name}?` })
-            .getByRole('button', { name: 'Archive client', exact: true }).click();
           assert.equal((await changed).status(), 200);
           await expect(row.getByText('Archived', { exact: true })).toBeVisible();
           await expect(page.getByRole('alert')).toHaveCount(0);

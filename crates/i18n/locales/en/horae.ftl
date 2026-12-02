@@ -58,6 +58,7 @@ action-clear-filters = Clear filters
 ## Common words
 
 common-session-ended = Your session has ended. Sign in again to continue.
+common-settings-saved = Settings saved
 
 ## Navigation and shell
 
@@ -117,6 +118,8 @@ select-field-loading = Loading choices…
 toast-region-label = Notifications
 toast-close = Close
 toast-undo = Undo
+# A failed Undo; `reason` is the server's message.
+toast-undo-failed = Could not undo: { $reason }
 
 ## Settings
 
@@ -304,6 +307,12 @@ apps-revoke-title = Revoke { $name }’s access?
 apps-revoke-body = The app loses access to { $name }’s account at once. They can allow it again later.
 apps-revoke-confirm = Revoke
 apps-revoke-failed = Could not revoke the authorization. Try again.
+apps-revoked-toast = { $name }’s access revoked
+apps-saved-toast = App saved
+apps-registered-toast = { $name } registered
+apps-deleted-toast = { $name } deleted
+apps-enabled-toast = App enabled
+apps-disabled-toast = App disabled
 
 ## API tokens
 
@@ -319,6 +328,7 @@ api-tokens-revoke-body = Anything that uses this token loses access at once. A r
 api-tokens-revoke = Revoke
 api-tokens-revoke-action = Revoke…
 api-tokens-revoke-failed = Could not revoke the token. Try again.
+api-tokens-revoked-toast = Token revoked
 api-tokens-loading = Loading your tokens…
 api-tokens-what = your tokens
 api-tokens-created = Token “{ $name }” created
@@ -423,6 +433,9 @@ clients-restore = Restore client
 clients-restoring = Restoring client…
 clients-archived-toast = { $name } archived
 clients-restored-toast = { $name } restored
+# `reason` is the server's message.
+clients-status-failed = Could not change client status: { $reason }
+clients-view-projects = View this client's projects
 clients-created-toast = Client created
 clients-saved-toast = Client saved
 clients-form-currency = Currency
@@ -666,7 +679,6 @@ invoices-settings-save-company = Save company information
 invoices-settings-save-payment = Save payment details
 invoices-settings-save-defaults = Save default values
 invoices-settings-saving = Saving…
-invoices-settings-saved = Settings saved
 invoices-settings-name = Company name
 invoices-settings-address = Address
 invoices-settings-tax-id = Tax ID
@@ -707,6 +719,9 @@ harvest-client-remove-title = Remove the OAuth app?
 harvest-client-remove-confirm = Remove and disconnect
 harvest-client-change-title = Change the client ID?
 harvest-client-change-confirm = Save and disconnect
+harvest-client-saved-toast = OAuth app saved
+harvest-client-removed-toast = OAuth app removed
+harvest-disconnected-toast = Harvest disconnected
 
 ## Importers: runs
 

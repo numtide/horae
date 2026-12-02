@@ -621,11 +621,12 @@ async fn bulk_approval_confirms_the_servers_count_in_a_toast() {
     let bulk = by_id(&dom, "approvals-approve-all");
     click(&mut dom, bulk);
     let page = html(&dom);
+    // The toast is in the polite live region.
     let toast = page
-        .split("class=\"toast ")
+        .split("aria-live=\"polite\"")
         .nth(1)
+        .and_then(|region| region.split("class=\"toast ").nth(1))
         .expect("a toast confirms the approval");
-    assert!(toast.contains("role=\"status\""), "{page}");
     assert!(toast.contains("Approved 2 of 3 timesheets"), "{page}");
     assert!(!page.contains("alert-success"), "{page}");
 }

@@ -44,6 +44,7 @@ pub(super) fn HarvestOAuthApp(
     let mut confirming = use_signal(|| None::<Change>);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
 
     // Start the form from the saved client ID, and again after each change.
     use_effect(move || {
@@ -83,6 +84,10 @@ pub(super) fn HarvestOAuthApp(
         busy.set(false);
         match result {
             Ok(_) => {
+                toasts.success(match change {
+                    Change::Save => tr.harvest_client_saved_toast(),
+                    Change::Remove => tr.harvest_client_removed_toast(),
+                });
                 secret.set(String::new());
                 replacing.set(false);
                 if focus_secret {

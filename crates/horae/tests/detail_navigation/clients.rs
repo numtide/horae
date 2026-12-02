@@ -229,13 +229,15 @@ async fn pending_refresh_withholds_previous_manager_controls_and_editor() {
     assert!(html.contains("Save changes"), "{html}");
     let (send, receive) = oneshot::channel();
     *probe.client_overview_response.borrow_mut() = Some(receive);
-    // Archiving is confirmed before anything is sent.
+    // Archiving one client applies at once, and its toast offers Undo.
     click(&mut dom, &format!("client-activity-{id}"));
-    assert!(probe.client_status_changes.borrow().is_empty());
-    click(&mut dom, "client-archive-dialog-confirm");
     assert_eq!(*probe.client_status_changes.borrow(), [(id, false)]);
     let (html, toasts) = page_and_toasts(&dom);
-    assert!(toasts.contains("Client-1 archived"), "{toasts}");
+    assert!(
+        toasts.contains("Client-1 archived") && toasts.contains("Undo"),
+        "{toasts}"
+    );
+    assert!(!html.contains("client-archive-dialog"), "{html}");
     assert!(html.contains("Loading clients"), "{html}");
     for hidden in [
         "Client-1",
@@ -272,7 +274,6 @@ async fn list_refresh_rejects_changed_account_or_organization() {
         let (send, receive) = oneshot::channel();
         *probe.client_overview_response.borrow_mut() = Some(receive);
         click(&mut dom, &format!("client-activity-{id}"));
-        click(&mut dom, "client-archive-dialog-confirm");
         let mut changed = overview(&probe);
         match change {
             "user" => changed.requester.user_id = Uuid::now_v7(),
@@ -281,8 +282,13 @@ async fn list_refresh_rejects_changed_account_or_organization() {
         changed.clients[0].client.name = "Other account client".into();
         send.send(Ok(changed)).unwrap();
         settle(&mut dom);
-        let (html, _) = page_and_toasts(&dom);
+        let (html, toasts) = page_and_toasts(&dom);
         assert!(html.contains("Could not load clients"), "{change}: {html}");
+        // Undo needs the authority the rebound reload lost.
+        assert!(
+            toasts.contains("Client-1 archived") && !toasts.contains("Undo"),
+            "{change}: {toasts}"
+        );
         for hidden in ["Other account client", "Client-1"] {
             assert!(!html.contains(hidden), "{change} shown {hidden}: {html}");
         }

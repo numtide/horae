@@ -65,9 +65,10 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
 
     // Each save is confirmed by one toast; closing it keeps the next check to the next save.
     const confirmSaved = async () => {
-      const toast = page.locator('.toast').filter({ hasText: 'Settings saved' });
+      const region = page.getByRole('region', { name: 'Notifications', exact: true });
+      const toast = region.locator('.toast').filter({ hasText: 'Settings saved' });
       await expect(toast).toHaveCount(1);
-      await expect(toast).toHaveAttribute('role', 'status');
+      await expect(region).toHaveAttribute('aria-live', 'polite');
       await toast.getByRole('button', { name: 'Close', exact: true }).click();
       await expect(toast).toHaveCount(0);
     };

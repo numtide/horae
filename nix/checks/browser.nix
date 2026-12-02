@@ -9,6 +9,8 @@ pkgs.runCommand "horae-browser-checks"
   meta.platforms = pkgs.lib.platforms.linux;
 }
   ''
+    # Firefox hangs at launch when it cannot write its home directory.
+    export HOME="$TMPDIR"
     # Script-level checks load application JS relative to tests/browser.
     bash ${../../crates/horae}/tests/browser/run-design-checks.sh
     touch "$out"

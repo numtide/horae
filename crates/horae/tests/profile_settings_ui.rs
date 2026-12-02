@@ -357,8 +357,12 @@ async fn saving_sends_the_name_and_zone_and_rereads_the_session() {
     );
     assert_eq!(probe.me_reads.get(), 2, "the session must be re-read");
     let html = html(&dom);
-    assert!(html.contains("role=\"status\""), "{html}");
-    assert!(html.contains("Profile saved"), "{html}");
+    // The toast lands in the polite live region.
+    let region = html
+        .split("aria-live=\"polite\"")
+        .nth(1)
+        .expect("the toast region");
+    assert!(region.contains("Profile saved"), "{html}");
     assert!(disabled(&html, "profile-save"), "{html}");
 }
 

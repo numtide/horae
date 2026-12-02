@@ -59,7 +59,7 @@ assert.ok(['localhost', '127.0.0.1'].includes(target.hostname) && target.port !=
         await dialog.getByRole('button', { name: 'Archive projects', exact: true }).focus();
         await page.keyboard.press('Enter');
         await expect(dialog).not.toBeVisible();
-        await expect(page.getByRole('status').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
+        await expect(page.locator('.toast').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
         if (scenario.startsWith('pending')) {
           // The previous list stays on screen, inert and busy, until the reload lands.
           await expect.poll(() => !!release).toBe(true);

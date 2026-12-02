@@ -396,7 +396,7 @@ pub fn Gallery() -> Element {
                     Toast { message: "Project archived", action_label: "Undo" }
                     Toast { message: "Timer still running", kind: ToastKind::Warning }
                     Toast { message: "Exchange rates refreshed", kind: ToastKind::Info }
-                    Toast { message: "Could not confirm restore. Retry Undo.", kind: ToastKind::Error, role: "alert", action_label: "Undo" }
+                    Toast { message: "Could not confirm restore. Retry Undo.", kind: ToastKind::Error, action_label: "Undo" }
                 }
             }
 

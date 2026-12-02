@@ -944,30 +944,6 @@ fn is_administrator(own: &Result<own_permissions::OwnPermissions, ServerFnError>
     matches!(own, Ok(own) if own.is_administrator)
 }
 
-// Mirrors the production helper only for tests that opt into client or project activity.
-fn run_action<O: 'static, T: 'static>(
-    future: impl std::future::Future<Output = Result<O, ServerFnError>> + 'static,
-    mut resource: Resource<T>,
-    mut error: Signal<Option<String>>,
-    on_ok: impl FnOnce() + 'static,
-) {
-    let probe = consume_context::<Probe>();
-    assert!(
-        probe.allow_client_activity || probe.allow_project_activity,
-        "navigation must not trigger a mutation"
-    );
-    spawn(async move {
-        match future.await {
-            Ok(_) => {
-                error.set(None);
-                on_ok();
-                resource.restart();
-            }
-            Err(problem) => error.set(Some(problem.to_string())),
-        }
-    });
-}
-
 mod server_fns {
     use super::*;
     use assignment::Assignment;

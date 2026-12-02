@@ -88,6 +88,10 @@ impl ToastSpec {
         self
     }
 
+    fn busy(&self) -> bool {
+        self.action.as_ref().is_some_and(|action| action.busy)
+    }
+
     /// `None` stays until closed.
     fn lifetime(&self) -> Option<Duration> {
         match (self.kind, &self.action) {
@@ -140,8 +144,14 @@ impl Toasts {
             revision: 0,
             owner: self.owner,
         });
-        let excess = entries.len().saturating_sub(MAX_SHOWN);
-        entries.drain(..excess);
+        // Older toasts give way, but not one whose action is running.
+        while entries.len() > MAX_SHOWN {
+            let oldest = entries
+                .iter()
+                .position(|entry| !entry.spec.busy())
+                .unwrap_or(0);
+            entries.remove(oldest);
+        }
         id
     }
 
@@ -176,24 +186,91 @@ impl Toasts {
     /// action, say); a toast that has gone stays gone.
     pub fn edit(self, id: ToastId, change: impl FnOnce(&mut ToastSpec)) {
         let mut entries = self.stack.entries;
-        if !entries.peek().iter().any(|entry| entry.id == id) {
-            return;
-        }
         if let Some(entry) = entries.write().iter_mut().find(|entry| entry.id == id) {
             change(&mut entry.spec);
             entry.revision += 1;
         }
     }
 
-    /// Marks a toast's action as running (or done), so it can't be pressed
-    /// twice and the toast stays while it runs.
-    pub fn set_busy(self, id: ToastId, busy: bool) {
+    /// Starts a toast's action: marks it running, so it can't be pressed twice
+    /// and the toast stays, and returns the toast as it was for `fail`.
+    pub fn begin(self, id: ToastId) -> Option<ToastSpec> {
+        let before = self
+            .stack
+            .entries
+            .peek()
+            .iter()
+            .find(|entry| entry.id == id)
+            .map(|entry| entry.spec.clone());
         self.edit(id, |spec| {
             if let Some(action) = &mut spec.action {
-                action.busy = busy;
+                action.busy = true;
             }
         });
+        before
     }
+
+    /// The one way a failed toast action (a failed Undo) is reported: its toast
+    /// turns into an error that keeps the action to retry, and comes back if it
+    /// was closed meanwhile. `before` is what `begin` returned. Returns its id.
+    pub fn fail(
+        self,
+        id: ToastId,
+        before: Option<ToastSpec>,
+        message: impl Into<String>,
+    ) -> ToastId {
+        let action = before
+            .and_then(|spec| spec.action)
+            .map(|action| ToastAction {
+                busy: false,
+                ..action
+            });
+        self.update(
+            id,
+            ToastSpec {
+                message: message.into(),
+                kind: ToastKind::Error,
+                action,
+            },
+        )
+    }
+
+    /// Takes the actions off every toast this component raised, for when the
+    /// screen loses the authority they need.
+    pub fn drop_actions(self) {
+        let mut entries = self.stack.entries;
+        let owner = self.owner;
+        let mine = |entry: &Entry| entry.owner == owner && entry.spec.action.is_some();
+        if entries.peek().iter().any(mine) {
+            for entry in entries.write().iter_mut().filter(|entry| mine(entry)) {
+                entry.spec.action = None;
+                entry.revision += 1;
+            }
+        }
+    }
+}
+
+/// Sends focus to the element `id` (the row or control an action changed)
+/// once it is on the page, after a toast's action removed the focused button;
+/// to `fallback` when it does not appear (the row left the current filter).
+/// Leaves focus alone when the user has already moved it elsewhere.
+pub fn return_focus(id: &str, fallback: &str) {
+    let id = serde_json::json!(id);
+    let fallback = serde_json::json!(fallback);
+    document::eval(&format!(
+        "(() => {{
+            let tries = 40;
+            const go = () => {{
+                const active = document.activeElement;
+                if (active && active !== document.body) return;
+                const target = document.getElementById({id});
+                if (target) target.focus();
+                else if (--tries > 0) setTimeout(go, 50);
+                else document.getElementById({fallback})?.focus();
+            }};
+            requestAnimationFrame(go);
+        }})()"
+    ));
 }
 
 /// Owns the stack; `AppLayout` calls it once, and `ToastStack` renders it.
@@ -242,8 +319,13 @@ pub fn use_toast() -> Toasts {
 pub fn ToastStack() -> Element {
     let stack = use_context::<Stack>();
     let tr = use_tr();
+    // The region is on the page from the first paint, so screen readers
+    // announce each toast inserted into it (or changed in place) politely,
+    // without reading the whole stack again. `aria-live` rather than
+    // `role=status` keeps it the named "Notifications" region.
     rsx! {
         section { class: "toast-container", aria_label: tr.toast_region_label(),
+            aria_live: "polite", aria_atomic: "false",
             for entry in stack.entries.read().iter() {
                 ToastEntry { key: "{entry.id.0}", stack, id: entry.id, spec: entry.spec.clone() }
             }
@@ -255,6 +337,15 @@ pub fn ToastStack() -> Element {
 fn ToastEntry(stack: Stack, id: ToastId, spec: ToastSpec) -> Element {
     let mut hovered = use_signal(|| false);
     let mut focused = use_signal(|| false);
+    // When an update takes the action away, its focused button goes with it.
+    // Firefox fires no focusout for a removed element, so the toast would
+    // wait forever; the page returns focus with `return_focus`.
+    let has_action = spec.action.is_some();
+    use_effect(use_reactive!(|has_action| {
+        if !has_action {
+            focused.set(false);
+        }
+    }));
     let dismiss = use_callback(move |()| {
         let mut entries = stack.entries;
         entries.write().retain(|entry| entry.id != id);
@@ -284,10 +375,7 @@ fn ToastEntry(stack: Stack, id: ToastId, spec: ToastSpec) -> Element {
                 .peek()
                 .iter()
                 .find(|entry| entry.id == id)
-                .map(|entry| {
-                    let busy = entry.spec.action.as_ref().is_some_and(|action| action.busy);
-                    (entry.revision, entry.spec.lifetime(), busy)
-                })
+                .map(|entry| (entry.revision, entry.spec.lifetime(), entry.spec.busy()))
             else {
                 return;
             };
@@ -310,11 +398,6 @@ fn ToastEntry(stack: Stack, id: ToastId, spec: ToastSpec) -> Element {
         kind,
         action,
     } = spec;
-    let role = if kind == ToastKind::Error {
-        "alert"
-    } else {
-        "status"
-    };
     let (action_label, action_busy) =
         action.map_or((String::new(), false), |action| (action.label, action.busy));
     rsx! {
@@ -323,7 +406,7 @@ fn ToastEntry(stack: Stack, id: ToastId, spec: ToastSpec) -> Element {
             onmouseleave: move |_| hovered.set(false),
             onfocusin: move |_| focused.set(true),
             onfocusout: move |_| focused.set(false),
-            Toast { message, kind, role, action_label, action_busy, onaction: act, ondismiss: close }
+            Toast { message, kind, action_label, action_busy, onaction: act, ondismiss: close }
         }
     }
 }
@@ -335,9 +418,6 @@ fn ToastEntry(stack: Stack, id: ToastId, spec: ToastSpec) -> Element {
 pub fn Toast(
     message: String,
     #[props(default)] kind: ToastKind,
-    /// `status` for a confirmation, `alert` for a failure.
-    #[props(default = "status")]
-    role: &'static str,
     /// Label of an optional action beside the message, e.g. Undo; empty shows none.
     #[props(default)]
     action_label: String,
@@ -349,6 +429,9 @@ pub fn Toast(
     #[props(default)] ondismiss: EventHandler<MouseEvent>,
 ) -> Element {
     let tr = use_tr();
+    // Confirmations are announced by the stack's status region; an error
+    // interrupts as an alert of its own.
+    let role = (kind == ToastKind::Error).then_some("alert");
     rsx! {
         div { class: "toast {kind.class()}", role,
             span { class: "toast-icon", aria_hidden: "true", NavIcon { name: kind.icon() } }

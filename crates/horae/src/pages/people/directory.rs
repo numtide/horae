@@ -15,7 +15,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::period_nav::PeriodNav;
 use crate::components::screen_state::{EmptyState, LoadError, Skeleton};
 use crate::components::table::DataTable;
-use crate::components::toast::{ToastId, ToastSpec, use_toast};
+use crate::components::toast::{ToastId, ToastSpec, return_focus, use_toast};
 use crate::i18n::{Tr, use_tr};
 use crate::models::people::{
     PeopleActivity, PeoplePage, PersonProfile, PersonSummary, WeekMinutes,
@@ -100,7 +100,7 @@ pub(super) fn PeopleDirectory(
         }
     };
     // Undo writes the opposite status and turns its toast into the outcome; a
-    // failure leaves the toast's Undo to try again.
+    // failure turns it into an error that keeps Undo to try again.
     let undo = use_callback(move |toast: ToastId| {
         let Some(&(_, id, active)) = undo_targets.peek().iter().find(|(t, ..)| *t == toast) else {
             return;
@@ -109,17 +109,25 @@ pub(super) fn PeopleDirectory(
             return;
         }
         changing.set(true);
-        toasts.set_busy(toast, true);
+        let before = toasts.begin(toast);
         spawn(async move {
             match server_fns::set_user_active(id.to_string(), active).await {
                 Ok(_) => {
                     row_error.set(None);
                     undo_targets.write().retain(|(t, ..)| *t != toast);
                     toasts.update(toast, ToastSpec::success(active_message(active)));
+                    return_focus(&format!("person-actions-{id}-trigger"), "people-heading");
                 }
                 Err(failure) => {
-                    row_error.set(Some(failure.to_string()));
-                    toasts.set_busy(toast, false);
+                    let shown =
+                        toasts.fail(toast, before, tr.toast_undo_failed(failure.to_string()));
+                    for target in undo_targets
+                        .write()
+                        .iter_mut()
+                        .filter(|(t, ..)| *t == toast)
+                    {
+                        target.0 = shown;
+                    }
                 }
             }
             changing.set(false);
@@ -201,7 +209,7 @@ pub(super) fn PeopleDirectory(
     };
 
     rsx! {
-        PageHeader { title: tr.people_title(),
+        PageHeader { title: tr.people_title(), title_id: "people-heading",
             actions: rsx! {
                 if can_manage_people {
                     Button { id: "people-add", label: tr.people_add(), onclick: open_add }
