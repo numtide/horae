@@ -358,6 +358,8 @@ pub(crate) struct Line {
     pub cents: i64,
     /// On a project Harvest bills by person.
     pub by_person: bool,
+    /// On a project Harvest bills a fixed fee for.
+    pub fixed_fee: bool,
 }
 
 /// Harvest ids and Horae ids, both ways, from the import's provenance.
@@ -424,6 +426,11 @@ pub(crate) struct Scope {
     /// Harvest projects billed by person, whose rates Horae cannot represent
     /// yet: their share of an amount is compared apart.
     pub by_person: BTreeSet<i64>,
+    /// Harvest projects with a fixed fee. The reports are read without
+    /// fixed fees, so Harvest leaves their time out of its amounts, and the
+    /// importer does not carry the fee, so Horae prices the time hourly:
+    /// their share of an amount is compared apart.
+    pub fixed_fee: BTreeSet<i64>,
     pub approvals: bool,
 }
 
@@ -439,12 +446,26 @@ pub(crate) fn minutes(hours: &serde_json::Number) -> Option<i64> {
     hours_to_minutes(&crate::importers::harvest::decimal(hours)).ok()
 }
 
+/// Whether the importer refuses this entry for its negative hours: a known
+/// difference, never an unexplained one.
+pub(crate) fn negative_hours(entry: &ApiTimeEntry) -> bool {
+    matches!(
+        hours_to_minutes(&crate::importers::harvest::decimal(&entry.hours)),
+        Err(horae_core::importers::harvest::convert::ConvertError::Negative(_))
+    )
+}
+
 /// A decimal amount as hundredths, the importer's conversion.
 pub(crate) fn cents(amount: &serde_json::Number) -> Option<i64> {
-    horae_core::importers::harvest::convert::money_to_cents(&crate::importers::harvest::decimal(
-        amount,
-    ))
-    .ok()
+    let text = crate::importers::harvest::decimal(amount);
+    // Report totals go negative with entries of negative hours; the
+    // importer's parser takes rates, which never do.
+    let (sign, digits) = text
+        .strip_prefix('-')
+        .map_or((1, text.as_str()), |d| (-1, d));
+    horae_core::importers::harvest::convert::money_to_cents(digits)
+        .ok()
+        .map(|cents| sign * cents)
 }
 
 /// Hundredths as plain decimal text: `12345` → `123.45`.
@@ -560,6 +581,12 @@ async fn compare(
             .projects
             .iter()
             .filter(|project| project.bill_by.as_deref() == Some("People"))
+            .map(|project| project.id)
+            .collect(),
+        fixed_fee: records
+            .projects
+            .iter()
+            .filter(|project| project.is_fixed_fee)
             .map(|project| project.id)
             .collect(),
         approvals: records.company.approval_feature,
@@ -775,6 +802,9 @@ async fn horae_side(
 /// The parity job's handler, registered beside the import kinds.
 pub(crate) struct ParityJob {
     pub state: AppState,
+    /// Harvest's data API in place of the organization's; tests give their
+    /// loopback server.
+    pub api_base: Option<String>,
 }
 
 impl horae_jobs::Handler for ParityJob {
@@ -792,7 +822,12 @@ impl horae_jobs::Handler for ParityJob {
         payload: serde_json::Value,
     ) -> BoxFuture<'a, Result<Completed, JobError>> {
         Box::pin(async move {
-            let payload: Payload = horae_jobs::decode_payload(payload)?;
+            // The worker has already unwrapped the versioned envelope.
+            let payload: Payload = serde_json::from_value(payload).map_err(|error| JobError {
+                error: anyhow::Error::from(error).context("invalid parity payload"),
+                permanent: true,
+                error_kind: None,
+            })?;
             let org_id = ctx.org_id();
             let cfg = crate::importers::harvest::client_settings::resolve(
                 &self.state.db,
@@ -808,7 +843,7 @@ impl horae_jobs::Handler for ParityJob {
                     org_id,
                     ctx.id(),
                     payload,
-                    ApiHttp::new()?,
+                    ApiHttp::at(self.api_base.as_deref().unwrap_or(&cfg.api_base))?,
                 ))
                 .await
                 .map_err(|error| JobError {

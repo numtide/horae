@@ -5,7 +5,6 @@
 use std::sync::{Arc, Mutex};
 
 use chrono::{Duration, NaiveDate, Utc};
-use horae_core::parity::minutes_as_hours;
 use horae_harvest::http::test_server::{Response, Server};
 use serde_json::{Value, json};
 use sqlx::PgPool;
@@ -17,12 +16,7 @@ const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111
 const OLD: &str = "2026-01-01T00:00:00Z";
 
 fn config() -> HarvestConfig {
-    HarvestConfig {
-        client_id: "test".into(),
-        client_secret: "test".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    }
+    HarvestConfig::for_tests(KEY)
 }
 
 /// A number with its exact decimal text, as Harvest sends it.
@@ -173,16 +167,36 @@ impl World {
             .map_or(1, |p| p["client"]["id"].as_i64().unwrap())
     }
 
-    fn minutes(value: &Value) -> i64 {
-        minutes(&serde_json::from_value(value.clone()).unwrap()).unwrap()
-    }
-
     fn in_range(entry: &Value, from: NaiveDate, to: NaiveDate) -> bool {
         let day: NaiveDate = entry["spent_date"].as_str().unwrap().parse().unwrap();
         day >= from && day <= to && entry["is_running"] != json!(true)
     }
 
-    /// Harvest's time report: rounded hours, billable hours and amounts.
+    /// An entry's rounded hours in hundredths; fixtures use at most two
+    /// decimals, so Harvest's exact sums are sums of these.
+    fn hundredths(entry: &Value) -> i64 {
+        let text = entry["rounded_hours"].to_string();
+        let (sign, digits) = text
+            .strip_prefix('-')
+            .map_or((1, text.as_str()), |d| (-1, d));
+        let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+        assert!(fraction.len() <= 2, "{text}");
+        sign * (whole.parse::<i64>().unwrap() * 100
+            + format!("{fraction:0<2}").parse::<i64>().unwrap())
+    }
+
+    fn rate_cents(entry: &Value) -> i64 {
+        cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap()).unwrap()
+    }
+
+    fn hours_text(hundredths: i64) -> Value {
+        let sign = if hundredths < 0 { "-" } else { "" };
+        let abs = hundredths.abs();
+        num(&format!("{sign}{}.{:02}", abs / 100, abs % 100))
+    }
+
+    /// Harvest's time report: the exact sums of its entries' rounded decimal
+    /// hours and amounts, printed to hundredths (half up).
     fn time_report(&self, dimension: &str, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
         let mut groups: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new();
         for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
@@ -193,19 +207,18 @@ impl World {
                 "tasks" => entry["task"]["id"].as_i64().unwrap(),
                 _ => entry["user"]["id"].as_i64().unwrap(),
             };
-            let minutes = Self::minutes(&entry["rounded_hours"]);
+            let hours = Self::hundredths(entry);
             let group = groups.entry(id).or_default();
-            group.0 += minutes;
+            group.0 += hours;
             if entry["billable"] == json!(true) {
-                group.1 += minutes;
-                let rate = cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap())
-                    .unwrap();
-                group.2 += (rate * minutes * 2 + 60) / 120;
+                group.1 += hours;
+                group.2 += Self::rate_cents(entry) * hours;
             }
         }
         groups
             .into_iter()
-            .map(|(id, (total, billable, mut amount))| {
+            .map(|(id, (total, billable, exact))| {
+                let mut amount = (exact + 50).div_euclid(100);
                 if dimension == "projects" && self.off_by_a_cent == Some(id) {
                     amount += 1;
                 }
@@ -217,8 +230,8 @@ impl World {
                 };
                 let mut row = json!({
                     key: id, "currency": "USD",
-                    "total_hours": num(&minutes_as_hours(total, 2)),
-                    "billable_hours": num(&minutes_as_hours(billable, 2)),
+                    "total_hours": Self::hours_text(total),
+                    "billable_hours": Self::hours_text(billable),
                     "billable_amount": num(&money_text(amount)),
                 });
                 if self.hide_amounts {
@@ -235,18 +248,17 @@ impl World {
             if entry["billable"] != json!(true) || entry["is_billed"] == json!(true) {
                 continue;
             }
-            let minutes = Self::minutes(&entry["rounded_hours"]);
-            let rate =
-                cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap()).unwrap();
+            let hours = Self::hundredths(entry);
             let group = projects
                 .entry(entry["project"]["id"].as_i64().unwrap())
                 .or_default();
-            group.0 += minutes;
-            group.1 += (rate * minutes * 2 + 60) / 120;
+            group.0 += hours;
+            group.1 += Self::rate_cents(entry) * hours;
         }
         projects
             .into_iter()
-            .map(|(project, (minutes, amount))| {
+            .map(|(project, (hours, exact))| {
+                let amount = (exact + 50).div_euclid(100);
                 let expenses = self
                     .expenses
                     .iter()
@@ -254,8 +266,8 @@ impl World {
                     .map_or(0, |(_, cents)| *cents);
                 json!({
                     "client_id": self.client_of(project), "project_id": project,
-                    "currency": "USD", "total_hours": num(&minutes_as_hours(minutes, 2)),
-                    "uninvoiced_hours": num(&minutes_as_hours(minutes, 2)),
+                    "currency": "USD", "total_hours": Self::hours_text(hours),
+                    "uninvoiced_hours": Self::hours_text(hours),
                     "uninvoiced_expenses": num(&money_text(expenses)),
                     "uninvoiced_amount": num(&money_text(amount + expenses)),
                 })
@@ -336,7 +348,6 @@ impl Harness {
             org,
             org,
             KEY,
-            // Its own account per test: report pacing is shared per account.
             &org.to_string(),
             "access",
             "refresh",
@@ -383,7 +394,6 @@ impl Harness {
     }
 
     async fn run(&self, months: ParityMonths) -> (ParityRunSummary, Vec<ParityFinding>) {
-        super::harvest::forget_report_pages(&self.org.to_string());
         let run_id = run(
             &self.pool,
             &config(),
@@ -771,5 +781,112 @@ async fn a_rounding_mismatch_is_one_configuration_finding(pool: PgPool) {
     assert_eq!(round, 0);
 }
 
+/// Entries with negative hours, which the importer refuses, are a known
+/// difference: the missing record and every total they change are
+/// `not_imported`, never unexplained.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn entries_with_negative_hours_are_known(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let (_, before) = harness.run(ParityMonths::Nightly).await;
+    // Harvest lists a correction the import refused.
+    harness
+        .world()
+        .entries
+        .push(entry(5000, today(), "-1.5", 8, "100"));
+    let (_, after) = harness.run(ParityMonths::Nightly).await;
+
+    let open = |findings: &[ParityFinding]| {
+        findings
+            .iter()
+            .filter(|f| f.class != "known")
+            .map(|f| (f.entity.clone(), f.aggregate_key.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        open(&after),
+        open(&before),
+        "{:#?}",
+        after
+            .iter()
+            .filter(|f| f.class != "known")
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        after.iter().any(|f| f.entity == "time_entry"
+            && f.rule.as_deref() == Some("not_imported")
+            && f.aggregate_key == Some(json!({"field": "negative_hours"}))),
+        "{after:?}"
+    );
+    let month = today().format("%Y-%m").to_string();
+    let project = after
+        .iter()
+        .find(|f| {
+            f.entity == "report_project"
+                && f.aggregate_key
+                    .as_ref()
+                    .is_some_and(|k| k["project"] == 8 && k["month"] == month)
+        })
+        .expect("the project's month differs");
+    assert_eq!(
+        (project.class.as_str(), project.rule.as_deref()),
+        ("known", Some("not_imported")),
+        "{project:?}"
+    );
+}
+
+/// A check queued as the page queues it runs through the worker, which
+/// hands the handler its payload already out of the versioned envelope.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_queued_check_runs_through_the_worker(pool: PgPool) {
+    use crate::config::{HarvestClient, HarvestDeployment};
+
+    let harness = Harness::import(pool, World::new()).await;
+    let pool = &harness.pool;
+    let mut write = ops::begin(pool, Caller::session(harness.org, harness.org))
+        .await
+        .unwrap();
+    let result =
+        crate::ops::harvest_parity::run(&mut write.tx, &write.actor, ParityMonths::Nightly).await;
+    let job_id = write.commit(result, &ops::NoEvents).await.unwrap();
+
+    let state = AppState::new(
+        pool.clone(),
+        Arc::new(crate::plugin::PluginRegistry::empty()),
+    )
+    .with_harvest(HarvestDeployment {
+        client: Some(HarvestClient {
+            client_id: "test".into(),
+            client_secret: "test".into(),
+        }),
+        redirect_url: Some("http://localhost/auth/harvest/callback".into()),
+        encryption_key_hex: Some(KEY.into()),
+    });
+    let mut registry = horae_jobs::Registry::default();
+    registry.register(ParityJob {
+        state,
+        api_base: Some(harness.server.base.to_string()),
+    });
+    let job = horae_jobs::claim_registered(pool, &registry, "test-worker")
+        .await
+        .unwrap()
+        .expect("the queued check");
+    horae_jobs::execute(pool, &registry, "test-worker", job)
+        .await
+        .unwrap();
+
+    let job = sqlx::query!(
+        "SELECT status, last_error FROM horae_jobs WHERE id = $1",
+        job_id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    assert_eq!(job.status, "succeeded", "{:?}", job.last_error);
+    let runs = store::runs(pool, harness.org, None, None, 5).await.unwrap();
+    assert_eq!(runs.len(), 1);
+    assert_eq!(runs[0].status, "succeeded");
+}
+
 mod planted;
 mod review2;
+mod review3;

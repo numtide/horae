@@ -8,7 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use horae_core::importers::harvest::types::EntityType;
-use horae_core::parity::{Facts, FieldDiff, Outcome, diff_fields};
+use horae_core::parity::{Facts, FieldDiff, Layer, Outcome, diff_fields};
 use uuid::Uuid;
 
 use super::harvest::Records;
@@ -26,6 +26,18 @@ fn trimmed(value: Option<&str>) -> String {
 
 fn money(value: Option<i64>) -> String {
     value.map(money_text).unwrap_or_default()
+}
+
+/// Horae's rate as compared with Harvest's. A project Harvest bills by
+/// project or by nothing is Horae's project mode, where the importer
+/// stores a rate Harvest leaves out as 0: that 0 is Harvest's missing rate.
+fn horae_rate(horae: Option<i64>, harvest_missing: bool, bill_by: Option<&str>) -> String {
+    let project_mode = !matches!(bill_by, Some("Tasks" | "People"));
+    if project_mode && harvest_missing && horae == Some(0) {
+        String::new()
+    } else {
+        money(horae)
+    }
 }
 
 /// Compares every record; returns Horae's entries as the totals layer sums
@@ -539,7 +551,7 @@ async fn task_assignments(
         let mut fields = vec![
             (
                 "billable",
-                opt(assignment.billable),
+                assignment.billable.to_string(),
                 row.billable.to_string(),
             ),
             (
@@ -554,7 +566,8 @@ async fn task_assignments(
             project.and_then(|project| project.hourly_rate.as_ref()),
             assignment.hourly_rate.as_ref(),
         ) {
-            fields.push(("rate", rate, money(row.rate_cents)));
+            let horae = horae_rate(row.rate_cents, rate.is_empty(), bill_by);
+            fields.push(("rate", rate, horae));
         }
         let ids = Ids {
             horae_id: None,
@@ -760,6 +773,11 @@ async fn time_entries(
     let horae: HashMap<Uuid, HoraeEntry> = rows.into_iter().map(|row| (row.id, row)).collect();
     let mut paired = HashSet::new();
     let by_person = scope.by_person.clone();
+    let bill_by: HashMap<i64, Option<&str>> = harvest
+        .projects
+        .iter()
+        .map(|project| (project.id, project.bill_by.as_deref()))
+        .collect();
     let mut touched = Vec::new();
     for entry in &harvest.entries {
         // A running timer, or an entry changed or created after the
@@ -775,7 +793,14 @@ async fn time_entries(
             .horae(EntityType::TimeEntry, entry.id)
             .and_then(|id| horae.get(&id))
         else {
-            unpaired(out, "time_entry", ids, Outcome::MissingInHorae, in_flight);
+            if super::negative_hours(entry) {
+                // The importer refuses negative hours: known, summed per run.
+                let hours = crate::importers::harvest::decimal(&entry.hours);
+                let field = FieldDiff::new("negative_hours", hours, "");
+                out.add_not_imported(Layer::Records, "time_entry", &[(field, true)]);
+            } else {
+                unpaired(out, "time_entry", ids, Outcome::MissingInHorae, in_flight);
+            }
             continue;
         };
         paired.insert(row.id);
@@ -841,7 +866,9 @@ async fn time_entries(
         ];
         let person_rate = by_person.contains(&entry.project.id);
         if entry.billable && !person_rate {
-            fields.push(("rate", money(harvest_rate), money(row.rate_cents)));
+            let bill_by = bill_by.get(&entry.project.id).copied().flatten();
+            let horae = horae_rate(row.rate_cents, harvest_rate.is_none(), bill_by);
+            fields.push(("rate", money(harvest_rate), horae));
         }
         let not_imported = if scope.approvals {
             diff_fields([(
@@ -895,10 +922,28 @@ async fn time_entries(
             uninvoiced: row.uninvoiced,
             cents: row.cents,
             by_person: project.is_some_and(|project| by_person.contains(&project)),
+            fixed_fee: project.is_some_and(|project| scope.fixed_fee.contains(&project)),
         });
     }
     // An entry Harvest no longer lists is extra in Horae: without the mirror
     // nothing tells whether it was deleted before or after the snapshot.
     extras(out, "time_entry", horae.into_keys(), &paired, provenance);
     Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::horae_rate;
+
+    #[test]
+    fn a_missing_rate_is_horaes_zero_only_on_project_mode() {
+        for bill_by in [Some("Project"), Some("none"), None] {
+            assert_eq!(horae_rate(Some(0), true, bill_by), "");
+            // A rate Harvest has, or a real Horae rate, is compared as is.
+            assert_eq!(horae_rate(Some(0), false, bill_by), "0.00");
+            assert_eq!(horae_rate(Some(5_000), true, bill_by), "50.00");
+        }
+        assert_eq!(horae_rate(Some(0), true, Some("Tasks")), "0.00");
+        assert_eq!(horae_rate(Some(0), true, Some("People")), "0.00");
+    }
 }

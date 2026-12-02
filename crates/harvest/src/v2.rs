@@ -38,7 +38,7 @@ pub struct ApiProject {
     // Read by the parity check; the importer does not carry them yet.
     #[serde(default = "yes")]
     pub is_billable: bool,
-    /// `Project`, `Tasks`, `People` or `none`.
+    /// `Project`, `Tasks`, `People` or `none`: which rate bills the time.
     #[serde(default)]
     pub bill_by: Option<String>,
     #[serde(default)]
@@ -49,6 +49,7 @@ pub struct ApiProject {
     pub is_fixed_fee: bool,
     #[serde(default)]
     pub fee: Option<serde_json::Number>,
+    /// The project's rate, used when it bills by project.
     #[serde(default)]
     pub hourly_rate: Option<serde_json::Number>,
 }
@@ -143,11 +144,8 @@ pub struct ApiTaskAssignment {
     #[serde(default = "yes")]
     pub is_active: bool,
     #[serde(default)]
-    pub billable: Option<bool>,
-    #[serde(default)]
+    pub billable: bool,
     pub hourly_rate: Option<serde_json::Number>,
-    #[serde(default)]
-    pub budget: Option<serde_json::Number>,
     pub updated_at: Option<DateTime<Utc>>,
 }
 
@@ -163,9 +161,8 @@ pub struct ApiUserAssignment {
     pub is_project_manager: bool,
     #[serde(default = "yes")]
     pub use_default_rates: bool,
-    #[serde(default)]
     pub hourly_rate: Option<serde_json::Number>,
-    #[serde(default)]
+    /// Hours.
     pub budget: Option<serde_json::Number>,
     pub updated_at: Option<DateTime<Utc>>,
 }

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_credentials SET updated_at = now() + interval '1 second' WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "600bb178df304b8eebf1c2b1a7278772a9d4f1cb7e37bd54d0d057d67e93fde2"
+}

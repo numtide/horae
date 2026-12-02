@@ -11,7 +11,8 @@ use chrono::{DateTime, Utc};
 use horae_core::importers::harvest::types::{EntryScan, SourceRow};
 pub(super) use horae_harvest::http;
 pub use horae_harvest::v2::{
-    ApiClient, ApiInvoice, ApiInvoiceLine, ApiProject, ApiTask, ApiTimeEntry, ApiUser,
+    ApiClient, ApiInvoice, ApiInvoiceLine, ApiProject, ApiTask, ApiTaskAssignment, ApiTimeEntry,
+    ApiUser, ApiUserAssignment,
 };
 use serde::{Deserialize, Serialize};
 

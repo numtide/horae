@@ -46,7 +46,10 @@ The task rate is the rate Harvest bills a task on a project at, by the project's
 side is what `resolve_project_rate` gives for the link without a per-person rate. An entry's rate
 is its `billable_rate` against the rate Horae's reports resolve for it, compared for billable
 entries. Harvest re-rates an unbilled entry when its task assignment's rate changes and moves the
-entry's `updated_at` (research R-2), so such an entry is in flight until the next import.
+entry's `updated_at` (research R-2), so such an entry is in flight until the next import. On a
+project Harvest bills by project or by nothing (Horae's project mode), the importer stores a rate
+Harvest leaves out as 0, so a missing Harvest rate and Horae's 0.00 compare equal there, for task
+rates and entry rates alike.
 
 Report hours are decimals that may not be whole minutes, so they are compared at Harvest's
 precision: Horae's minute total is written as decimal hours with as many decimals as Harvest's
@@ -60,7 +63,9 @@ Every aggregate is also summed from its own Harvest entries, exactly: their hour
 whole minutes, their rate × hours, each entry's amount rounded, and each entry's Horae line
 (spec 026, FR-023). Horae's entries are summed the same way, with the rate, rounded minutes,
 billable flag and line amount the reports and the uninvoiced view use. These sums are what the
-`rounding` rule checks against, and they are stored with a differing aggregate (`bound`).
+`rounding` rule checks against, and they are stored with a differing aggregate (`bound`). Horae
+must hold its sums even when Harvest prints the same figure: a Horae value off them is a
+difference whose fields show equal printed values and whose `bound` shows the expected one.
 
 ### Expenses
 
@@ -87,9 +92,18 @@ Horae cannot represent per-person rates yet. Each project with `bill_by = People
 are not compared. In an aggregate that includes its entries, their share is taken out of both
 sides (Harvest's per-entry amounts, Horae's lines) and the rest is compared under the normal
 rules: the aggregate is `unsupported` only when the rest agrees, so a by-person project never
-hides a difference elsewhere in the same client, task or person. Once the importer maps
+hides a difference elsewhere in the same client, task or person. This holds in every dimension,
+including a row made only of that time and one where Horae priced it at 0. Once the importer maps
 `bill_by` and per-person rates to Horae's rate modes, this class narrows to the modes Horae cannot
 express.
+
+### Fixed-fee projects
+
+The reports are read with `include_fixed_fee=false`, so Harvest's amounts leave out the time of
+projects with `is_fixed_fee`. The importer does not carry the fee yet, so Horae prices that time
+hourly. In an aggregate that includes such entries, their share is taken out of Horae's side (its
+lines) and of the expected sums, and the rest is compared under the normal rules: the aggregate is
+`not_imported` only when the rest agrees. Hours are compared as usual.
 
 ## Classes and rules
 
@@ -103,7 +117,9 @@ express.
 - `known` with a rule:
   - `rounding`: the difference is no larger than what rounding the aggregate's own entries
     produced (FR-031). Each side is checked on its own against the aggregate's Harvest entries.
-    Hours: Horae's minutes equal `Σ whole minutes` of the entries, and `|printed hours × 60 − Σ hours × 60| ≤ half the last printed digit of each row`.
+    Hours: Horae's minutes equal `Σ whole minutes` of the entries, and `|printed hours × 60 − Σ hours × 60| ≤ half the last printed digit of each row + Σ |hours × 60 − whole minutes|`
+    over the entries: Harvest's report may sum a finer time than the listing's hours, by at most
+    what converting each entry to minutes moved it. Horae's side gets no such room.
     Amounts: Horae's value is the sum of its own lines and equals `Σ Horae lines` of the entries
     (each entry's whole minutes at its rate), and Harvest's is `Σ rate × hours` to within half a
     step per row, or `Σ per-entry amounts`. A missing or extra entry changes Horae's side, so it is
@@ -113,7 +129,11 @@ express.
   - `not_imported`: a record that differs only in fields the importer does not carry yet. Counted
     per record, stored as one finding per entity and field with the number of records, and listed
     in the run's `not_imported` summary with whether the field can change an amount. Amounts it
-    changes still show in the totals layer, where this rule never applies;
+    changes still show in the totals layer, where this rule applies only to the share of
+    fixed-fee projects (above) and to entries with negative hours. The importer refuses those
+    entries, so each is counted here under the field `negative_hours` instead of
+    `missing_in_horae`, and in an aggregate they are counted on Harvest's side only: one they
+    explain is `not_imported`;
   - `deletion_pending`: missing in Harvest, and the last reconciliation ran before the record's
     disappearance could have been seen. Only with the mirror's reconciliation (PR 5);
   - `created_in_horae`: a Horae record without Harvest provenance (an administrator from `horae init`, a person provisioned at sign-in, an entry tracked in Horae). Counted, and stored as one

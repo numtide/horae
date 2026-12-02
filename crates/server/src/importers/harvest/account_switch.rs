@@ -24,6 +24,22 @@ pub enum ChangeError {
     NotConnected,
     #[error("{0}")]
     Blocked(&'static str),
+    #[error(
+        "The Harvest mirror keeps this organization in sync; imports and account changes wait until it is turned off"
+    )]
+    Mirrored,
+}
+
+/// Imports and account changes write what the mirror owns (FR-018).
+pub(crate) async fn refuse_while_mirrored(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !super::mirror::mirrored(conn, org_id).await?,
+        ChangeError::Mirrored
+    );
+    Ok(())
 }
 
 /// Short acceptance gate, never held over HTTP or an import. Queueing behind a
@@ -95,6 +111,7 @@ pub async fn change(
         let mut tx = connection.begin().await?;
         super::credentials::authorize_change(&mut tx, org_id, actor_id).await?;
         let current = gate(&mut tx, org_id).await?;
+        refuse_while_mirrored(&mut tx, org_id).await?;
         let inspected = status(&mut *tx, org_id, true).await?;
         let expected = Version { account_generation: generation, connection_revision: revision };
         anyhow::ensure!(current == expected && inspected.account_id.as_deref() == Some(account), ChangeError::Stale);
@@ -348,12 +365,7 @@ mod tests {
         .unwrap();
         let (lease, _stop) = jobs::claim_lease_for_test(&pool).await;
         let server = Server::start(|_| Response::json(serde_json::json!({})));
-        let cfg = crate::config::HarvestConfig {
-            client_id: "test".into(),
-            client_secret: "test".into(),
-            redirect_url: "http://localhost/callback".into(),
-            encryption_key_hex: "invalid-key-must-not-be-read".into(),
-        };
+        let cfg = crate::config::HarvestConfig::for_tests("invalid-key-must-not-be-read");
         let error = super::super::run_api_import_with_http(
             &pool,
             org,

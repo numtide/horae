@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_mirrors SET interval_secs = $2, updated_at = now() WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0ca967f63ba134ff9a7d738183cc5f0013a6d981ee97fa29236372e69281c375"
+}

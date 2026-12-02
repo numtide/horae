@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_credentials\n                SET synced_watermark = synced_watermark || jsonb_build_object($2::text, $3::text)\n              WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "98db36fccbef3f17c58deeea29e6ffbf2a4ef99c93a31526eb699489e2fa2594"
+}

@@ -76,6 +76,9 @@ struct Entry<'a> {
     groups: [String; 4],
     currency: String,
     by_person: bool,
+    fixed_fee: bool,
+    /// Refused by the importer for its negative hours.
+    refused: bool,
 }
 
 impl Entry<'_> {
@@ -123,6 +126,8 @@ fn entries<'a>(records: &'a Records, scope: &Scope) -> Vec<Entry<'a>> {
             Entry {
                 currency: currencies.get(&groups[0]).cloned().unwrap_or_default(),
                 by_person: scope.by_person.contains(&entry.project.id),
+                fixed_fee: scope.fixed_fee.contains(&entry.project.id),
+                refused: super::negative_hours(entry),
                 entry,
                 groups,
             }
@@ -136,23 +141,45 @@ type GroupKey = (String, String);
 
 /// Harvest's entries behind one group, summed exactly: the hours of all of
 /// them, the hours and amounts of the billable ones, and the amounts of the
-/// billable ones on projects billed by person.
+/// billable ones on projects billed by person or for a fixed fee. Entries
+/// the importer refused are summed apart (`refused_*`): Horae cannot hold
+/// them, and only Harvest's side counts them.
 #[derive(Default, Clone, Copy)]
 struct Expected {
     all: EntrySums,
     billable: EntrySums,
     by_person: EntrySums,
+    fixed_fee: EntrySums,
+    refused_all: EntrySums,
+    refused_billable: EntrySums,
 }
 
 impl Expected {
     fn add(&mut self, entry: &Entry<'_>) {
         let hours = entry.hours();
+        if entry.refused {
+            self.refused_all.add_hours(&hours);
+            if entry.entry.billable {
+                self.refused_billable.add_hours(&hours);
+                self.refused_billable
+                    .add_amount(&hours, entry.rate(), &entry.currency);
+            }
+            return;
+        }
         self.all.add_hours(&hours);
         if entry.entry.billable {
             self.billable.add_hours(&hours);
             self.billable
                 .add_amount(&hours, entry.rate(), &entry.currency);
+            if entry.fixed_fee {
+                self.fixed_fee.add_hours(&hours);
+                self.fixed_fee
+                    .add_amount(&hours, entry.rate(), &entry.currency);
+            }
             if entry.by_person {
+                // Counted, so `amount` sees the share even where Horae
+                // priced it at 0.
+                self.by_person.add_hours(&hours);
                 self.by_person
                     .add_amount(&hours, entry.rate(), &entry.currency);
             }
@@ -168,16 +195,19 @@ impl Expected {
             "expected_billable_minutes": self.billable.minutes,
             "expected_amount": money_text(self.billable.amount_of_lines),
             "by_person_amount": money_text(self.by_person.amount_per_entry),
+            "fixed_fee_entries": self.fixed_fee.entries,
+            "negative_hours_entries": self.refused_all.entries,
         })
     }
 }
 
-/// Horae's billable line amounts of one group, and the share of them on
-/// projects Harvest bills by person.
+/// Horae's billable line amounts of one group, and the shares of them on
+/// projects Harvest bills by person or for a fixed fee.
 #[derive(Default, Clone, Copy)]
 struct Lines {
     cents: i64,
     by_person: i64,
+    fixed_fee: i64,
 }
 
 impl Lines {
@@ -186,15 +216,21 @@ impl Lines {
         if line.by_person {
             self.by_person += line.cents;
         }
+        if line.fixed_fee {
+            self.fixed_fee += line.cents;
+        }
     }
 }
 
 /// How one differing field is explained.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Explained {
     Rounding,
     /// Only the share of projects billed by person differs.
     Unsupported,
+    /// Only the share of fixed-fee projects differs: the importer does not
+    /// carry the fee.
+    NotImported,
     No,
 }
 
@@ -203,17 +239,21 @@ fn facts(explained: &[Explained], stale: bool) -> Facts {
     let all = |allowed: &[Explained]| {
         !explained.is_empty() && explained.iter().all(|e| allowed.contains(e))
     };
+    use Explained::{NotImported, Rounding, Unsupported};
     Facts {
-        rounding: all(&[Explained::Rounding]),
-        unsupported: all(&[Explained::Rounding, Explained::Unsupported]),
+        rounding: all(&[Rounding]),
+        unsupported: explained.contains(&Unsupported) && all(&[Rounding, Unsupported, NotImported]),
+        not_imported: all(&[Rounding, NotImported]),
         stale,
         ..Facts::default()
     }
 }
 
-/// How a differing amount is explained: by rounding, by the share of
-/// projects billed by person alone (taken out of both sides, the rest
-/// agrees), or not at all.
+/// How a differing amount is explained: by rounding; by entries the
+/// importer refused (counted on Harvest's side only); by the share of
+/// fixed-fee projects alone (Harvest's amount leaves it out, so it is taken
+/// out of Horae's and the rest agrees); by the share of projects billed by
+/// person alone (taken out of both sides); or not at all.
 fn amount(
     harvest: i64,
     horae: i64,
@@ -226,23 +266,54 @@ fn amount(
     if amount_explained(harvest, horae, lines.cents, rows, &expected.billable, step) {
         return Explained::Rounding;
     }
+    let (mut horae, mut own, mut sums) = (horae, lines.cents, expected.billable);
+    if expected.refused_billable.entries > 0 {
+        sums = sums.with_harvest_only(&expected.refused_billable);
+        if amount_explained(harvest, horae, own, rows, &sums, step) {
+            return Explained::NotImported;
+        }
+    }
+    let fixed_fee = expected.fixed_fee.entries > 0 || lines.fixed_fee != 0;
+    if fixed_fee {
+        horae -= lines.fixed_fee;
+        own -= lines.fixed_fee;
+        sums = sums.without_amounts(&expected.fixed_fee);
+        if amount_explained(harvest, horae, own, rows, &sums, step) {
+            return Explained::NotImported;
+        }
+    }
     if expected.by_person.entries == 0 && lines.by_person == 0 {
         return Explained::No;
     }
-    let rest = expected.billable.less_amounts(&expected.by_person);
-    let (harvest, horae) = (
+    let rest = sums.less_amounts(&expected.by_person);
+    if amount_explained(
         harvest - expected.by_person.amount_per_entry,
         horae - lines.by_person,
-    );
-    if amount_explained(
-        harvest,
-        horae,
-        lines.cents - lines.by_person,
+        own - lines.by_person,
         rows,
         &rest,
         step,
     ) {
         Explained::Unsupported
+    } else {
+        Explained::No
+    }
+}
+
+/// How a differing hours total is explained: by rounding, by entries the
+/// importer refused (Harvest's side counts them, Horae's cannot), or not
+/// at all.
+fn hours_explanation(
+    rows: &[&str],
+    horae: i64,
+    sums: &EntrySums,
+    refused: &EntrySums,
+) -> Explained {
+    if hours_explained(rows, horae, sums) {
+        Explained::Rounding
+    } else if refused.entries > 0 && hours_explained(rows, horae, &sums.with_harvest_only(refused))
+    {
+        Explained::NotImported
     } else {
         Explained::No
     }
@@ -381,7 +452,27 @@ fn compare_groups(
                 if minutes(&row.total_hours) == Some(0) {
                     continue;
                 }
-                (Outcome::MissingInHorae, self::facts(&[], stale))
+                if expected.all.entries == 0 && expected.refused_all.entries > 0 {
+                    // Only entries the importer refused: compared against
+                    // nothing, so each field can be explained by them.
+                    let nothing = ReportRow {
+                        group_id: uuid::Uuid::nil(),
+                        label: String::new(),
+                        total_minutes: 0,
+                        rounded_minutes: 0,
+                        billable_minutes: 0,
+                        billable_cents: row.billable_amount.as_ref().map(|_| 0),
+                        cost_cents: None,
+                        currency: group.1.clone(),
+                        cost_currency: String::new(),
+                    };
+                    let (fields, explained) =
+                        group_fields(row, &nothing, &group.1, &expected, Lines::default());
+                    bound = Some(expected.bound());
+                    (Outcome::Different(fields), self::facts(&explained, stale))
+                } else {
+                    (Outcome::MissingInHorae, self::facts(&[], stale))
+                }
             }
             (None, Some(row)) => {
                 if row.total_minutes == 0 {
@@ -416,7 +507,11 @@ fn compare_groups(
 }
 
 /// The differing fields of one group, and how each is explained. An amount
-/// one side reports and the other withholds is a difference too.
+/// one side reports and the other withholds is a difference too, and so is
+/// a Horae value off the sum of Harvest's entries when Harvest happens to
+/// print the same figure: a Horae-only entry can close the gap between
+/// Harvest's exact sum and its per-entry conversion. The finding's `bound`
+/// then shows the expected value.
 fn group_fields(
     harvest: &ApiTimeReportRow,
     horae: &ReportRow,
@@ -426,36 +521,38 @@ fn group_fields(
 ) -> (Vec<FieldDiff>, Vec<Explained>) {
     let mut fields = Vec::new();
     let mut explained = Vec::new();
-    for (field, theirs, ours, sums) in [
+    for (field, theirs, ours, sums, refused) in [
         (
             "hours",
             &harvest.total_hours,
             horae.rounded_minutes,
             &expected.all,
+            &expected.refused_all,
         ),
         (
             "billable_hours",
             &harvest.billable_hours,
             horae.billable_minutes,
             &expected.billable,
+            &expected.refused_billable,
         ),
     ] {
         let text = crate::importers::harvest::decimal(theirs);
         let places = decimals(&text).max(REPORT_DECIMALS);
         let ours_text = minutes_as_hours(ours, places);
         let theirs_text = padded(&text, places);
-        if theirs_text != ours_text {
-            explained.push(if hours_explained(&[&text], ours, sums) {
-                Explained::Rounding
-            } else {
-                Explained::No
-            });
+        if theirs_text != ours_text || ours != sums.minutes {
+            explained.push(hours_explanation(&[&text], ours, sums, refused));
             fields.push(FieldDiff::new(field, theirs_text, ours_text));
         }
     }
     let theirs = harvest.billable_amount.as_ref().and_then(cents);
     match (theirs, horae.billable_cents) {
-        (Some(theirs), Some(ours)) if theirs != ours => {
+        (Some(theirs), Some(ours))
+            if theirs != ours
+                || ours != lines.cents
+                || ours != expected.billable.amount_of_lines =>
+        {
             explained.push(amount(theirs, ours, lines, expected, 1, currency));
             fields.push(FieldDiff::new(
                 "billable_amount",
@@ -708,7 +805,11 @@ async fn uninvoiced(
         let outcome = match theirs {
             None if client.unbilled_minutes == 0 => None,
             None => Some((Outcome::ExtraInHorae, Explained::No)),
-            Some(minutes) if minutes != client.unbilled_minutes => {
+            // As in `group_fields`, Horae must also hold its entries' sum.
+            Some(minutes)
+                if minutes != client.unbilled_minutes
+                    || client.unbilled_minutes != sums.billable.minutes =>
+            {
                 let texts: Vec<&str> = rows.into_iter().flatten().map(String::as_str).collect();
                 Some((
                     Outcome::Different(vec![FieldDiff::new(
@@ -716,11 +817,12 @@ async fn uninvoiced(
                         minutes,
                         client.unbilled_minutes,
                     )]),
-                    if hours_explained(&texts, client.unbilled_minutes, &sums.billable) {
-                        Explained::Rounding
-                    } else {
-                        Explained::No
-                    },
+                    hours_explanation(
+                        &texts,
+                        client.unbilled_minutes,
+                        &sums.billable,
+                        &sums.refused_billable,
+                    ),
                 ))
             }
             Some(_) => Some((Outcome::Equal, Explained::No)),
@@ -747,14 +849,20 @@ async fn uninvoiced(
             let (outcome, explained) = match amounts.get(&group).copied() {
                 None if time.cents == 0 => continue,
                 None => (Outcome::ExtraInHorae, Explained::No),
-                Some((theirs, rows)) if theirs != time.cents => (
-                    Outcome::Different(vec![FieldDiff::new(
-                        "uninvoiced_amount",
-                        money_text(theirs),
-                        money_text(time.cents),
-                    )]),
-                    amount(theirs, time.cents, lines, &sums, rows, &group.1),
-                ),
+                Some((theirs, rows))
+                    if theirs != time.cents
+                        || time.cents != lines.cents
+                        || time.cents != sums.billable.amount_of_lines =>
+                {
+                    (
+                        Outcome::Different(vec![FieldDiff::new(
+                            "uninvoiced_amount",
+                            money_text(theirs),
+                            money_text(time.cents),
+                        )]),
+                        amount(theirs, time.cents, lines, &sums, rows, &group.1),
+                    )
+                }
                 Some(_) => (Outcome::Equal, Explained::No),
             };
             let different = matches!(outcome, Outcome::Different(_));
@@ -850,5 +958,82 @@ fn billing_by_person(scope: &Scope, reports: &Reports, out: &mut Comparison) {
                 ..Facts::default()
             },
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Billable entries of `hours` at `rate` cents an hour, in EUR.
+    fn billed(entries: &[(&str, i64)]) -> EntrySums {
+        let mut sums = EntrySums::default();
+        for (hours, rate) in entries {
+            sums.add_hours(hours);
+            sums.add_amount(hours, *rate, "EUR");
+        }
+        sums
+    }
+
+    fn explain(harvest: i64, horae: i64, lines: Lines, expected: &Expected) -> Explained {
+        amount(harvest, horae, lines, expected, 1, "EUR")
+    }
+
+    #[test]
+    fn time_billed_by_person_is_unsupported_even_where_horae_priced_it_at_zero() {
+        // A person row made only of People-billed time: 10 h at 100.00 in
+        // Harvest, nothing in Horae.
+        let share = billed(&[("10", 10_000)]);
+        let expected = Expected {
+            all: share,
+            billable: share,
+            by_person: share,
+            ..Expected::default()
+        };
+        assert_eq!(
+            explain(100_000, 0, Lines::default(), &expected),
+            Explained::Unsupported
+        );
+        // Beside it, an hour of other time Horae lacks is still a difference.
+        let both = billed(&[("10", 10_000), ("1", 10_000)]);
+        let expected = Expected {
+            all: both,
+            billable: both,
+            by_person: share,
+            ..Expected::default()
+        };
+        assert_eq!(
+            explain(110_000, 0, Lines::default(), &expected),
+            Explained::No
+        );
+    }
+
+    #[test]
+    fn a_fixed_fee_share_harvest_leaves_out_is_not_imported() {
+        // 5 h of hourly time and 10 h on a fixed-fee project, at 100.00:
+        // Harvest's amount holds the 5 h, Horae prices all 15.
+        let fixed = billed(&[("10", 10_000)]);
+        let all = billed(&[("5", 10_000), ("10", 10_000)]);
+        let expected = Expected {
+            all,
+            billable: all,
+            fixed_fee: fixed,
+            ..Expected::default()
+        };
+        let lines = Lines {
+            cents: 150_000,
+            fixed_fee: 100_000,
+            ..Lines::default()
+        };
+        assert_eq!(
+            explain(50_000, 150_000, lines, &expected),
+            Explained::NotImported
+        );
+        // An extra hour on the hourly side is not hidden by the fixed fee.
+        let lines = Lines {
+            cents: 160_000,
+            ..lines
+        };
+        assert_eq!(explain(50_000, 160_000, lines, &expected), Explained::No);
     }
 }

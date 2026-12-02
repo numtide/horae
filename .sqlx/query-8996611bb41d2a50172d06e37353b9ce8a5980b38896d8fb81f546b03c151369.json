@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project_member_costs (id, org_id, project_id, user_id, cost_rate_cents)\n         SELECT $1, $2, a.project_id, a.user_id, 5000 FROM assignments a\n           JOIN projects p ON p.id = a.project_id WHERE p.org_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8996611bb41d2a50172d06e37353b9ce8a5980b38896d8fb81f546b03c151369"
+}

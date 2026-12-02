@@ -126,8 +126,11 @@ maintainer approved these corrections, which supersede the bullets above where t
   confirms it nor resets it.
 - The rounding rule checks each side against the aggregate's own Harvest entries, exactly: Horae
   must hold what its conversion and pricing give for those entries (and the sum of its own lines),
-  and Harvest's report must print the entries' exact sum to within half its last digit. A whole
-  missing or extra entry is never rounding.
+  and Harvest's report must print the entries' exact sum to within half its last digit, plus
+  for hours what converting each entry to whole minutes moved it (Harvest's report can sum a
+  finer time than the listing's hours). A whole
+  missing or extra entry is never rounding. Horae is held to that even when both sides print the
+  same figure, since an entry only Horae has can close the gap between the two.
 - Projects billed by person: their share is taken out of an aggregate's amount on both sides, and
   the aggregate is `unsupported` only when the rest agrees.
 - A report amount one side withholds is a difference. Records that differ only in fields the
@@ -406,9 +409,9 @@ schedule across a daylight-saving change.
   provenance today (007).
 - A record Harvest reports with a value Horae refuses (an invalid currency, an unknown time zone):
   the record is an error in the pass report, the rest of the pass continues, and the record's entity
-  watermark is held back so the next pass tries it again.
-- Parity's report layer needs more requests than the Reports API allows in one run: the job paces
-  itself under the limit and, for long histories, spreads older months over several nights
+  watermark stops just before it, so the next pass tries it again.
+- Parity's report layer needs more requests than the Reports API allows in one run: its requests go
+  through the account's limiter, shared with the mirror and the importer (research R-1), and, for long histories, spreads older months over several nights
   (FR-035).
 - Two server instances: only one runs the scheduler at a time; workers on both may claim jobs, and a
   concurrency key still allows one pass per organization.
@@ -471,9 +474,16 @@ schedule across a daylight-saving change.
   Harvest id with the importer's mapping and conversions (hours to integer minutes, amounts to minor
   units with their currency), so that a record imported once and mirrored afterwards is the same
   record. Assignment fields Horae has no place for are counted as unsupported fields, not errors.
-- **FR-013**: Each entity MUST have one stored watermark. A pass MUST advance an entity's watermark
-  only when that entity's step finished without errors that hold it back, to the time the step
-  started minus a safety margin. A pass interrupted part way MUST resume from the stored watermarks.
+  A user assignment is project membership in Horae (`assignments`, with its rate); a project
+  manager flag, and a person's email and active flag, are never applied and are recorded for an
+  administrator (decided 2026-12-01, research R-3). Invoices are read before time entries, which
+  link to them (the import's order).
+- **FR-013**: Each entity MUST have one stored watermark. When an entity's step finishes, a pass
+  MUST store its watermark at the time the step started minus a safety margin, or one second before
+  the oldest record the step failed or deferred when that is earlier, so those records are read
+  again on the next pass while newer ones are not. A step that cannot place its failures (fewer
+  records than Harvest listed) MUST keep its watermark. A pass interrupted part way MUST resume from
+  the stored watermarks.
 - **FR-014**: A pass MUST NOT write a record that is unchanged since Horae last wrote it, and MUST
   count it as skipped.
 - **FR-015**: Passes MUST stay under Harvest's limits: at most 100 requests per 15 seconds for
@@ -562,10 +572,12 @@ schedule across a daylight-saving change.
     FR-023); a report amount or hours total whose Horae value is exactly what Horae's conversion
     and pricing give for the aggregate's own Harvest entries (and, for amounts, the sum of its own
     lines), and whose Harvest value is those entries' exact sum to within half the report's last
-    digit;
+    digit (for hours, plus what converting each entry to whole minutes moved it);
   - unsupported: what Horae does not model (the share of projects billed by person, when the rest
-    of the aggregate agrees; Harvest's draft invoices);
-  - not imported: a field the importer does not carry yet (FR-028);
+    of the aggregate agrees, in every dimension; Harvest's draft invoices);
+  - not imported: a field the importer does not carry yet (FR-028); in a report amount the
+    share of fixed-fee projects, when the rest of the aggregate agrees; and Harvest entries with
+    negative hours, which the importer refuses, with the totals they explain;
   - created in Horae: a Horae record without Harvest provenance (FR-028);
   - deletion pending: a record gone from Harvest since the last reconciliation (mirror only);
   - in flight: a record changed after the snapshot (FR-027);

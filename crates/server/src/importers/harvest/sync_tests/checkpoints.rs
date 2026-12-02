@@ -6,12 +6,7 @@ use super::*;
 use crate::jobs;
 
 pub(super) fn config() -> HarvestConfig {
-    HarvestConfig {
-        client_id: "test".into(),
-        client_secret: "test".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    }
+    HarvestConfig::for_tests(KEY)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

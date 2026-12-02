@@ -178,14 +178,27 @@ fn report_hours_allow_what_converting_the_entries_produced() {
     assert!(hours_explained(&["19.80"], 1200, &meetings));
     assert!(!hours_explained(&["19.80"], 1210, &meetings));
     assert!(!hours_explained(&["19.80"], 1190, &meetings));
-    // Harvest's side must print its entries: a report off by a minute is not.
-    assert!(!hours_explained(&["19.82"], 1200, &meetings));
+    // Harvest's side may print anywhere from its entries' exact sum (1188)
+    // to their whole minutes (1200), the 12 minutes the conversion moved,
+    // plus half its last digit, and no further.
+    assert_eq!(meetings.minute_residue, 12 * 1_000_000_000);
+    assert!(hours_explained(&["19.82"], 1200, &meetings));
+    assert!(hours_explained(&["20.00"], 1200, &meetings));
+    assert!(!hours_explained(&["20.01"], 1200, &meetings));
+    assert!(!hours_explained(&["19.59"], 1200, &meetings));
+    // 1.41 h and 1.42 h are 84.6 and 85.2 minutes, stored as 85 each: a
+    // report of 2.84 h is within the 0.6 minutes the conversion moved.
+    let pair = sums(&["1.41", "1.42"]);
+    assert!(hours_explained(&["2.84"], 170, &pair));
+    assert!(!hours_explained(&["2.84"], 171, &pair));
     // Whole quarter hours convert exactly: two missing entries are not
     // rounding, however many entries the aggregate has.
     let quarters = sums(&["0.25"; 60]);
     assert!(hours_explained(&["15"], 900, &quarters));
     assert!(!hours_explained(&["15"], 870, &quarters));
     assert!(!hours_explained(&["15"], 899, &quarters));
+    // With no conversion residue Harvest's side gets no extra room.
+    assert!(!hours_explained(&["15.01"], 900, &quarters));
     // Two printed decimals hide 0.3 minutes, and `1.5` reads as `1.50`.
     let one = sums(&["1.5"]);
     assert!(hours_explained(&["1.5"], 90, &one));
@@ -359,17 +372,4 @@ fn fingerprints_follow_ids_and_class_not_fields() {
         fingerprint(&key(1, Class::Different)),
         fingerprint(&key(1, Class::MissingInHorae))
     );
-}
-
-#[test]
-fn report_requests_wait_once_the_window_is_full() {
-    use std::time::Duration as Span;
-    let sent: Vec<_> = (0..90).map(Span::from_secs).collect();
-    assert_eq!(report_wait(&sent[..89], Span::from_secs(100)), Span::ZERO);
-    // The oldest left the window at 900 s.
-    assert_eq!(
-        report_wait(&sent, Span::from_secs(100)),
-        Span::from_secs(800)
-    );
-    assert_eq!(report_wait(&sent, Span::from_secs(901)), Span::ZERO);
 }

@@ -125,6 +125,8 @@ pub fn MenuItem(
     if disabled {
         class.push_str(" disabled");
     }
+    // A disabled item stays focusable (`aria-disabled`, not `disabled`), so
+    // arrow keys and screen readers reach it and the reason it carries.
     rsx! {
         button {
             id,
@@ -132,9 +134,13 @@ pub fn MenuItem(
             role: "menuitem",
             tabindex: "-1",
             "aria-current": selected.then_some("true"),
+            "aria-disabled": disabled.then_some("true"),
             class: "{class}",
-            disabled,
-            onclick: move |e| onclick.call(e),
+            onclick: move |e| {
+                if !disabled {
+                    onclick.call(e);
+                }
+            },
             {children}
         }
     }

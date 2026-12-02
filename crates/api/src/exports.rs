@@ -19,6 +19,8 @@ pub use groups::export_csv as export_time_groups_csv;
 pub use groups::export_xlsx as export_time_groups_xlsx;
 mod limits;
 mod streaming;
+mod tasks;
+pub use tasks::{export_tasks_csv, export_tasks_xlsx};
 
 #[cfg(test)]
 mod privacy_tests;
