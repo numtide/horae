@@ -1,7 +1,7 @@
 //! How Harvest prices time, carried into Horae: a project's billing mode,
 //! rate and currency, the rate and billability of each task on a project,
-//! people's default and cost rates, and the rate of each person's assignment
-//! to a project. Shared by the import and the mirror.
+//! and the rate of each person's assignment to a project. Shared by the
+//! import and the mirror.
 //!
 //! | Harvest `bill_by` | `project_settings.rate_mode` | `projects.rate_cents` |
 //! |-------------------|------------------------------|-----------------------|
@@ -17,6 +17,11 @@
 //!
 //! Billing belongs to Harvest only on the projects the import created. A
 //! Horae project the import matched by code or name keeps its own.
+//!
+//! On a project billed by person, an assignment that uses the person's
+//! default rates carries that rate, and a person whose assignment Harvest
+//! made inactive stays a member, at the assignment's rate, once they have
+//! time on the project: Harvest still prices that time.
 //!
 //! A rate Horae cannot keep exactly is left out on its own: the record it
 //! belongs to imports, and the rate is reported.
@@ -272,39 +277,41 @@ pub async fn link_task(
     Ok(())
 }
 
-/// Sets the person's billable and cost rates to Harvest's, each only when
-/// Harvest has one Horae can keep.
-pub async fn apply_person_rates(
-    conn: &mut PgConnection,
-    user_id: Uuid,
-    billable: Option<i64>,
-    cost: Option<i64>,
-) -> sqlx::Result<()> {
-    if billable.is_none() && cost.is_none() {
-        return Ok(());
+/// The rate of a person's assignment: its own when it does not use the
+/// person's default rates. When it does, on a project billed by person, the
+/// person's default billable rate, because people's rates stay off their
+/// accounts (spec 019 FR-011) and the assignment is where Horae can price
+/// their time. Otherwise none.
+pub fn assignment_rate(
+    assignment: &ApiUserAssignment,
+    default_rate: Option<&serde_json::Number>,
+    bills_by_person: bool,
+    skipped: &mut Vec<Skipped>,
+) -> RateWrite {
+    if !assignment.use_default_rates {
+        RateWrite::of("hourly_rate", assignment.hourly_rate.as_ref(), skipped)
+    } else if bills_by_person {
+        RateWrite::of("default_hourly_rate", default_rate, skipped)
+    } else {
+        RateWrite::Set(None)
     }
-    sqlx::query!(
-        "UPDATE users SET billable_rate_cents = COALESCE($2, billable_rate_cents),
-                          cost_rate_cents = COALESCE($3, cost_rate_cents)
-         WHERE id = $1 AND (billable_rate_cents IS DISTINCT FROM COALESCE($2, billable_rate_cents)
-                         OR cost_rate_cents IS DISTINCT FROM COALESCE($3, cost_rate_cents))",
-        user_id,
-        billable,
-        cost,
-    )
-    .execute(conn)
-    .await?;
-    Ok(())
 }
 
-/// The rate of a person's assignment: its own when it does not use the
-/// person's default rates, else none, so the person's rate applies.
-pub fn assignment_rate(assignment: &ApiUserAssignment, skipped: &mut Vec<Skipped>) -> RateWrite {
-    if assignment.use_default_rates {
-        RateWrite::Set(None)
-    } else {
-        RateWrite::of("hourly_rate", assignment.hourly_rate.as_ref(), skipped)
-    }
+/// Whether the person is a member of the project or has time on it.
+pub async fn on_project(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM assignments WHERE project_id = $1 AND user_id = $2)
+               OR EXISTS(SELECT 1 FROM time_entries WHERE project_id = $1 AND user_id = $2)
+           AS "on_project!""#,
+        project_id,
+        user_id,
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// What [`add_member`] did to the person's membership of the project.

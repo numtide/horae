@@ -341,6 +341,12 @@ async fn apply_within(
             .await
             .map_err(|e| (EntityType::TimeEntry, e))?;
     pending.user = Some((user_key, user_id));
+    // A rerun with the same rate changes nothing, so a second entry adds no one.
+    if let Some(rate) = cache.member_on_time(project_id, user_id) {
+        super::billing::add_member(sp, project_id, user_id, super::billing::RateWrite::Set(rate))
+            .await
+            .map_err(|e| (EntityType::TimeEntry, e.into()))?;
+    }
     let person_outcome = person_outcome.filter(|_| !cache.person_counted(user_id));
     if person_outcome.is_some() {
         pending.person = Some(user_id);

@@ -99,15 +99,16 @@ import can never run together.
 `none` → `project` at a zero rate), each task assignment sets its project task's billability and
 rate, and the project follows its client's currency while none of its time is invoiced. All of
 this applies only to projects the import created; a Horae project matched by code or name keeps
-its own. People's `default_hourly_rate` and `cost_rate` become their billable and cost rates, and
-each active user assignment becomes an `assignments` row whose rate is the assignment's
-`hourly_rate` when it does not use the default rates. With that, the person's rate on a project has
-a Horae column (`assignments.rate_cents`), and people-billed projects price as Harvest prices them.
-A project billed by project no longer needs its rate copied into its task rates. A rate Horae
-cannot keep exactly is reported and left out without failing its record. One difference remains for parity to classify: Horae applies a person's default rate only
-when the project's currency is the organization's default, while Harvest applies it as a plain
-number in any currency. No production project was affected as of 2026-12-01 (the one person-billed
-project outside the default currency has per-project rates for everyone).
+its own. Each active user assignment becomes an `assignments` row whose rate is the assignment's
+`hourly_rate` when it does not use the default rates. People's own rates stay off their accounts
+(019 FR-011). On a project billed by person, an assignment that uses the default rates instead
+carries the person's `default_hourly_rate`, and a person whose assignment is inactive but who has
+time on the project keeps the membership at the assignment's rate (harvest-parity D-021). The
+mirror reuses this on every pass, so a changed default rate moves to those assignments. With that,
+the person's rate on a project has a Horae column (`assignments.rate_cents`), and people-billed
+projects price as Harvest prices them, in any currency. A project billed by project no longer
+needs its rate copied into its task rates. A rate Horae cannot keep exactly is reported and left
+out without failing its record.
 
 Rationale: FR-012 asks for the importer's mapping, and the provenance table already makes upserts
 idempotent.

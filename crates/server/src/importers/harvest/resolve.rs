@@ -145,6 +145,11 @@ pub struct RunCache {
     /// What the invoice phase made of each Harvest invoice, by Harvest id.
     #[serde(default)]
     invoices: HashMap<i64, InvoiceSlot>,
+    /// People whose inactive Harvest assignment makes them members of a
+    /// project billed by person once they have time on it, with the
+    /// assignment's rate, by project and person.
+    #[serde(default)]
+    members_on_time: HashMap<Uuid, HashMap<Uuid, Option<i64>>>,
 }
 
 /// A Harvest invoice as the entries of the same run see it.
@@ -177,6 +182,19 @@ impl RunCache {
 
     pub fn parent_failed(&self, entity: EntityType, id: i64) -> bool {
         self.failed_parents.contains(&(entity, id))
+    }
+
+    pub fn add_member_on_time(&mut self, project_id: Uuid, user_id: Uuid, rate: Option<i64>) {
+        self.members_on_time
+            .entry(project_id)
+            .or_default()
+            .insert(user_id, rate);
+    }
+
+    /// The rate the person joins the project at when they have time on it,
+    /// if their inactive assignment keeps them there.
+    pub fn member_on_time(&self, project_id: Uuid, user_id: Uuid) -> Option<Option<i64>> {
+        self.members_on_time.get(&project_id)?.get(&user_id).copied()
     }
 
     pub fn set_invoice(&mut self, harvest_id: i64, slot: InvoiceSlot) {

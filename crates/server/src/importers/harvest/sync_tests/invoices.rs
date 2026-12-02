@@ -1453,34 +1453,46 @@ async fn jobs_void_drafts_bring_them_back_and_free_deleted_numbers(pool: PgPool)
     assert_eq!(report.summary.invoices.created, 0);
 }
 
-/// A 403 on invoices names what the connection lacks on the inline path too.
+/// A 403 names the collection the connection cannot read on the inline path
+/// too; only invoices read as invoices.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn an_inline_run_refused_invoices_says_so(pool: PgPool) {
+async fn an_inline_run_refused_a_collection_names_it(pool: PgPool) {
+    use super::super::ApiImportError;
     use super::super::api_source::http::test_server::{Response, Server};
+    use crate::models::HarvestCollection;
     let org = setup(&pool).await;
-    let server = Server::start(|url| {
-        if url.path().ends_with("/invoices") {
-            return Response {
-                status: 403,
-                headers: vec![],
-                body: vec![],
-            };
-        }
-        fixture_page(url, FirstEntry::Valid)
-    });
-    let result = run_api_import_with_http(
-        &pool,
-        org,
-        "USD",
-        &config(),
-        ImportMode::Commit,
-        SyncScope::Full,
-        super::super::api_source::http::ApiHttp::local(server.base.clone()),
-        None,
-    )
-    .await;
-    assert!(
-        matches!(result, Err(super::super::ApiImportError::InvoicesForbidden)),
-        "{result:?}"
-    );
+    for refused in ["/invoices", "/user_assignments", "/time_entries"] {
+        let server = Server::start(move |url| {
+            if url.path().ends_with(refused) {
+                return Response {
+                    status: 403,
+                    headers: vec![],
+                    body: vec![],
+                };
+            }
+            fixture_page(url, FirstEntry::Valid)
+        });
+        let result = run_api_import_with_http(
+            &pool,
+            org,
+            "USD",
+            &config(),
+            ImportMode::Commit,
+            SyncScope::Full,
+            super::super::api_source::http::ApiHttp::local(server.base.clone()),
+            None,
+        )
+        .await;
+        let named = match &result {
+            Err(ApiImportError::InvoicesForbidden) => Some("/invoices"),
+            Err(ApiImportError::CollectionForbidden(HarvestCollection::UserAssignments)) => {
+                Some("/user_assignments")
+            }
+            Err(ApiImportError::CollectionForbidden(HarvestCollection::TimeEntries)) => {
+                Some("/time_entries")
+            }
+            _ => None,
+        };
+        assert_eq!(named, Some(refused), "{result:?}");
+    }
 }

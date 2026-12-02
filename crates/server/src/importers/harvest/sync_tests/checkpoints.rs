@@ -530,7 +530,7 @@ async fn a_running_job_saves_the_catalog_total_once_downloaded(pool: PgPool) {
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgPool) {
     let org = setup(&pool).await;
-    use crate::models::JobErrorKind;
+    use crate::models::{HarvestCollection, JobErrorKind};
     for (path, status, outcome, message, kind) in [
         (
             "/users",
@@ -543,8 +543,17 @@ async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgP
             "/users",
             403,
             "failed",
-            "HTTP 403",
-            Some(JobErrorKind::Forbidden),
+            "refused access to people (HTTP 403)",
+            Some(JobErrorKind::CollectionForbidden(HarvestCollection::Users)),
+        ),
+        (
+            "/user_assignments",
+            403,
+            "failed",
+            "refused access to people's project assignments (HTTP 403)",
+            Some(JobErrorKind::CollectionForbidden(
+                HarvestCollection::UserAssignments,
+            )),
         ),
         (
             "/invoices",

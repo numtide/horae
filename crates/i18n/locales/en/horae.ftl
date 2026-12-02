@@ -707,6 +707,17 @@ harvest-client-change-confirm = Save and disconnect
 
 harvest-run-invoices-forbidden = The Harvest user who connected Horae can't read invoices, which the import needs.
 harvest-run-invoices-forbidden-hint = Reconnect as a Harvest administrator, or ask one to let this user create and edit invoices.
+# The Harvest collection the connected user cannot read, by its API name.
+harvest-run-collection-forbidden = { $collection ->
+    [clients] The Harvest user who connected Horae can't read clients, which the import needs.
+    [projects] The Harvest user who connected Horae can't read projects, which the import needs.
+    [tasks] The Harvest user who connected Horae can't read tasks, which the import needs.
+    [task_assignments] The Harvest user who connected Horae can't read the tasks of each project, which the import needs.
+    [users] The Harvest user who connected Horae can't read people, which the import needs.
+    [user_assignments] The Harvest user who connected Horae can't read people's project assignments, which the import needs.
+   *[time_entries] The Harvest user who connected Horae can't read time entries, which the import needs.
+}
+harvest-run-collection-forbidden-hint = Ask a Harvest administrator to connect Horae.
 harvest-history-ready = Ready to import
 harvest-history-imported = Imported
 harvest-history-replaced = Replaced by a newer run

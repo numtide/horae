@@ -546,6 +546,11 @@ async fn a_stopped_run_says_what_to_do_for_each_error_kind() {
             "Reconnect as another user",
         ),
         (
+            models::JobErrorKind::CollectionForbidden(models::HarvestCollection::UserAssignments),
+            "project assignments, which the import needs",
+            "Reconnect as another user",
+        ),
+        (
             models::JobErrorKind::Unavailable,
             "respond after several tries",
             "Continue preview",
@@ -568,9 +573,18 @@ async fn a_stopped_run_says_what_to_do_for_each_error_kind() {
         assert!(html.contains("data-testid=\"new-preview\""), "{html}");
         if matches!(
             kind,
-            models::JobErrorKind::Forbidden | models::JobErrorKind::InvoicesForbidden
+            models::JobErrorKind::Forbidden
+                | models::JobErrorKind::CollectionForbidden(_)
+                | models::JobErrorKind::InvoicesForbidden
         ) {
             assert!(html.contains("Harvest account 1000001"), "{html}");
+        }
+        if matches!(kind, models::JobErrorKind::CollectionForbidden(_)) {
+            assert!(
+                html.contains("Ask a Harvest administrator to connect Horae."),
+                "{html}"
+            );
+            assert!(!html.contains("create and edit invoices"), "{html}");
         }
     }
 }

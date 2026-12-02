@@ -9,7 +9,8 @@ use crate::ops::{Caller, begin_read};
 /// Harvest projects 20–23 bill by Project, Tasks, People and none. Every
 /// entry's own rate is 40, the task's rate on project 21 is 45, the project
 /// rates 100, people's default rates 50 and 60, and one assignment 80, so a
-/// wrong precedence shows in the amounts.
+/// wrong precedence shows in the amounts. Inactive assignment 32 is on a
+/// project billed by project, so it adds nobody.
 fn billing_data() -> HarvestData {
     let entry = |id: i64, project: i64, user: i64| {
         json!({"id":id,"spent_date":"2026-01-01","hours":1,"billable":true,"billable_rate":40,
@@ -70,13 +71,6 @@ fn billing_data() -> HarvestData {
 
 async fn project_id(pool: &PgPool, org: Uuid, harvest_id: i64) -> Uuid {
     provenance::lookup(pool, org, EntityType::Project, harvest_id)
-        .await
-        .unwrap()
-        .unwrap()
-}
-
-async fn user_id(pool: &PgPool, org: Uuid, harvest_id: i64) -> Uuid {
-    provenance::lookup(pool, org, EntityType::Person, harvest_id)
         .await
         .unwrap()
         .unwrap()
@@ -250,18 +244,20 @@ async fn each_project_prices_by_its_harvest_billing_method(pool: PgPool) {
     .into_iter()
     .map(|row| (row.email, row.billable_rate_cents, row.cost_rate_cents))
     .collect::<Vec<_>>();
+    // People's rates stay off their accounts (spec 019 FR-011); the
+    // assignment that uses the default rate carries it instead.
     assert_eq!(
         people,
         [
-            ("known@example.com".to_owned(), Some(5_000), Some(3_000)),
-            ("second@example.com".to_owned(), Some(6_000), None),
+            ("known@example.com".to_owned(), None, None),
+            ("second@example.com".to_owned(), None, None),
         ]
     );
     assert_eq!(
         members(&pool, org, 22).await,
         [
             ("known@example.com".to_owned(), Some(8_000)),
-            ("second@example.com".to_owned(), None),
+            ("second@example.com".to_owned(), Some(6_000)),
         ]
     );
     // An inactive assignment adds nobody.
@@ -317,9 +313,8 @@ async fn a_reimport_follows_harvest_billing_changes(pool: PgPool) {
         ]))
         .unwrap(),
     );
-    data.users[0].default_hourly_rate = Some("55".parse().unwrap());
+    data.users[1].default_hourly_rate = Some("65".parse().unwrap());
     data.user_assignments[0].hourly_rate = Some("90".parse().unwrap());
-    data.user_assignments[1].use_default_rates = false;
     let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(5))
         .await
         .unwrap();
@@ -352,19 +347,14 @@ async fn a_reimport_follows_harvest_billing_changes(pool: PgPool) {
         members(&pool, org, 22).await,
         [
             ("known@example.com".to_owned(), Some(9_000)),
-            ("second@example.com".to_owned(), Some(7_700)),
+            // The person's new default rate, through the assignment using it.
+            ("second@example.com".to_owned(), Some(6_500)),
         ]
     );
-    let known = user_id(&pool, org, 4).await;
-    let rate = sqlx::query_scalar!("SELECT billable_rate_cents FROM users WHERE id = $1", known)
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-    assert_eq!(rate, Some(5_500));
     let spent = spent(&pool, org).await;
     assert_eq!(spent[&20], (120, Some(14_000)));
     assert_eq!(spent[&21], (120, Some(12_050)));
-    assert_eq!(spent[&22], (120, Some(16_700)));
+    assert_eq!(spent[&22], (120, Some(15_500)));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -383,10 +373,6 @@ async fn a_rate_horae_cannot_keep_is_left_out_on_its_own(pool: PgPool) {
         errors(&report),
         [
             (
-                "person 5 default_hourly_rate",
-                "rate 60.001 has more than two decimals"
-            ),
-            (
                 "project 20 hourly_rate",
                 "rate 100.005 has more than two decimals"
             ),
@@ -401,6 +387,10 @@ async fn a_rate_horae_cannot_keep_is_left_out_on_its_own(pool: PgPool) {
             (
                 "user_assignment 30 hourly_rate",
                 "rate 80.125 has more than two decimals"
+            ),
+            (
+                "user_assignment 31 default_hourly_rate",
+                "rate 60.001 has more than two decimals"
             ),
         ]
     );
@@ -427,8 +417,63 @@ async fn a_rate_horae_cannot_keep_is_left_out_on_its_own(pool: PgPool) {
         [20, 21, 22, 23, 24, 25].map(|id| spent[&id].0),
         [120, 120, 120, 60, 60, 60]
     );
-    // The person's default rate, as their assignment's is left out.
-    assert_eq!(spent[&22], (120, Some(5_000)));
+    // Neither person has a rate on the project.
+    assert_eq!(spent[&22], (120, Some(0)));
+}
+
+/// On a project billed by person, Harvest still prices the time of a person
+/// whose assignment is inactive; one without time on the project stays out.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_inactive_assignment_keeps_a_person_with_time_on_a_people_project(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = billing_data();
+    data.users.extend(
+        serde_json::from_value::<Vec<_>>(json!([
+            {"id":6,"email":"former@example.com","default_hourly_rate":75},
+            {"id":7,"email":"idle@example.com"}
+        ]))
+        .unwrap(),
+    );
+    data.user_assignments.extend(
+        serde_json::from_value::<Vec<_>>(json!([
+            {"id":33,"project":{"id":22},"user":{"id":6},"is_active":false,"use_default_rates":true},
+            {"id":34,"project":{"id":22},"user":{"id":7},"is_active":false,
+             "use_default_rates":false,"hourly_rate":90}
+        ]))
+        .unwrap(),
+    );
+    data.time_entries.extend(
+        serde_json::from_value::<Vec<_>>(json!([
+            {"id":49,"spent_date":"2026-01-01","hours":1,"billable":true,"billable_rate":40,
+             "project":{"id":22},"task":{"id":3},"user":{"id":6},"updated_at":day(3)},
+            {"id":50,"spent_date":"2026-01-01","hours":1,"billable":true,"billable_rate":40,
+             "project":{"id":22},"task":{"id":3},"user":{"id":6},"updated_at":day(3)}
+        ]))
+        .unwrap(),
+    );
+    let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
+    let expected = |former| {
+        vec![
+            ("former@example.com".to_owned(), Some(former)),
+            ("known@example.com".to_owned(), Some(8_000)),
+            ("second@example.com".to_owned(), Some(6_000)),
+        ]
+    };
+    assert_eq!(members(&pool, org, 22).await, expected(7_500));
+    assert_eq!(spent(&pool, org).await[&22], (240, Some(29_000)));
+
+    // A re-import without the entries keeps the person and their new rate.
+    data.users[2].default_hourly_rate = Some("70".parse().unwrap());
+    data.time_entries.clear();
+    let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
+    assert_eq!(members(&pool, org, 22).await, expected(7_000));
+    assert_eq!(spent(&pool, org).await[&22], (240, Some(28_000)));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

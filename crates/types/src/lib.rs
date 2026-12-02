@@ -26,8 +26,8 @@ pub use assignment::Assignment;
 pub use client::Client;
 pub use invoice::{Invoice, InvoiceWithLines};
 pub use jobs::{
-    CommitAvailability, ErrorGroup, ErrorSummary, JobErrorKind, JobStatus, MissingPerson,
-    RetryAvailability,
+    CommitAvailability, ErrorGroup, ErrorSummary, HarvestCollection, JobErrorKind, JobStatus,
+    MissingPerson, RetryAvailability,
 };
 pub use organization::{OrgBranding, branding_value_error};
 pub use project::{Project, ProjectBudgetOverview, ProjectDetails, ProjectTagLink};

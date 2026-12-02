@@ -16,7 +16,7 @@ use super::api_source::{
 };
 use super::report::ImportReport;
 use super::resolve::{OrgDefaults, RunCache};
-use super::{apply_rows, credentials, parents};
+use super::{ApiImportError, apply_rows, credentials, parents};
 
 pub(super) mod durable;
 
@@ -59,7 +59,8 @@ pub(super) fn fetch(
             catalog.clients.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("clients"))?;
     http.pages::<ApiProject>(
         access,
         account,
@@ -70,7 +71,8 @@ pub(super) fn fetch(
             catalog.projects.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("projects"))?;
     http.pages::<ApiTask>(
         access,
         account,
@@ -81,7 +83,8 @@ pub(super) fn fetch(
             catalog.tasks.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("tasks"))?;
     http.pages::<ApiTaskAssignment>(
         access,
         account,
@@ -92,7 +95,8 @@ pub(super) fn fetch(
             catalog.task_assignments.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("task_assignments"))?;
     http.pages::<ApiUser>(
         access,
         account,
@@ -103,7 +107,8 @@ pub(super) fn fetch(
             catalog.users.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("users"))?;
     http.pages::<ApiUserAssignment>(
         access,
         account,
@@ -114,7 +119,8 @@ pub(super) fn fetch(
             catalog.user_assignments.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("user_assignments"))?;
     // Every state, every run: drafts tell which billed time stays open, and an
     // unchanged invoice costs a comparison, not a write.
     http.pages::<ApiInvoice>(
@@ -128,7 +134,7 @@ pub(super) fn fetch(
             Ok(())
         },
     )
-    .map_err(super::ApiImportError::on_invoices)?;
+    .map_err(ApiImportError::reading("invoices"))?;
     window.see(&catalog.invoices);
     let (scan, since) = window.scan();
     catalog.entry_scan = Some(scan);
@@ -146,7 +152,8 @@ pub(super) fn fetch(
                 .blocking_send(Page::Entries(page))
                 .context("Harvest import cancelled")
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("time_entries"))?;
     Ok(())
 }
 

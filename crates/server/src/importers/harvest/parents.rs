@@ -66,6 +66,16 @@ enum Applied {
     Person(resolve::UserKey, ReportPerson, Option<IdNotice>),
     /// A task link or membership, or one left out.
     Assignment,
+    /// A membership that waits for the person's time on the project.
+    MemberOnTime(uuid::Uuid, uuid::Uuid, Option<i64>),
+}
+
+/// What catalog records look up in the rest of the catalog.
+struct Catalog<'a> {
+    /// See [`shared_emails`].
+    shared: HashSet<String>,
+    projects: HashMap<i64, &'a ApiProject>,
+    users: HashMap<i64, &'a ApiUser>,
 }
 
 /// Normalized emails that more than one Harvest person uses. Matching either
@@ -124,14 +134,18 @@ pub(super) async fn apply_batch(
         .chain(data.task_assignments.iter().map(Parent::TaskAssignment))
         .chain(data.users.iter().map(Parent::Person))
         .chain(data.user_assignments.iter().map(Parent::Assignment));
-    let shared = shared_emails(&data.users);
+    let catalog = Catalog {
+        shared: shared_emails(&data.users),
+        projects: data.projects.iter().map(|p| (p.id, p)).collect(),
+        users: data.users.iter().map(|u| (u.id, u)).collect(),
+    };
     for parent in parents.skip(range.start).take(range.len()) {
         let (entity, id) = parent.identity();
         let source_location = parent.source_location();
         let is_record = parent.is_record();
         let mut skipped = Vec::new();
         let mut sp = tx.begin().await?;
-        let resolved = resolve_parent(&mut sp, cache, org, &shared, parent, &mut skipped).await;
+        let resolved = resolve_parent(&mut sp, cache, org, &catalog, parent, &mut skipped).await;
         // A value the record left out is reported as not imported, unless the
         // record itself failed.
         if resolved.is_ok() {
@@ -182,6 +196,10 @@ pub(super) async fn apply_batch(
                 }
             }
             Ok(Applied::Assignment) => sp.commit().await?,
+            Ok(Applied::MemberOnTime(project_id, user_id, rate)) => {
+                sp.commit().await?;
+                cache.add_member_on_time(project_id, user_id, rate);
+            }
             Err(failure) => {
                 sp.rollback().await?;
                 if is_record {
@@ -218,7 +236,6 @@ async fn resolve_person(
     org: OrgDefaults<'_>,
     shared: &HashSet<String>,
     user: &ApiUser,
-    skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     let name = user.full_name();
     let email = user.email.as_deref().map(keys::trim_ws).unwrap_or_default();
@@ -247,17 +264,6 @@ async fn resolve_person(
     };
     let (key, horae_id, outcome, notice) =
         resolve::resolve_person(conn, org.org_id, &fields).await?;
-    let mut person_rate = |field, value: Option<&serde_json::Number>| match RateWrite::of(
-        field,
-        value,
-        &mut *skipped,
-    ) {
-        RateWrite::Set(cents) => cents,
-        RateWrite::Keep => None,
-    };
-    let billable = person_rate("default_hourly_rate", user.default_hourly_rate.as_ref());
-    let cost = person_rate("cost_rate", user.cost_rate.as_ref());
-    billing::apply_person_rates(conn, horae_id, billable, cost).await?;
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -278,24 +284,31 @@ async fn resolve_person(
 
 /// Harvest already gives an active assignment's person the project, and the
 /// person needs the membership to track time on it in Horae; its rate prices
-/// the person's time where the project bills by person. An inactive one is
-/// left alone: the import adds and rates, it never removes.
+/// the person's time where the project bills by person. An inactive one adds
+/// nobody, except on a project the import created that bills by person: there
+/// Harvest still prices the person's time by it, so a person with time on the
+/// project stays (or becomes) a member at its rate. The import adds and rates,
+/// it never removes.
 async fn resolve_assignment(
     conn: &mut sqlx::PgConnection,
     cache: &RunCache,
     org: OrgDefaults<'_>,
+    catalog: &Catalog<'_>,
     assignment: &ApiUserAssignment,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     let (project, person) = (assignment.project.id, assignment.user.id);
+    let by_person = catalog
+        .projects
+        .get(&project)
+        .is_some_and(|p| p.bill_by.as_deref() == Some("People"));
     // The failed project or person is reported already.
-    if !assignment.is_active
+    if (!assignment.is_active && !by_person)
         || cache.parent_failed(EntityType::Project, project)
         || cache.parent_failed(EntityType::Person, person)
     {
         return Ok(Applied::Assignment);
     }
-    let rate = billing::assignment_rate(assignment, skipped);
     let project_id = project_id(conn, cache, org, project).await?;
     let user_id =
         super::provenance::lookup(&mut *conn, org.org_id, EntityType::Person, person).await?;
@@ -304,6 +317,23 @@ async fn resolve_assignment(
             "project {project} or person {person} of the assignment was not imported"
         )));
     };
+    let by_person = by_person && billing::created_by_import(conn, org.org_id, project_id).await?;
+    if !assignment.is_active && !by_person {
+        return Ok(Applied::Assignment);
+    }
+    let default_rate = catalog
+        .users
+        .get(&person)
+        .and_then(|user| user.default_hourly_rate.as_ref());
+    let rate = billing::assignment_rate(assignment, default_rate, by_person, skipped);
+    if !assignment.is_active && !billing::on_project(conn, project_id, user_id).await? {
+        // The entries that bring the person's time add the membership.
+        let rate = match rate {
+            RateWrite::Set(cents) => cents,
+            RateWrite::Keep => None,
+        };
+        return Ok(Applied::MemberOnTime(project_id, user_id, rate));
+    }
     billing::add_member(conn, project_id, user_id, rate).await?;
     Ok(Applied::Assignment)
 }
@@ -409,17 +439,17 @@ async fn resolve_parent(
     conn: &mut sqlx::PgConnection,
     cache: &RunCache,
     org: OrgDefaults<'_>,
-    shared: &HashSet<String>,
+    catalog: &Catalog<'_>,
     parent: Parent<'_>,
     skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     Ok(Applied::Parents(match parent {
-        Parent::Person(user) => return resolve_person(conn, org, shared, user, skipped).await,
+        Parent::Person(user) => return resolve_person(conn, org, &catalog.shared, user).await,
         Parent::TaskAssignment(assignment) => {
             return resolve_task_assignment(conn, cache, org, assignment, skipped).await;
         }
         Parent::Assignment(assignment) => {
-            return resolve_assignment(conn, cache, org, assignment, skipped).await;
+            return resolve_assignment(conn, cache, org, catalog, assignment, skipped).await;
         }
         Parent::Client(client) => vec![(
             EntityType::Client,

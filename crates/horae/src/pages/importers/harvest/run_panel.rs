@@ -116,12 +116,17 @@ pub(super) fn RunPanel(
         Some(
             JobErrorKind::ReconnectRequired
                 | JobErrorKind::Forbidden
+                | JobErrorKind::CollectionForbidden(_)
                 | JobErrorKind::InvoicesForbidden
         )
     );
     let forbidden = matches!(
         job.error_kind,
-        Some(JobErrorKind::Forbidden | JobErrorKind::InvoicesForbidden)
+        Some(
+            JobErrorKind::Forbidden
+                | JobErrorKind::CollectionForbidden(_)
+                | JobErrorKind::InvoicesForbidden
+        )
     );
     let run_link = rsx! {
         if summary {
@@ -268,6 +273,9 @@ pub(super) fn RunPanel(
                             match job.error_kind {
                                 Some(JobErrorKind::ReconnectRequired) => rsx! { "Harvest no longer accepts Horae's access, so the {noun} stopped." },
                                 Some(JobErrorKind::Forbidden) => rsx! { "The Harvest user who connected Horae can't read everything the import needs." },
+                                Some(JobErrorKind::CollectionForbidden(collection)) => rsx! {
+                                    {tr.harvest_run_collection_forbidden(collection.as_str())}
+                                },
                                 Some(JobErrorKind::InvoicesForbidden) => rsx! { {tr.harvest_run_invoices_forbidden()} },
                                 Some(JobErrorKind::Unavailable) => rsx! { "Harvest didn't respond after several tries. It is usually temporary." },
                                 None => rsx! {
@@ -283,6 +291,8 @@ pub(super) fn RunPanel(
                                 if let Some(account) = &account { "Connected to Harvest account {account}. " }
                                 if job.error_kind == Some(JobErrorKind::InvoicesForbidden) {
                                     {tr.harvest_run_invoices_forbidden_hint()}
+                                } else if matches!(job.error_kind, Some(JobErrorKind::CollectionForbidden(_))) {
+                                    {tr.harvest_run_collection_forbidden_hint()}
                                 } else {
                                     "Ask a Harvest administrator to reconnect, or give this user administrator rights in Harvest."
                                 }
@@ -295,7 +305,11 @@ pub(super) fn RunPanel(
                                         disabled: busy(), onclick: move |_| act(Action::Reconnect), "Reconnect Harvest"
                                     }
                                 },
-                                Some(JobErrorKind::Forbidden | JobErrorKind::InvoicesForbidden) => rsx! {
+                                Some(
+                                    JobErrorKind::Forbidden
+                                    | JobErrorKind::CollectionForbidden(_)
+                                    | JobErrorKind::InvoicesForbidden,
+                                ) => rsx! {
                                     button { r#type: "button", class: "btn btn-primary", "data-testid": "reconnect".to_owned(),
                                         disabled: busy(), onclick: move |_| act(Action::Reconnect), "Reconnect as another user"
                                     }
