@@ -13,6 +13,7 @@ use crate::ops::{Actor, OpError, Tx};
 struct Sum {
     client_id: Uuid,
     client_name: String,
+    client_active: bool,
     kind: String,
     currency: String,
     minutes: i64,
@@ -23,10 +24,11 @@ struct Sum {
     last_covered_to: Option<NaiveDate>,
 }
 
-/// Every active client with unbilled time or fees due up to the
-/// organization's today, as preparing an invoice from the earliest date would
-/// find them, in one read. Like a preview, it prices time from current
-/// billable rates.
+/// Every client with unbilled time or fees due up to the organization's
+/// today, as preparing an invoice from the earliest date would find them, in
+/// one read. Like a preview, it prices time from current billable rates.
+/// Archived clients and projects are listed too, as Harvest's uninvoiced
+/// report lists them: archiving does not settle work that was never billed.
 ///
 /// Time is eligible on the same conditions as `entries::read` (billable, not
 /// running, not invoiced, open or approved), and fees on those of
@@ -41,7 +43,7 @@ pub async fn list(tx: &mut Tx, actor: &Actor) -> Result<Vec<UninvoicedClient>, O
     Ok(collect(sums(tx, actor.org_id(), today).await?))
 }
 
-/// The per-currency sums `list` folds, active clients by name.
+/// The per-currency sums `list` folds, clients by name.
 async fn sums(tx: &mut Tx, org_id: Uuid, today: NaiveDate) -> Result<Vec<Sum>, sqlx::Error> {
     sqlx::query_as!(
         Sum,
@@ -128,11 +130,11 @@ async fn sums(tx: &mut Tx, org_id: Uuid, today: NaiveDate) -> Result<Vec<Sum>, s
              UNION ALL
              SELECT client_id, 'fee', currency, 0::bigint, sum(cents)::bigint FROM fees_due GROUP BY 1, 2, 3
            )
-           SELECT c.id AS "client_id!", c.name AS "client_name!", s.kind AS "kind!",
+           SELECT c.id AS "client_id!", c.name AS "client_name!", c.active AS "client_active!", s.kind AS "kind!",
                   btrim(s.currency) AS "currency!", s.minutes AS "minutes!", s.cents AS "cents!",
                   last.id AS "last_id?", last.number AS "last_number?",
                   last.issued_on AS "last_issued_on?: NaiveDate", last.covered_to AS "last_covered_to?: NaiveDate"
-           FROM sums s JOIN clients c ON c.id = s.client_id AND c.org_id = $1 AND c.active
+           FROM sums s JOIN clients c ON c.id = s.client_id AND c.org_id = $1
            LEFT JOIN LATERAL (
              SELECT i.id, i.number, i.issued_on,
                     COALESCE(GREATEST(max(te.spent_date), max(f.due_on),
@@ -181,6 +183,7 @@ fn collect(rows: Vec<Sum>) -> Vec<UninvoicedClient> {
             clients.push(UninvoicedClient {
                 client_id: row.client_id,
                 client_name: row.client_name,
+                client_active: row.client_active,
                 unbilled_minutes: 0,
                 time: Vec::new(),
                 fees: Vec::new(),
@@ -244,6 +247,7 @@ mod tests {
         Sum {
             client_id: client,
             client_name: "Acme".into(),
+            client_active: true,
             kind: kind.into(),
             currency: currency.into(),
             minutes,
@@ -283,6 +287,7 @@ mod tests {
     type PerEntryRow = (
         Uuid,
         String,
+        bool,
         String,
         String,
         i64,
@@ -317,14 +322,15 @@ mod tests {
             .map(|row| Sum {
                 client_id: row.0,
                 client_name: row.1,
-                kind: row.2,
-                currency: row.3,
-                minutes: row.4,
-                cents: row.5,
-                last_id: row.6,
-                last_number: row.7,
-                last_issued_on: row.8,
-                last_covered_to: row.9,
+                client_active: row.2,
+                kind: row.3,
+                currency: row.4,
+                minutes: row.5,
+                cents: row.6,
+                last_id: row.7,
+                last_number: row.8,
+                last_issued_on: row.9,
+                last_covered_to: row.10,
             })
             .collect();
         // Time in four currencies, with amounts, so prices were compared.
