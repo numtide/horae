@@ -215,6 +215,13 @@ pub async fn set_active(
     Ok(done)
 }
 
+/// The check every task write starts with: the catalog was loaded for this
+/// actor, who may still edit tasks.
+pub(super) fn authorize_write(actor: &Actor, expected: PermissionRequester) -> Result<(), OpError> {
+    actor.expect_requester(Some(expected), REQUESTER_CHANGED)?;
+    authorize(actor)
+}
+
 fn authorize(actor: &Actor) -> Result<(), OpError> {
     if actor.has(Permission::TaskWriteAll) {
         Ok(())
@@ -258,7 +265,7 @@ fn authorize_rate(actor: &Actor, rate: &TaskRateEdit) -> Result<Option<i64>, OpE
 
 /// Locks the task, shared between detail edits and status changes, including
 /// no-ops.
-async fn lock(tx: &mut Tx, org_id: Uuid, task_id: Uuid) -> Result<Task, OpError> {
+pub(super) async fn lock(tx: &mut Tx, org_id: Uuid, task_id: Uuid) -> Result<Task, OpError> {
     sqlx::query_as!(
         Task,
         "SELECT id, org_id, name, billable_default, default_rate_cents, active

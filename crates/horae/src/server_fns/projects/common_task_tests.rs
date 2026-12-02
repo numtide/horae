@@ -1,7 +1,6 @@
 use super::canonical_read_tests::fixture;
 use super::task_catalog::fetch_task_catalog;
 use super::*;
-use crate::models::task::TaskActivity;
 use horae_core::permissions::catalog::{BuiltInProfile, PermissionSelection};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -160,20 +159,8 @@ async fn catalog_lists_common_tasks_first_across_pages(pool: PgPool) {
     .await
     .unwrap();
 
-    let first = fetch_task_catalog(&pool, requester, TaskActivity::All, None, None)
-        .await
-        .unwrap();
-    let second = fetch_task_catalog(
-        &pool,
-        requester,
-        TaskActivity::All,
-        first.next_after.as_ref(),
-        None,
-    )
-    .await
-    .unwrap();
-    assert!(second.next_after.is_none());
-    let listed: Vec<_> = first.tasks.iter().chain(&second.tasks).collect();
+    let catalog = fetch_task_catalog(&pool, requester, None).await.unwrap();
+    let listed: Vec<_> = catalog.tasks.iter().collect();
     let mut expected = common.clone();
     expected.push(other);
     expected.push(ids.task_id);

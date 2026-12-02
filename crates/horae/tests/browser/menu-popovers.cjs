@@ -156,8 +156,12 @@ assert.ok(base, 'Set HORAE_TEST_URL to an isolated test instance');
       await page.keyboard.press('Enter');
       const menu = page.getByRole('menu');
       await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
+      // A disabled item stays focusable so its reason is reachable, and Enter on it does nothing.
+      const unavailable = menu.getByRole('menuitem', { name: 'Unavailable', exact: true });
       await page.keyboard.press('End');
-      await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeFocused();
+      await expect(unavailable).toBeFocused();
+      await page.keyboard.press('Enter');
+      await expect(menu).toBeVisible();
       await page.keyboard.press('ArrowDown');
       await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
       await page.keyboard.press('p');
@@ -167,7 +171,7 @@ assert.ok(base, 'Set HORAE_TEST_URL to an isolated test instance');
       await expect(trigger).toBeFocused();
       await expect(trigger).toHaveAttribute('aria-expanded', 'false');
       await page.keyboard.press('ArrowUp');
-      await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeFocused();
+      await expect(unavailable).toBeFocused();
       await page.keyboard.press('Home');
       await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
       await page.keyboard.press('Tab');
@@ -221,7 +225,8 @@ assert.ok(base, 'Set HORAE_TEST_URL to an isolated test instance');
       const menu = page.getByRole('menu');
       await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
       await page.keyboard.press('End');
-      const last = menu.getByRole('menuitem', { name: 'Delete', exact: true });
+      // The disabled item is last and, like the others, focusable.
+      const last = menu.getByRole('menuitem', { name: 'Unavailable', exact: true });
       await expect(last).toBeFocused();
       assert.ok(await menu.evaluate(el => el.scrollTop > 0));
       assert.ok(await last.evaluate(el => { const b = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); }));
@@ -400,7 +405,7 @@ assert.ok(base, 'Set HORAE_TEST_URL to an isolated test instance');
           await expect(menu.getByRole('menuitem', { name: 'Edit', exact: true })).toBeFocused();
           const geometry = await visibleItems(menu);
           assert.ok(geometry.inside, JSON.stringify({ zoom, geometry }));
-          // A zoomed menu may scroll internally: every enabled item becomes visible
+          // A zoomed menu may scroll internally: every item becomes visible
           // as the keyboard reaches it, rather than all rows at once.
           const hit = item => item.evaluate(el => { const b = el.getBoundingClientRect(); return el.contains(document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)); });
           for (const name of ['Edit', 'Pin', 'Archive', 'Delete']) {
@@ -425,7 +430,7 @@ assert.ok(base, 'Set HORAE_TEST_URL to an isolated test instance');
             assert.ok(await hit(unavailable), `Unavailable visible at zoom ${zoom}`);
           }
           await page.keyboard.press('End');
-          await expect(menu.getByRole('menuitem', { name: 'Delete', exact: true })).toBeFocused();
+          await expect(unavailable).toBeFocused();
           await page.keyboard.press('Escape');
           await expect(menu).toBeHidden();
           await expect(trigger).toBeFocused();

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO projects (id, org_id, client_id, name, currency, active)\n         VALUES ($1, $2, $3, 'Other', 'EUR', $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e0d2ddb79ba84f47b3bac79e9850382760f92c76a3eea28aa4aac563205e764d"
+}
