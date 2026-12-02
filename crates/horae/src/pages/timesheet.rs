@@ -19,7 +19,7 @@ use crate::components::modal::{Modal, ModalAction, ModalBody, ModalHeader};
 use crate::components::no_tracking::{NoTrackingHint, no_tracking_message};
 use crate::components::page_header::PageHeader;
 use crate::components::period_nav::PeriodNav;
-use crate::components::screen_state::{EmptyState, LoadError, Loading};
+use crate::components::screen_state::{EmptyState, LoadError, Loading, error_line};
 use crate::components::session::{use_session, use_week_start};
 use crate::components::synced::{MirrorNotice, SyncedBadge};
 use crate::components::timer_widget::use_running_timer;
@@ -40,6 +40,12 @@ mod refresh_tests;
 
 /// Offset (0..=6) of `today` within the week starting `week_start`,
 /// or `None` when today falls outside that week.
+/// The server's own message for a refusal (the Harvest mirror's, a closed
+/// week), and the whole error otherwise.
+fn failure(error: &ServerFnError) -> String {
+    error_line(error).unwrap_or_else(|| error.to_string())
+}
+
 fn today_offset(today: NaiveDate, week_start: NaiveDate) -> Option<usize> {
     let o = (today - week_start).num_days();
     (0..7).contains(&o).then_some(o as usize)
@@ -871,7 +877,7 @@ fn TimesheetContent(
                     grid_error.set(None);
                     stop_notice.set(notice);
                 }
-                Err(e) => grid_error.set(Some(format!("Could not start timer: {e}"))),
+                Err(e) => grid_error.set(Some(format!("Could not start timer: {}", failure(&e)))),
             }
             timer.refresh();
             pending_action.set(false);
@@ -1064,7 +1070,7 @@ fn TimesheetContent(
                 // Re-read saved facts on failure, but retain the user's input
                 // separately so it can be corrected and retried.
                 Err(e) => {
-                    grid_error.set(Some(format!("Could not save: {e}")));
+                    grid_error.set(Some(format!("Could not save: {}", failure(&e))));
                     timer.refresh();
                 }
             }
@@ -1270,7 +1276,9 @@ fn TimesheetContent(
                     Ok(_) => {
                         add_open.set(None);
                     }
-                    Err(e) => add_error.set(Some(format!("Could not start timer: {e}"))),
+                    Err(e) => {
+                        add_error.set(Some(format!("Could not start timer: {}", failure(&e))))
+                    }
                 }
                 running_timer.refresh();
                 add_saving.set(false);
@@ -1310,7 +1318,7 @@ fn TimesheetContent(
                 Ok(()) => {
                     add_open.set(None);
                 }
-                Err(e) => add_error.set(Some(format!("Could not save: {e}"))),
+                Err(e) => add_error.set(Some(format!("Could not save: {}", failure(&e)))),
             }
             modal_timer.refresh();
             add_saving.set(false);
@@ -1341,7 +1349,7 @@ fn TimesheetContent(
                 Ok(_) => {
                     add_open.set(None);
                 }
-                Err(e) => add_error.set(Some(format!("Could not delete: {e}"))),
+                Err(e) => add_error.set(Some(format!("Could not delete: {}", failure(&e)))),
             }
             modal_timer.refresh();
             add_saving.set(false);
