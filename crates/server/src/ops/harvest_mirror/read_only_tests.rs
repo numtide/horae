@@ -595,6 +595,33 @@ async fn what_horae_owns_stays_editable(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_shadow_replay_runs_a_guarded_operation_and_leaves_nothing(pool: PgPool) {
+    let fixture = fixture(&pool).await;
+    from_harvest(&pool, &fixture).await;
+    set_mirror(&pool, &fixture, "on").await;
+    let ids = &fixture.ids;
+    let caller = Caller::session(ids.org_id, ids.user_id);
+    let mut replay = ops::begin_replay(&pool, caller, ops::ReplayAccount::AsStored)
+        .await
+        .unwrap();
+    let (tx, actor) = replay.parts();
+    task_writes::set_active(tx, actor, actor.requester(), ids.task_id, false)
+        .await
+        .unwrap();
+    replay.finish().await;
+    let active = sqlx::query_scalar!("SELECT active FROM tasks WHERE id = $1", ids.task_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(active, "the replay rolled back");
+    let refused = refused(&pool, ids, async |tx, actor| {
+        task_writes::set_active(tx, actor, actor.requester(), ids.task_id, false).await
+    })
+    .await;
+    assert!(refused);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_horae_task_cannot_be_added_to_a_mirrored_project(pool: PgPool) {
     let fixture = fixture(&pool).await;
     let ids = &fixture.ids;

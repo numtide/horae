@@ -429,11 +429,7 @@ pub async fn begin_replay(
 }
 
 async fn mark_replay(tx: &mut Tx, caller: Caller, account: ReplayAccount) -> Result<(), OpError> {
-    // The transaction's own id, so a value that outlives it on the session
-    // never matches a later transaction (the read-only guard compares it).
-    sqlx::query!("SELECT set_config('horae.replay', txid_current()::text, true)")
-        .fetch_one(&mut **tx)
-        .await?;
+    crate::importers::harvest::mirror::begin_replay_in(tx).await?;
     if account == ReplayAccount::TreatNeverActivatedAsActive {
         // Organization before person, as Actor::load and access changes lock,
         // so a replay cannot deadlock an administrator changing this person.
