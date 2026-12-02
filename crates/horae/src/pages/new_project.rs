@@ -8,6 +8,7 @@ use crate::components::confirm_dialog::ConfirmDialog;
 use crate::components::icons::NavIcon;
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{LoadError, Loading};
+use crate::components::toast::use_toast;
 use crate::models::project_creation::{
     CreationOptions, CreationSearch, EditableProject, ProjectDraft, ProjectEditRequest,
     ProjectEditorContext, ProjectFieldAccess, ProjectFormField, ProjectManagerSelection,
@@ -308,6 +309,8 @@ fn ProjectEditor(
     #[props(default = Route::ProjectList { filter: Default::default() })]
     exit: Route,
 ) -> Element {
+    let tr = crate::i18n::use_tr();
+    let toasts = use_toast();
     let invalidated = use_signal(|| false);
     use_context_provider(|| session::Boundary {
         generation,
@@ -484,6 +487,7 @@ fn ProjectEditor(
                                 }
                             })?;
                         intent.set(None);
+                        toasts.success(tr.projects_created_toast());
                         leave_project_editor(navigator, Route::ProjectDetail { id }).await;
                     }
                     Some(Intent::Leave) => {
@@ -554,6 +558,7 @@ fn ProjectEditor(
                 Ok(id) => {
                     pending_edit.set(None);
                     intent.set(None);
+                    toasts.success(tr.projects_saved_toast());
                     leave_project_editor(navigator, Route::ProjectDetail { id }).await;
                 }
                 Err(rejection) => {

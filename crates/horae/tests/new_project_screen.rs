@@ -43,12 +43,15 @@ pub mod page_header;
 pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 #[path = "../src/components/today.rs"]
 pub mod today;
 mod components {
     pub use super::{
         avatar, back_link, confirm_dialog, controls, date_field, debounce, form, icons, modal,
-        page_header, screen_state, select_field, today,
+        page_header, screen_state, select_field, toast, today,
     };
 }
 pub use horae_types::{

@@ -178,7 +178,7 @@ Status:
 | `Avatar` | `avatar.rs` | Data display | in use (3, plus the sidebar) |
 | `Chip` | `avatar.rs` | Data display | kept, not yet used (0 calls; New Project's tag chips are hand-written) |
 | `BulkBar` | `table.rs` | Data display | in use (Tasks; Projects adopts it) |
-| `Toast`, `ToastContainer` | `toast.rs` | Feedback | in use (3 pages, each with its own container); one container in `AppLayout` and the new look in PR-9 |
+| `Toast`, `ToastStack`, `use_toast()` | `toast.rs` | Feedback | in use: one stack in `AppLayout`, raised by every screen through `use_toast()` |
 | `NoTrackingHint` | `no_tracking.rs` | Feedback | in use (Timesheet, `TimerWidget`) |
 | `EmptyState`, `ErrorState`, `LoadError`, `Loading`, `Skeleton` | `screen_state.rs` | Feedback | in use (`Skeleton` in the Invoices screens, People and the audit log) |
 | `Modal`, `ModalHeader`, `ModalBody`, `ModalActions` | `modal.rs` | Overlays | in use (10 dialogs) |
@@ -252,7 +252,7 @@ Status:
 
 #### Feedback
 
-- `Toast` and `ToastContainer` (`toast.rs`) confirm a completed action: a `role=status` notice with an optional action ("Undo") and close button, inside a fixed stack. Today each page renders its own container; PR-9 moves the single container into `AppLayout` and gives the toast its bottom-centre look. Props of `Toast`: `message`, `variant` (`success`, `danger`, `warning`, `info` or empty), `icon`, `dismissible`, `ondismiss`, `action_label`, `action_busy`, `onaction`. See [Toast](#toast-srccomponentstoastrs).
+- `Toast`, `ToastStack` and `use_toast()` (`toast.rs`) confirm a completed action. `AppLayout` owns the one stack (`use_toast_provider` and `ToastStack`); a page calls `use_toast()` and raises `toasts.success(message)`, or `toasts.show(ToastSpec)` for an action such as Undo, then changes that toast with `update` or `edit`. An action runs between `begin` (marks it busy) and `update` on success or `fail` on failure; `return_focus` puts focus back on the row it changed. `Toast` is only the drawing (props: `message`, `kind`, `action_label`, `action_busy`, `onaction`, `ondismiss`), used by the stack and the gallery. See [Toast](#toast-srccomponentstoastrs).
 - `NoTrackingHint` (`no_tracking.rs`) explains why the person cannot track time (no project assigned) wherever a start or add control would sit disabled without a reason, and links managers to Projects. Point the disabled control's `aria-describedby` at its `id`. Props: `id`, `assignee`, `can_manage`, `on_follow`. `no_tracking_message` gives the same sentence as text.
 - `EmptyState`, `ErrorState`, `LoadError`, `Loading` and `Skeleton` (`screen_state.rs`) draw a region with nothing to show, a region that failed to load and a region that is loading. `LoadError` picks the right `ErrorState` for a failed server read, and `loaded` (re-exported as `pages::loaded`) renders a resource with all three. Props and rules in [Empty, loading and error states](#empty-loading-and-error-states-srccomponentsscreen_staters).
 
@@ -366,7 +366,7 @@ The `Button` component (`button.rs`) takes the look as `variant: ButtonVariant`,
 
 - **Irreversible actions** (deleting, disconnecting Harvest, revoking a token, voiding an invoice, and anything else that cannot be undone) are confirmed in a `ConfirmDialog` whose confirm button is Danger solid. A red fill marks the one click that loses data. When the action sits in an "Actions" menu, its item is a danger item with an ellipsis ("Void…"), last, after a divider.
 - **The button that opens that dialog** uses Danger (`btn-danger`, the red outline). The outline warns; the fill commits.
-- **Archiving is not destructive.** It can be undone, so it never uses either red button, and its success toast offers "Undo". Archiving one record (a project, a task, a person) happens at once, with no dialog: the "Undo" is enough. It asks for confirmation only when it carries other records with it (a client and its projects) or acts on several at once (bulk archive); that dialog uses the neutral tone with a Primary button, as the prototypes' archive dialogs do. Restoring works the same way.
+- **Archiving is not destructive.** It can be undone, so it never uses either red button, and its success toast offers "Undo". Archiving one record (a client, a project, a task, a person) happens at once, with no dialog: the "Undo" is enough. A client is archived alone; while it still has active projects the server refuses, and the page says so with a link to them. Archiving asks for confirmation only when it carries other records with it or acts on several at once (bulk archive); that dialog uses the neutral tone with a Primary button, as the prototypes' archive dialogs do. Restoring works the same way.
 - **Record actions** such as Edit, Archive, Restore and Delete are offered through the row's or the page's "Actions" menu, the same way on every screen. Delete sits last, after a divider, as a danger item.
 
 ### Dialogs (`src/components/modal.rs`)
@@ -386,7 +386,11 @@ Every successful action is confirmed with a toast, the one in `Toast.dc.html`, s
 - Bottom centre of the viewport, on a black (`#000`) panel with a hairline border, in both themes.
 - A leading icon by kind: success, info, warning or error.
 - The message, an optional inline action ("Undo" after archiving or restoring) and a close button. A long message wraps onto several lines instead of being truncated, so the toast never cuts off what it confirms; the prototype's single truncated line is overridden.
-- One container in `AppLayout` shows them, so pages raise toasts instead of rendering their own.
+- One container in `AppLayout` shows them, so pages raise toasts instead of rendering their own. Toasts stack with the newest at the bottom, at most four at once; a plain confirmation outlives the page that raised it, so a save that navigates still confirms on the next screen.
+- A toast leaves by itself after 5 seconds, or 10 when it offers an action, and the count pauses while the pointer is over it, while it holds focus and while its action runs. An error or warning toast stays until closed: a warning reports a partly failed action, often with a next step, so it waits to be read.
+- The container is the live region (`aria-live=polite`, `aria-atomic=false`, no role, so it stays the named "Notifications" region), on the page from the first paint, so each toast inserted or changed in it is announced once; the toasts themselves carry no role. Errors stay inline on the page; the one exception is a failed action started from a toast (a failed Undo), which turns that toast into an error with `role=alert`, keeping its action to retry. Every screen reports a failed Undo that way, never inline. A toast with an action leaves with the screen that raised it, since the action belongs to that screen, and loses the action when the screen loses the authority it needs.
+- When Undo succeeds its button goes, so focus returns to the row or control it restored (or the page heading when the row has left the current filter), never to the end of the page.
+- Frequent actions whose result is already on screen confirm in place, without a toast: saving or deleting a timesheet entry, starting and stopping the timer, Submit week, and starting, cancelling, retrying or committing a Harvest import (its run shows the new state). The changed row or state is the confirmation, and a toast on every one of them would be noise.
 
 `.alert-success` stays only for a state that must remain visible on the page (an import that finished, say), not to confirm an action. Inline "Saved." text, green `text-success` notes and `role=status` paragraphs used as confirmations are replaced by the toast. The kit's *Form dirty state* asks for the same: saving confirms with a toast, never silence.
 

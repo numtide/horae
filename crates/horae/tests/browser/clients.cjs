@@ -204,83 +204,31 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
       await page.locator('#client-scope-menu-trigger').click();
       await page.getByRole('menuitem', { name: new RegExp(`^${label}`) }).click();
     };
-    const archiveDialog = client => page.getByRole('dialog', { name: `Archive ${client}?` });
+    // A failed archive or restore shows here, on the page.
+    const statusAlert = page.getByRole('alert').filter({ hasText: 'Could not change client status' });
 
+    // Archiving one client applies at once, with no dialog: it carries no other
+    // record. While the client has active projects the server refuses, and the
+    // page says so with a link to them.
     await search.fill('Acme Corp');
     const acme = rowFor('Acme Corp');
     const acmeId = sql("SELECT id FROM clients WHERE name = 'Acme Corp'");
     const acmeArchive = activityFor(acmeId);
     await expect(acmeArchive).toHaveText('Archive');
-    for (const dismiss of ['Cancel', 'Escape']) {
-      await choose(acmeId);
-      await expect(archiveDialog('Acme Corp')).toBeVisible();
-      await expect(archiveDialog('Acme Corp')).toContainText('Only the client is archived. Its projects must already be archived.');
-      await expect(archiveDialog('Acme Corp')).not.toContainText(/\d+\s+projects?/);
-      if (dismiss === 'Cancel') await archiveDialog('Acme Corp').getByRole('button', { name: 'Cancel', exact: true }).click();
-      else await page.keyboard.press('Escape');
-      await expect(archiveDialog('Acme Corp')).toBeHidden();
-      await expect(actionsFor(acmeId)).toBeFocused();
-    }
-    assert.equal(statusRequests, 0, 'Cancel and Escape send nothing');
     await choose(acmeId);
-    await archiveDialog('Acme Corp').getByRole('button', { name: 'Archive client', exact: true }).click();
-    await expect(archiveDialog('Acme Corp').getByRole('alert')).toContainText("Archive this client's projects before archiving the client.");
-    await expect(archiveDialog('Acme Corp').getByRole('alert')).not.toContainText(/\d/);
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    await expect(statusAlert).toContainText("Archive this client's projects before archiving the client.");
+    await expect(statusAlert).not.toContainText(/\d/);
     console.log(`OBSERVE: focus after a refused archive is ${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)}`);
     assert.equal(
-      await archiveDialog('Acme Corp').getByRole('link', { name: "View this client's projects", exact: true }).getAttribute('href'),
+      await statusAlert.getByRole('link', { name: "View this client's projects", exact: true }).getAttribute('href'),
       `/projects/client/${acmeId}`,
     );
-    await archiveDialog('Acme Corp').getByRole('button', { name: 'Cancel', exact: true }).click();
     await expect(acme.getByText('Active', { exact: true })).toBeVisible();
+    assert.equal(statusRequests, 1, 'the archive is sent at once');
     assert.equal(clientActive(acmeId), 't');
     assert.equal(history(), before);
-    console.log('PASS: archive confirms without project counts, Cancel/Escape change nothing, active projects refuse with a recovery link');
-
-    // Narrow screens with enlarged text: labels keep their words, nothing clips
-    // vertically, and both actions stay reachable by scrolling and keyboard.
-    const originalTheme = await page.evaluate(() => document.documentElement.dataset.theme ?? null);
-    for (const theme of ['light', 'dark']) {
-      for (const [width, height] of [[320, 900], [390, 844]]) {
-        const label = `${theme}/${width}x${height}/text 200%`;
-        await page.setViewportSize({ width, height });
-        await page.evaluate(theme => {
-          document.documentElement.dataset.theme = theme;
-          document.documentElement.style.fontSize = '200%';
-        }, theme);
-        await actionsFor(acmeId).scrollIntoViewIfNeeded();
-        await choose(acmeId);
-        await expect(archiveDialog('Acme Corp')).toBeVisible();
-        for (const name of ['Archive client', 'Cancel']) {
-          const action = archiveDialog('Acme Corp').getByRole('button', { name, exact: true });
-          await action.scrollIntoViewIfNeeded();
-          await expect(action).toBeInViewport({ ratio: 1 });
-          const layout = await action.evaluate(button => {
-            const range = document.createRange();
-            range.selectNodeContents(button);
-            const lines = new Set([...range.getClientRects()].map(rect => Math.round(rect.top))).size;
-            return { lines, clipped: button.scrollHeight > button.clientHeight + 1 || button.scrollWidth > button.clientWidth + 1 };
-          });
-          // At most one line per word: a label may wrap between words, never inside one.
-          assert.ok(layout.lines <= name.split(' ').length, `${label}: "${name}" wraps into ${layout.lines} lines`);
-          assert.equal(layout.clipped, false, `${label}: "${name}" clips its label`);
-        }
-        await archiveDialog('Acme Corp').getByRole('button', { name: 'Archive client', exact: true }).focus();
-        await page.keyboard.press('Tab');
-        await expect(archiveDialog('Acme Corp').getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
-        await expect(archiveDialog('Acme Corp').getByRole('button', { name: 'Cancel', exact: true })).toBeInViewport({ ratio: 1 });
-        await page.keyboard.press('Escape');
-        await expect(archiveDialog('Acme Corp')).toBeHidden();
-      }
-    }
-    await page.evaluate(theme => {
-      document.documentElement.style.fontSize = '';
-      if (theme === null) delete document.documentElement.dataset.theme;
-      else document.documentElement.dataset.theme = theme;
-    }, originalTheme);
-    await page.setViewportSize({ width: 1440, height: 900 });
-    assert.equal(statusRequests, 1, 'layout checks send nothing');
-    console.log('PASS: the archive confirmation keeps readable, reachable actions at 320 and 390px with 200% text in both themes');
+    console.log('PASS: archive applies at once with no dialog; active projects refuse on the page with a recovery link');
 
     // A client without projects: a pending archive cannot be repeated, and the
     // row leaving the Active filter returns focus to the page heading.
@@ -292,23 +240,20 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     await page.route('**/api/set_client_active*', async route => { await held; await route.continue(); });
     statusRequests = 0;
     await choose(committedId);
-    const confirm = archiveDialog(committedName).getByRole('button', { name: /^Archiv/ });
-    await confirm.click();
-    await expect(confirm).toBeDisabled();
-    await expect(archiveDialog(committedName)).toHaveAttribute('aria-busy', 'true');
-    await page.keyboard.press('Escape');
-    await expect(archiveDialog(committedName)).toBeVisible();
-    await confirm.click({ force: true });
+    await expect(activityFor(committedId)).toBeDisabled();
+    await forceChoose(committedId);
     releaseArchive();
-    await expect(archiveDialog(committedName)).toBeHidden();
     await expect(committed).toHaveCount(0);
     await expect(page.locator('#clients-heading')).toBeFocused();
     await page.unroute('**/api/set_client_active*');
     assert.equal(statusRequests, 1, 'a pending archive is sent once');
     assert.equal(clientActive(committedId), 'f');
     assert.equal(history(), before);
+    await expect(statusAlert).toHaveCount(0);
 
-    await expect(page.getByRole('status').filter({ hasText: `${committedName} archived` })).toBeVisible();
+    const archivedToast = page.locator('.toast').filter({ hasText: `${committedName} archived` });
+    await expect(archivedToast).toBeVisible();
+    await expect(archivedToast.getByRole('button', { name: 'Undo', exact: true })).toBeVisible();
 
     // Restore is direct, shows that it is pending and sends once. A row that
     // stays visible keeps focus on its control.
@@ -329,14 +274,13 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     await page.unroute('**/api/set_client_active*');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(actionsFor(committedId)).toBeFocused();
-    await expect(page.getByRole('status').filter({ hasText: `${committedName} restored` })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: `${committedName} restored` })).toBeVisible();
     assert.equal(statusRequests, 1, 'a pending restore is sent once');
     assert.equal(clientActive(committedId), 't');
     assert.equal(history(), before);
 
     // Focus the user moves while the reload is still pending stays there.
     await choose(committedId);
-    await archiveDialog(committedName).getByRole('button', { name: 'Archive client', exact: true }).click();
     await expect(committed.getByText('Archived', { exact: true })).toBeVisible();
     let releaseReload;
     const heldReload = new Promise(resolve => { releaseReload = resolve; });
@@ -351,19 +295,18 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
 
     // A failed restore keeps its alert; where focus lands is observed, not changed.
     await choose(committedId);
-    await archiveDialog(committedName).getByRole('button', { name: 'Archive client', exact: true }).click();
     await expect(committed.getByText('Archived', { exact: true })).toBeVisible();
     await page.route('**/api/set_client_active*', route => route.abort('failed'), { times: 1 });
     await choose(committedId);
-    await expect(page.getByRole('alert').filter({ hasText: 'Could not change client status' })).toBeVisible();
+    await expect(statusAlert).toBeVisible();
     await expect(activityFor(committedId)).toHaveText('Restore');
     await expect(activityFor(committedId)).toBeEnabled();
     console.log(`OBSERVE: focus after a failed list restore is ${await page.evaluate(() => document.activeElement?.id || document.activeElement?.tagName)}`);
     assert.equal(clientActive(committedId), 'f');
 
     // Busy overlap: another row's restore finishing reloads the list while an
-    // archive is pending. The pending confirmation stays open, and its late
-    // refusal appears there and never in a different client's confirmation.
+    // archive is pending. The archive stays guarded through the reload, and
+    // its late refusal shows on the page.
     const gates = [];
     const hold = () => { let release; gates.push(new Promise(resolve => { release = resolve; })); return release; };
     await page.route('**/api/set_client_active*', async route => { await gates.shift(); await route.continue(); });
@@ -371,33 +314,27 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     await choose(committedId);
     await search.fill('Acme Corp');
     await choose(acmeId);
-    const acmeConfirm = archiveDialog('Acme Corp').getByRole('button', { name: /^Archiv/ });
-    await acmeConfirm.click();
-    await expect(acmeConfirm).toHaveText('Archiving client…');
+    await expect(acmeArchive).toBeDisabled();
     const ordinaryReload = page.waitForResponse(response => response.url().includes('/api/client_overview'));
     releaseRestoreX();
     await ordinaryReload;
-    await expect(archiveDialog('Acme Corp')).toBeVisible();
-    await expect(acmeConfirm).toBeDisabled();
+    await expect(acmeArchive).toBeDisabled();
     const refusal = page.waitForResponse(response => response.url().includes('/api/set_client_active'));
     releaseArchiveY();
     assert.equal((await refusal).status(), 409);
-    await expect(archiveDialog('Acme Corp').getByRole('alert')).toContainText("Archive this client's projects before archiving the client.");
-    await archiveDialog('Acme Corp').getByRole('button', { name: 'Cancel', exact: true }).click();
+    await expect(statusAlert).toContainText("Archive this client's projects before archiving the client.");
+    await expect(acmeArchive).toBeEnabled();
     await page.unroute('**/api/set_client_active*');
     assert.equal(clientActive(committedId), 't');
     assert.equal(clientActive(acmeId), 't');
-    // A different target opens with no error from the previous one.
+    // The next change clears the previous error.
     await search.fill(committedName);
     await choose(committedId);
-    await expect(archiveDialog(committedName)).toBeVisible();
-    await expect(archiveDialog(committedName).getByRole('alert')).toHaveCount(0);
-    await archiveDialog(committedName).getByRole('button', { name: 'Archive client', exact: true }).click();
     await expect(committed.getByText('Archived', { exact: true })).toBeVisible();
+    await expect(statusAlert).toHaveCount(0);
 
-    // Busy, then denied: a settled reload under withdrawn authority clears even a
-    // pending confirmation, its late error is dropped, and reopening the same
-    // client once authority returns shows no earlier error.
+    // Busy, then denied: a pending archive stays guarded through a reload under
+    // withdrawn authority, and through the retry once authority returns.
     const busyGates = [];
     const busyHold = () => { let release; busyGates.push(new Promise(resolve => { release = resolve; })); return release; };
     await page.route('**/api/set_client_active*', async route => { await busyGates.shift(); await route.continue(); });
@@ -407,74 +344,53 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     await choose(committedId);
     await search.fill('Acme Corp');
     await choose(acmeId);
-    await acmeConfirm.click();
-    await expect(acmeConfirm).toHaveText('Archiving client…');
     await page.route('**/api/client_overview*', async route => { await heldBusyReload; await route.continue(); }, { times: 1 });
     const busyReload = page.waitForRequest(request => request.url().includes('/api/client_overview'));
     releaseBusyRestore();
     await busyReload;
-    await expect(archiveDialog('Acme Corp')).toBeVisible();
     const busyOrg = sql(`SELECT org_id FROM clients WHERE id = '${acmeId}'`);
     withholdAuthority(busyOrg);
     try {
       releaseBusyReload();
       await expect(page.getByRole('alert').filter({ hasText: 'Could not load clients' })).toBeVisible();
-      await expect(archiveDialog('Acme Corp')).toBeHidden();
     } finally {
       restoreAuthority(busyOrg);
     }
     // Authority returns and the list is retried while the old archive is still
-    // outstanding: no Archive opener works, for that client or any other, and
-    // no confirmation appears for a new target.
+    // outstanding: no Archive works, for that client or any other.
     await page.locator('#clients-retry').click();
     await expect(acmeArchive).toBeDisabled();
     await forceChoose(acmeId);
     await search.fill(committedName);
     await expect(activityFor(committedId)).toBeDisabled();
     await forceChoose(committedId);
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    // The old archive then settles; its late refusal reaches no confirmation.
+    // The old archive then settles, refused.
     const lateRefusal = page.waitForResponse(response => response.url().includes('/api/set_client_active'));
     releaseBusyArchive();
     assert.equal((await lateRefusal).status(), 409);
     await page.unroute('**/api/set_client_active*');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(activityFor(committedId)).toBeEnabled();
-    await search.fill('Acme Corp');
-    await expect(acmeArchive).toBeEnabled();
-    await choose(acmeId);
-    await expect(archiveDialog('Acme Corp')).toBeVisible();
-    await expect(archiveDialog('Acme Corp').getByRole('alert')).toHaveCount(0);
-    await archiveDialog('Acme Corp').getByRole('button', { name: 'Cancel', exact: true }).click();
     assert.equal(clientActive(acmeId), 't');
-    await search.fill(committedName);
     await choose(committedId);
-    await archiveDialog(committedName).getByRole('button', { name: 'Archive client', exact: true }).click();
     await expect(committed.getByText('Archived', { exact: true })).toBeVisible();
 
-    // An authority change during an overlapping reload clears the open
-    // confirmation and withholds every status control.
+    // An authority change during an overlapping reload withholds every status
+    // control.
     let releaseOverlap, releaseOverview;
     const heldOverlap = new Promise(resolve => { releaseOverlap = resolve; });
     const heldOverview = new Promise(resolve => { releaseOverview = resolve; });
     await page.route('**/api/set_client_active*', async route => { await heldOverlap; await route.continue(); }, { times: 1 });
     await page.route('**/api/client_overview*', async route => { await heldOverview; await route.continue(); }, { times: 1 });
     await choose(committedId);
-    await search.fill('Acme Corp');
-    await choose(acmeId);
-    await expect(archiveDialog('Acme Corp')).toBeVisible();
     const reloadRequested = page.waitForRequest(request => request.url().includes('/api/client_overview'));
     const org = sql(`SELECT org_id FROM clients WHERE id = '${acmeId}'`);
     releaseOverlap();
     await reloadRequested;
-    // Until the reload settles the page cannot confirm authority, so an idle
-    // confirmation closes (only an archive already in flight stays open).
-    await expect(archiveDialog('Acme Corp')).toBeHidden();
     withholdAuthority(org);
     try {
       releaseOverview();
       await expect(page.getByRole('alert').filter({ hasText: 'Could not load clients' })).toBeVisible();
-      await expect(archiveDialog('Acme Corp')).toBeHidden();
       await expect(page.getByRole('button', { name: /^Actions for / })).toHaveCount(0);
       await expect(page.getByRole('button', { name: 'Archive client', exact: true })).toHaveCount(0);
     } finally {
@@ -495,7 +411,7 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     await expect(page.locator('#clients-heading')).toBeFocused();
     sql(`UPDATE clients SET name = '${committedName.replaceAll("'", "''")}' WHERE id = '${committedId}'`);
     await page.reload();
-    console.log('PASS: archive and restore are guarded while pending with visible feedback; focus returns to the live control or heading, never overrides the user, and an open confirmation closes under changed authority');
+    console.log('PASS: archive and restore are guarded while pending with visible feedback; focus returns to the live control or heading, never overrides the user, and changed authority withholds the controls');
 
     // Client Detail offers the same actions in its header.
     await page.goto(`${base}/clients/${committedId}`);
@@ -505,12 +421,11 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     const chooseStatus = async () => { await headerActions.click(); await status.click(); };
     await expect(status).toHaveText('Archive client');
     await chooseStatus();
-    await archiveDialog(committedName).getByRole('button', { name: 'Archive client', exact: true }).click();
-    await expect(archiveDialog(committedName)).toBeHidden();
+    await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(page.getByText('Archived', { exact: true })).toBeVisible();
     await expect(status).toHaveText('Restore client');
     await expect(headerActions).toBeFocused();
-    await expect(page.getByRole('status').filter({ hasText: `${committedName} archived` })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: `${committedName} archived` })).toBeVisible();
     let releaseDetail;
     const heldDetail = new Promise(resolve => { releaseDetail = resolve; });
     await page.route('**/api/set_client_active*', async route => { await heldDetail; await route.continue(); }, { times: 1 });
@@ -521,19 +436,18 @@ const restoreAuthority = org => sql(`UPDATE person_permission_states SET grants 
     await expect(status).toBeDisabled();
     releaseDetail();
     await expect(status).toHaveText('Archive client');
-    await expect(page.getByRole('status').filter({ hasText: `${committedName} restored` })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: `${committedName} restored` })).toBeVisible();
     await expect(page.getByRole('dialog')).toHaveCount(0);
     await expect(headerActions).toBeFocused();
     assert.equal(clientActive(committedId), 't');
     assert.equal(history(), before);
     await page.goto(`${base}/clients/${acmeId}`);
     await chooseStatus();
-    await archiveDialog('Acme Corp').getByRole('button', { name: 'Archive client', exact: true }).click();
-    await expect(archiveDialog('Acme Corp').getByRole('alert')).toContainText("Archive this client's projects before archiving the client.");
-    await page.keyboard.press('Escape');
+    await expect(statusAlert).toContainText("Archive this client's projects before archiving the client.");
+    await expect(statusAlert.getByRole('link', { name: "View this client's projects", exact: true })).toBeVisible();
     await expect(status).toHaveText('Archive client');
     assert.equal(history(), before);
-    console.log('PASS: Client Detail archives with confirmation, restores directly and refuses while projects are active');
+    console.log('PASS: Client Detail archives at once with Undo, restores directly and refuses on the page while projects are active');
     await page.goto(`${base}/clients`);
     await page.getByRole('link', { name: 'Import', exact: true }).click();
     await expect(page).toHaveURL(`${base}/admin/importers`);

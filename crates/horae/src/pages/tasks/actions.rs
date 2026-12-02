@@ -61,8 +61,8 @@ pub(super) fn TaskActions(
 }
 
 /// What "add to all projects" did: links added and links turned back on.
-fn added_notice(tr: crate::i18n::Tr, links: TaskLinksAdded) -> String {
-    tr.tasks_added_all_notice(links.added, links.reactivated)
+fn added_notice(tr: crate::i18n::Tr, links: TaskLinksAdded) -> ToastSpec {
+    ToastSpec::success(tr.tasks_added_all_notice(links.added, links.reactivated))
 }
 
 /// Confirms the pending change, runs it and reports how it ended.
@@ -70,7 +70,9 @@ fn added_notice(tr: crate::i18n::Tr, links: TaskLinksAdded) -> String {
 pub(super) fn ActionDialog(
     pending: Signal<Option<Pending>>,
     requester: Signal<Option<PermissionRequester>>,
-    on_done: Callback<String>,
+    on_done: Callback<ToastSpec>,
+    /// No answer arrived: the change may or may not have been applied.
+    on_unconfirmed: Callback<()>,
     on_denied: Callback<()>,
     /// A refused selection: says why and loads the list again.
     on_refused: Callback<String>,
@@ -92,7 +94,7 @@ pub(super) fn ActionDialog(
             let result = match action {
                 Pending::Archive(task) => outcome(
                     server_fns::set_task_active(task.id.to_string(), false, who).await,
-                    |_| tr.tasks_archived_notice(),
+                    |_| ToastSpec::success(tr.tasks_archived_notice()),
                 ),
                 Pending::AddAll(task) => outcome(
                     server_fns::add_task_to_all_projects(task.id.to_string(), who).await,
@@ -100,7 +102,7 @@ pub(super) fn ActionDialog(
                 ),
                 Pending::Delete(task) => outcome(
                     server_fns::delete_task(task.id.to_string(), who).await,
-                    |()| tr.tasks_deleted_notice(),
+                    |()| ToastSpec::success(tr.tasks_deleted_notice()),
                 ),
                 Pending::Bulk(tasks) => {
                     // Send the split the dialog showed; the server never
@@ -114,7 +116,7 @@ pub(super) fn ActionDialog(
                     )
                     .await;
                     match outcome(result, |removal| {
-                        tr.tasks_bulk_notice(removal.archived, removal.deleted)
+                        ToastSpec::success(tr.tasks_bulk_notice(removal.archived, removal.deleted))
                     }) {
                         // The split shown may be stale: load the list again
                         // with the selection kept, rather than leave it open.
@@ -130,9 +132,9 @@ pub(super) fn ActionDialog(
             };
             busy.set(false);
             match result {
-                Outcome::Done(message) => {
+                Outcome::Done(toast) => {
                     pending.set(None);
-                    on_done.call(message);
+                    on_done.call(toast);
                 }
                 Outcome::Denied => {
                     pending.set(None);
@@ -141,7 +143,7 @@ pub(super) fn ActionDialog(
                 Outcome::Refused(message) => error.set(Some(message)),
                 Outcome::Unconfirmed => {
                     pending.set(None);
-                    on_done.call(tr.tasks_action_failed());
+                    on_unconfirmed.call(());
                 }
             }
         });

@@ -79,6 +79,7 @@ pub(super) fn AppDialogs(
     };
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
     let close = use_callback(move |_| {
         if !busy() {
             error.set(None);
@@ -89,16 +90,21 @@ pub(super) fn AppDialogs(
         on_changed.call(());
         let registered = matches!(*dialog.peek(), Some(AppDialog::Register));
         match (registered, created.secret.is_some()) {
+            // The secret dialog says the app is registered.
             (true, true) => dialog.set(Some(AppDialog::Secret {
                 created,
                 registered,
             })),
             // An app installed on devices has no secret: its page opens.
             (true, false) => {
+                toasts.success(tr.apps_registered_toast(&created.app.name));
                 dialog.set(None);
                 navigator().push(Route::AdminApp { id: created.app.id });
             }
-            (false, _) => dialog.set(None),
+            (false, _) => {
+                toasts.success(tr.apps_saved_toast());
+                dialog.set(None);
+            }
         }
     });
     let replace = use_callback(move |_| {
@@ -141,6 +147,7 @@ pub(super) fn AppDialogs(
                 // The app is gone: only `on_deleted`, so nothing reloads it.
                 Ok(()) => {
                     dialog.set(None);
+                    toasts.success(tr.apps_deleted_toast(&app.name));
                     on_deleted.call(());
                 }
                 Err(error_) => error.set(Some(action_error(tr, error_))),

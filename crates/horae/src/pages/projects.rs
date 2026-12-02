@@ -3,8 +3,6 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use uuid::Uuid;
 
-use super::run_action;
-
 #[path = "projects/filter.rs"]
 mod filter;
 pub use filter::ProjectFilter;
@@ -24,7 +22,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{
     EmptyState, ErrorState, LOAD_FAILED, LoadError, Loading, NoAccess, is_refusal, load_pinned,
 };
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::toast::{ToastId, ToastKind, ToastSpec, return_focus, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::project::ProjectOverview;
 use crate::models::{Project, ProjectBudgetOverview, ProjectDetails, ProjectTagLink};
@@ -535,7 +533,9 @@ pub fn ProjectList(filter: ProjectFilter) -> Element {
     // list re-pins to the new account and remounts (its key is the
     // requester), so filters, selection and auxiliary reads start afresh.
     let mut admitted = use_signal(|| None::<ProjectOverview>);
-    let bulk_success = use_signal(|| None::<String>);
+    // Set by a bulk action, whose reload remounts the list: focus then returns
+    // to its filters. The toast confirms the action.
+    let bulk_done = use_signal(|| false);
     let navigator = use_navigator();
     let mut projects = use_resource(move || async move {
         let previous = *binding.peek();
@@ -598,7 +598,7 @@ pub fn ProjectList(filter: ProjectFilter) -> Element {
                     overview,
                     projects,
                     admitted,
-                    bulk_success,
+                    bulk_done,
                     filter: filter.clone(),
                     aux,
                 }
@@ -611,7 +611,7 @@ pub fn ProjectList(filter: ProjectFilter) -> Element {
                     overview,
                     projects,
                     admitted,
-                    bulk_success,
+                    bulk_done,
                     filter: filter.clone(),
                 }
             }
@@ -626,10 +626,7 @@ pub fn ProjectList(filter: ProjectFilter) -> Element {
         // A failed read stays up, disabled, while its retry runs.
         (Some(Err(_)), state) => rsx! {
             PageHeader { title: tr.projects_title() }
-            if let Some(message) = bulk_success() {
-                div { class: "alert alert-success", role: "status", "{message}" }
-            }
-            div { onmounted: move |_| { if bulk_success.peek().is_some() { restore_project_list_focus(); } },
+            div { onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
                 ErrorState {
                     title: tr.projects_load_failed(),
                     body: LOAD_FAILED,
@@ -641,11 +638,8 @@ pub fn ProjectList(filter: ProjectFilter) -> Element {
             }
         },
         _ => rsx! {
-            div { onmounted: move |_| { if bulk_success.peek().is_some() { restore_project_list_focus(); } },
+            div { onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
                 PageHeader { title: tr.projects_title(), title_id: "project-list-heading" }
-            }
-            if let Some(message) = bulk_success() {
-                div { class: "alert alert-success", role: "status", "{message}" }
             }
             Loading { label: "Loading projects…" }
         },
@@ -683,7 +677,7 @@ fn SwitchedProjectList(
     overview: ProjectOverview,
     projects: Resource<Result<(), ServerFnError>>,
     admitted: Signal<Option<ProjectOverview>>,
-    bulk_success: Signal<Option<String>>,
+    bulk_done: Signal<bool>,
 ) -> Element {
     let requester = overview.requester;
     let aux = AuxiliaryReads {
@@ -698,7 +692,7 @@ fn SwitchedProjectList(
         }),
     };
     rsx! {
-        ProjectListContent { filter, overview, projects, admitted, bulk_success, aux }
+        ProjectListContent { filter, overview, projects, admitted, bulk_done, aux }
     }
 }
 
@@ -708,9 +702,10 @@ fn ProjectListContent(
     overview: ProjectOverview,
     mut projects: Resource<Result<(), ServerFnError>>,
     mut admitted: Signal<Option<ProjectOverview>>,
-    mut bulk_success: Signal<Option<String>>,
+    mut bulk_done: Signal<bool>,
     aux: AuxiliaryReads,
 ) -> Element {
+    let toasts = use_toast();
     let requester = overview.requester;
     let AuxiliaryReads {
         tags: mut tags_res,
@@ -720,7 +715,71 @@ fn ProjectListContent(
 
     let tr = crate::i18n::use_tr();
     let navigator = use_navigator();
-    let action_error = use_signal(|| None::<String>);
+    let mut action_error = use_signal(|| None::<String>);
+    // The project each row archive toast's Undo restores.
+    let mut archived = use_signal(Vec::<(ToastId, Uuid)>::new);
+    // Archives or restores one project from its row, or from the Undo of the
+    // toast that confirmed its archive, which then confirms the restore.
+    let write_row =
+        move |id: Uuid, active: bool, undo: Option<Callback<ToastId>>, toast: Option<ToastId>| {
+            let before = toast.and_then(|toast| toasts.begin(toast));
+            spawn(async move {
+                match server_fns::set_project_active(id.to_string(), active, Some(requester)).await
+                {
+                    Ok(_) => {
+                        action_error.set(None);
+                        let message = if active {
+                            tr.projects_reactivated_toast()
+                        } else {
+                            tr.projects_archived_toast()
+                        };
+                        match (toast, undo) {
+                            (Some(toast), _) => {
+                                archived.write().retain(|(t, _)| *t != toast);
+                                toasts.update(toast, ToastSpec::success(message));
+                                return_focus(
+                                    &format!("project-actions-{id}-trigger"),
+                                    "project-list-heading",
+                                );
+                            }
+                            (None, Some(undo)) => {
+                                let toast = toasts.show(
+                                    ToastSpec::success(message).with_action(tr.toast_undo(), undo),
+                                );
+                                archived.write().push((toast, id));
+                            }
+                            (None, None) => {
+                                toasts.success(message);
+                            }
+                        }
+                        projects.restart();
+                    }
+                    Err(error) => match toast {
+                        Some(toast) => {
+                            let shown =
+                                toasts.fail(toast, before, tr.toast_undo_failed(error.to_string()));
+                            for entry in archived.write().iter_mut().filter(|(t, _)| *t == toast) {
+                                entry.0 = shown;
+                            }
+                        }
+                        None => action_error.set(Some(error.to_string())),
+                    },
+                }
+            });
+        };
+    let undo_archive = use_callback(move |toast: ToastId| {
+        let found = archived
+            .peek()
+            .iter()
+            .find(|(t, _)| *t == toast)
+            .map(|(_, id)| *id);
+        if let Some(id) = found {
+            write_row(id, true, None, Some(toast));
+        }
+    });
+    let set_row_active = use_callback(move |(id, active): (Uuid, bool)| {
+        write_row(id, active, (!active).then_some(undo_archive), None);
+    });
 
     // Filters over the loaded list (client-side; the status, client and tag
     // menus and the search all narrow the same set). They follow the URL, and
@@ -937,17 +996,13 @@ fn ProjectListContent(
                 .collect();
             match server_fns::set_projects_active(ids, action.activate, Some(requester)).await {
                 Ok(_) => {
-                    let verb = if action.activate {
-                        "Reactivated"
+                    let count = action.projects.len() as i64;
+                    toasts.success(if action.activate {
+                        tr.projects_bulk_reactivated(count)
                     } else {
-                        "Archived"
-                    };
-                    let noun = if action.projects.len() == 1 {
-                        "project"
-                    } else {
-                        "projects"
-                    };
-                    bulk_success.set(Some(format!("{verb} {} {noun}", action.projects.len())));
+                        tr.projects_bulk_archived(count)
+                    });
+                    bulk_done.set(true);
                     selected.write().clear();
                     bulk_action.set(None);
                     projects.restart();
@@ -1024,7 +1079,7 @@ fn ProjectListContent(
 
     rsx! {
         div {
-            onmounted: move |_| { if bulk_success.peek().is_some() { restore_project_list_focus(); } },
+            onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
             PageHeader { title: "Projects", title_id: "project-list-heading",
                 actions: rsx! {
                     if can_create {
@@ -1044,7 +1099,7 @@ fn ProjectListContent(
                                 onclick: move |_| {
                                     if selection.is_empty() || selection.len() > 100 || bulk_locked { return; }
                                     bulk_error.set(None);
-                                    bulk_success.set(None);
+                                    bulk_done.set(false);
                                     bulk_action.set(Some(BulkProjectAction {
                                         activate: scope() == "archived",
                                         projects: selection.clone(),
@@ -1102,9 +1157,6 @@ fn ProjectListContent(
 
             if let Some(message) = action_error() {
                 div { class: "alert alert-danger", role: "alert", "Could not change project status: {message}" }
-            }
-            if let Some(message) = bulk_success() {
-                div { class: "alert alert-success", role: "status", "{message}" }
             }
             if matches!(&*spend_res.read(), Some(Err(_))) || matches!(&*budget_res.read(), Some(Err(_))) {
                     div { class: "alert alert-danger", role: "alert",
@@ -1339,12 +1391,7 @@ fn ProjectListContent(
                                                             onclick: {
                                                                 let id = p.id;
                                                                 let next_active = !p.active;
-                                                                move |_| run_action(
-                                                                    server_fns::set_project_active(id.to_string(), next_active, Some(requester)),
-                                                                    projects,
-                                                                    action_error,
-                                                                    || (),
-                                                                )
+                                                                move |_| set_row_active.call((id, next_active))
                                                             },
                                                             if p.active { "Archive" } else { "Unarchive" }
                                                         }
@@ -1486,14 +1533,21 @@ fn ProjectDetailContent(id: Uuid) -> Element {
             );
         }
     });
-    // The status a change from this view saved; only an archive offers Undo.
-    let mut status_saved = use_signal(|| None::<bool>);
-    let mut undo_failed = use_signal(|| false);
+    let toasts = use_toast();
+    // The last status change's toast, with what it says: a new change replaces
+    // it, a lost view takes it away, and a failed Undo brings it back even
+    // after a Close. Only an archive's toast offers Undo.
+    let mut status_toast = use_signal(|| None::<(ToastId, ToastSpec)>);
+    let mut drop_status_toast = move || {
+        if let Some((toast, _)) = status_toast.take() {
+            toasts.dismiss(toast);
+        }
+    };
     let mut refocus_actions = use_signal(|| false);
     // Archive, the reactivation and Undo all write the absolute status under the
     // bound requester. A failure shows where it was requested: the page, the
-    // dialog or the toast.
-    let mut write_status = move |active: bool| {
+    // dialog or the toast. Archiving passes the Undo its toast offers.
+    let mut write_status = move |active: bool, undo: Option<Callback<ToastId>>| {
         let Some(requester) = *binding.peek() else {
             return;
         };
@@ -1508,11 +1562,33 @@ fn ProjectDetailContent(id: Uuid) -> Element {
         status_busy.set(true);
         status_failed.set(false);
         status_refused.set(None);
-        undo_failed.set(false);
+        if undoing && let Some((toast, _)) = &*status_toast.peek() {
+            // The toast's spec is kept in `status_toast`, for a failure below.
+            toasts.begin(*toast);
+        }
         spawn(async move {
             match server_fns::set_project_active(id.to_string(), active, Some(requester)).await {
                 Ok(_) => {
-                    status_saved.set(Some(active));
+                    let message = if active {
+                        tr.projects_reactivated_toast()
+                    } else {
+                        tr.projects_archived_toast()
+                    };
+                    let mut spec = ToastSpec::success(message);
+                    if let Some(undo) = undo {
+                        spec = spec.with_action(tr.toast_undo(), undo);
+                    }
+                    // Undo turns its own toast into the outcome.
+                    let toast = match status_toast.take() {
+                        Some((toast, _)) if undoing => toasts.update(toast, spec.clone()),
+                        previous => {
+                            if let Some((toast, _)) = previous {
+                                toasts.dismiss(toast);
+                            }
+                            toasts.show(spec.clone())
+                        }
+                    };
+                    status_toast.set(Some((toast, spec)));
                     status_change.set(None);
                     refocus_actions.set(true);
                     // Show the persisted state under current authority.
@@ -1524,7 +1600,7 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                     code: 401 | 403, ..
                 }) => {
                     status_change.set(None);
-                    status_saved.set(None);
+                    drop_status_toast();
                     access_lost.set(true);
                 }
                 // Restoring under an archived client is refused every time, so
@@ -1534,21 +1610,29 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                     message,
                     ..
                 }) => {
-                    status_saved.set(None);
+                    drop_status_toast();
                     status_refused.set(Some((message, client_id)));
-                    // Undo's notice disappears with its focused button.
+                    // Undo's toast disappears with its focused button.
                     focus_refusal.set(undoing);
                 }
-                // A Dismiss while Undo was pending must not hide its retry.
-                Err(_) if undoing => {
-                    status_saved.set(Some(false));
-                    undo_failed.set(true);
-                }
+                // The response may be lost after the write committed, so the
+                // toast claims no outcome and keeps Undo to retry; a toast
+                // closed meanwhile comes back with it.
+                Err(_) if undoing => match status_toast.take() {
+                    Some((toast, mut spec)) => {
+                        spec.kind = ToastKind::Error;
+                        spec.message = tr.projects_undo_failed();
+                        let toast = toasts.update(toast, spec.clone());
+                        status_toast.set(Some((toast, spec)));
+                    }
+                    None => status_failed.set(true),
+                },
                 Err(_) => status_failed.set(true),
             }
             status_busy.set(false);
         });
     };
+    let undo_archive = use_callback(move |_: ToastId| write_status(true, None));
     use_effect(move || {
         if details.state()() != UseResourceState::Ready {
             return;
@@ -1556,9 +1640,20 @@ fn ProjectDetailContent(id: Uuid) -> Element {
         // A reload that loses access must not leave the previous success beside it.
         let loaded = !access_lost() && matches!(&*details.read(), Some(Ok(_)));
         if !loaded {
-            status_saved.set(None);
+            drop_status_toast();
             status_refused.set(None);
             restore_detail_focus("page-back");
+        }
+        // Undo needs the current loaded authority, not the one that archived.
+        let may_undo = matches!(&*details.peek(), Some(Ok(view)) if view.can_change_status);
+        let offers_undo = matches!(&*status_toast.peek(), Some((_, spec)) if spec.action.is_some());
+        if loaded
+            && !may_undo
+            && offers_undo
+            && let Some((toast, spec)) = status_toast.write().as_mut()
+        {
+            spec.action = None;
+            toasts.edit(*toast, |spec| spec.action = None);
         }
         if refocus_actions.take() && loaded {
             restore_detail_focus("project-detail-actions-trigger");
@@ -1576,21 +1671,9 @@ fn ProjectDetailContent(id: Uuid) -> Element {
     };
     let can_change_status = view.as_ref().is_some_and(|view| view.can_change_status);
     let loaded = view.is_some();
-    // Undo needs the current loaded authority, not the one that archived.
-    let undo_label = match (status_saved(), can_change_status, status_busy()) {
-        (Some(false), true, true) => "Updating project…",
-        (Some(false), true, false) => "Undo",
-        _ => "",
-    };
-    let (status_message, status_variant, status_icon) = match status_saved() {
-        // The response may be lost after the write committed, so claim no outcome.
-        _ if undo_failed() => ("Could not confirm restore. Retry Undo.", "danger", "!"),
-        Some(true) => ("Project reactivated.", "success", "✓"),
-        _ => ("Project archived.", "success", "✓"),
-    };
     let confirm_reactivation = use_callback(move |_| {
         if let Some(active) = status_change() {
-            write_status(active);
+            write_status(active, None);
         }
     });
     // A dialog refusal or failure ends with the dialog; only Archive and Undo
@@ -1651,11 +1734,11 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                                             move |_| {
                                                 status_failed.set(false);
                                                 status_refused.set(None);
-                                                status_saved.set(None);
+                                                drop_status_toast();
                                                 if reactivate {
                                                     status_change.set(Some(true));
                                                 } else {
-                                                    write_status(false);
+                                                    write_status(false, Some(undo_archive));
                                                 }
                                             }
                                         },
@@ -1732,15 +1815,6 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                         if let Some(client) = client {
                             Link { to: Route::ClientDetail { id: client }, class: "font-semibold", "Open the client" }
                         }
-                    }
-                }
-            }
-            ToastContainer {
-                if status_saved().is_some() {
-                    Toast { message: "{status_message}", variant: "{status_variant}", icon: "{status_icon}", dismissible: true,
-                        ondismiss: move |_| status_saved.set(None),
-                        action_label: "{undo_label}", action_busy: status_busy(),
-                        onaction: move |_| write_status(true),
                     }
                 }
             }

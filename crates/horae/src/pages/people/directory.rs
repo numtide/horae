@@ -15,7 +15,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::period_nav::PeriodNav;
 use crate::components::screen_state::{EmptyState, LoadError, Skeleton};
 use crate::components::table::DataTable;
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::toast::{ToastId, ToastSpec, return_focus, use_toast};
 use crate::i18n::{Tr, use_tr};
 use crate::models::people::{
     PeopleActivity, PeoplePage, PersonProfile, PersonSummary, WeekMinutes,
@@ -23,13 +23,6 @@ use crate::models::people::{
 use crate::models::permission_editor::PermissionRequester;
 use crate::server_fns;
 use horae_core::permissions::catalog::BuiltInProfile;
-
-/// A confirmation toast; `undo` names the archive or restore to reverse.
-#[derive(Clone, PartialEq)]
-struct Notice {
-    message: String,
-    undo: Option<(Uuid, bool)>,
-}
 
 /// The People list for one week. The page around it decides who may open it
 /// and passes what the viewer may do.
@@ -50,7 +43,9 @@ pub(super) fn PeopleDirectory(
     let profile = use_signal(|| None::<PersonProfile>);
     let query = use_signal(String::new);
     let mut adding = use_signal(|| false);
-    let mut notice = use_signal(|| None::<Notice>);
+    let toasts = use_toast();
+    // What each archive or restore toast's Undo reverses.
+    let mut undo_targets = use_signal(Vec::<(ToastId, Uuid, bool)>::new);
     let mut row_error = use_signal(|| None::<String>);
     let mut changing = use_signal(|| false);
     let mut rates_target = use_signal(|| None::<RatesTarget>);
@@ -81,17 +76,11 @@ pub(super) fn PeopleDirectory(
     let close_add = use_callback(move |()| adding.set(false));
     let on_added = use_callback(move |_name: String| {
         adding.set(false);
-        notice.set(Some(Notice {
-            message: tr.people_added(),
-            undo: None,
-        }));
+        toasts.success(tr.people_added());
         page.restart();
     });
     let on_rates_saved = use_callback(move |message: String| {
-        notice.set(Some(Notice {
-            message,
-            undo: None,
-        }));
+        toasts.success(message);
     });
     let on_permissions_saved = use_callback(move |changed: bool| {
         let message = if changed {
@@ -99,16 +88,55 @@ pub(super) fn PeopleDirectory(
         } else {
             tr.people_permissions_unchanged()
         };
-        notice.set(Some(Notice {
-            message,
-            undo: None,
-        }));
+        toasts.success(message);
         on_saved.call(changed);
         page.restart();
     });
+    let active_message = move |active: bool| {
+        if active {
+            tr.people_restored()
+        } else {
+            tr.people_archived_toast()
+        }
+    };
+    // Undo writes the opposite status and turns its toast into the outcome; a
+    // failure turns it into an error that keeps Undo to try again.
+    let undo = use_callback(move |toast: ToastId| {
+        let Some(&(_, id, active)) = undo_targets.peek().iter().find(|(t, ..)| *t == toast) else {
+            return;
+        };
+        if *changing.peek() {
+            return;
+        }
+        changing.set(true);
+        let before = toasts.begin(toast);
+        spawn(async move {
+            match server_fns::set_user_active(id.to_string(), active).await {
+                Ok(_) => {
+                    row_error.set(None);
+                    undo_targets.write().retain(|(t, ..)| *t != toast);
+                    toasts.update(toast, ToastSpec::success(active_message(active)));
+                    return_focus(&format!("person-actions-{id}-trigger"), "people-heading");
+                }
+                Err(failure) => {
+                    let shown =
+                        toasts.fail(toast, before, tr.toast_undo_failed(failure.to_string()));
+                    for target in undo_targets
+                        .write()
+                        .iter_mut()
+                        .filter(|(t, ..)| *t == toast)
+                    {
+                        target.0 = shown;
+                    }
+                }
+            }
+            changing.set(false);
+            page.restart();
+        });
+    });
     // Archiving keeps the person's time; only their sign-in stops. It applies at
     // once, and the toast offers to undo it.
-    let set_active = use_callback(move |(id, active, undoable): (Uuid, bool, bool)| {
+    let change_active = use_callback(move |(id, active): (Uuid, bool)| {
         if *changing.peek() {
             return;
         }
@@ -117,13 +145,11 @@ pub(super) fn PeopleDirectory(
             match server_fns::set_user_active(id.to_string(), active).await {
                 Ok(_) => {
                     row_error.set(None);
-                    let message = if active {
-                        tr.people_restored()
-                    } else {
-                        tr.people_archived_toast()
-                    };
-                    let undo = undoable.then_some((id, !active));
-                    notice.set(Some(Notice { message, undo }));
+                    let toast = toasts.show(
+                        ToastSpec::success(active_message(active))
+                            .with_action(tr.toast_undo(), undo),
+                    );
+                    undo_targets.write().push((toast, id, !active));
                 }
                 Err(failure) => row_error.set(Some(failure.to_string())),
             }
@@ -131,8 +157,6 @@ pub(super) fn PeopleDirectory(
             page.restart();
         });
     });
-    let change_active =
-        use_callback(move |(id, active): (Uuid, bool)| set_active.call((id, active, true)));
     let open_rates = use_callback(move |(id, name): (Uuid, String)| {
         if let Some(requester) = *requester.peek() {
             rates_target.set(Some(RatesTarget {
@@ -149,12 +173,6 @@ pub(super) fn PeopleDirectory(
     });
 
     let go_this_week = use_callback(move |_: MouseEvent| week.set(this_week));
-    let dismiss_notice = use_callback(move |_: MouseEvent| notice.set(None));
-    let undo = use_callback(move |_: MouseEvent| {
-        if let Some((id, active)) = notice.peek().as_ref().and_then(|notice| notice.undo) {
-            set_active.call((id, active, false));
-        }
-    });
 
     let reloading = page.state()() != UseResourceState::Ready;
     let shown_week = week();
@@ -191,7 +209,7 @@ pub(super) fn PeopleDirectory(
     };
 
     rsx! {
-        PageHeader { title: tr.people_title(),
+        PageHeader { title: tr.people_title(), title_id: "people-heading",
             actions: rsx! {
                 if can_manage_people {
                     Button { id: "people-add", label: tr.people_add(), onclick: open_add }
@@ -213,16 +231,6 @@ pub(super) fn PeopleDirectory(
         }
         PermissionEditorDialog { person, on_saved: on_permissions_saved }
         PersonRatesDialog { target: rates_target, on_saved: on_rates_saved }
-        ToastContainer {
-            if let Some(Notice { message, undo: reversible }) = notice() {
-                Toast { message, variant: "success", icon: "✓", dismissible: true,
-                    ondismiss: dismiss_notice,
-                    action_label: if reversible.is_some() { tr.people_undo() } else { String::new() },
-                    action_busy: changing(),
-                    onaction: undo,
-                }
-            }
-        }
     }
 }
 
