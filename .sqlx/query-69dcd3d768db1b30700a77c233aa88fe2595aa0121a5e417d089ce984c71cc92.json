@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.id, p.name, p.currency,\n                  COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) as \"starts_on!: NaiveDate\",\n                  LEAST(p.ends_on, (p.archived_at AT TIME ZONE 'UTC')::date,\n                        (c.archived_at AT TIME ZONE 'UTC')::date) as \"ends_on: NaiveDate\",\n                  s.fee_mode as \"fee_mode!\", s.fee_amount_cents, s.monthly_day\n           FROM projects p JOIN project_settings s ON s.project_id = p.id\n           JOIN clients c ON c.id = p.client_id\n           WHERE p.org_id = $1 AND p.client_id = $2 AND p.project_type = 'fixed_fee'\n             AND s.fee_mode IS NOT NULL\n             AND ($3::uuid[] IS NULL OR p.id = ANY($3))\n           ORDER BY p.id LIMIT 1001 ",
+  "query": "SELECT p.id, p.name, p.currency,\n                  COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) as \"starts_on!: NaiveDate\",\n                  LEAST(p.ends_on, (p.archived_at AT TIME ZONE o.timezone)::date,\n                        (c.archived_at AT TIME ZONE o.timezone)::date) as \"ends_on: NaiveDate\",\n                  s.fee_mode as \"fee_mode!\", s.fee_amount_cents, s.monthly_day\n           FROM projects p JOIN project_settings s ON s.project_id = p.id\n           JOIN clients c ON c.id = p.client_id\n           JOIN organizations o ON o.id = p.org_id\n           WHERE p.org_id = $1 AND p.client_id = $2 AND p.project_type = 'fixed_fee'\n             AND s.fee_mode IS NOT NULL\n             AND ($3::uuid[] IS NULL OR p.id = ANY($3))\n           ORDER BY p.id LIMIT 1001 FOR SHARE OF p, s",
   "describe": {
     "columns": [
       {
@@ -62,5 +62,5 @@
       true
     ]
   },
-  "hash": "1bcdd9e46b04d1f27d95e0ba1ff60b521f38446291ee7749868274e88f2809bc"
+  "hash": "69dcd3d768db1b30700a77c233aa88fe2595aa0121a5e417d089ce984c71cc92"
 }
