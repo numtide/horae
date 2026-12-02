@@ -288,7 +288,7 @@ fn Facts(mirror: MirrorStatus) -> Element {
         if mirror.differences.is_empty() {
             p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_differences_none()} }
         } else {
-            for kind in [DifferenceKind::Manager, DifferenceKind::Email, DifferenceKind::Active] {
+            for kind in [DifferenceKind::Member, DifferenceKind::Manager, DifferenceKind::Email, DifferenceKind::Active] {
                 Differences { key: "{kind:?}", kind, rows: mirror.differences.iter().filter(|row| row.kind == kind).cloned().collect::<Vec<_>>() }
             }
         }
@@ -303,6 +303,7 @@ fn Differences(kind: DifferenceKind, rows: Vec<MirrorDifference>) -> Element {
         return rsx! {};
     }
     let kind_label = match kind {
+        DifferenceKind::Member => tr.harvest_mirror_difference_member(),
         DifferenceKind::Manager => tr.harvest_mirror_difference_manager(),
         DifferenceKind::Email => tr.harvest_mirror_difference_email(),
         DifferenceKind::Active => tr.harvest_mirror_difference_active(),

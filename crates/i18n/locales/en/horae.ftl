@@ -787,6 +787,7 @@ harvest-mirror-errors-none = No recent pass failed.
 harvest-mirror-differences-title = Left for you to settle in Horae
 harvest-mirror-differences-hint = The mirror never changes who can do what. These differ from Harvest; change them here if Harvest is right.
 harvest-mirror-differences-none = Nothing differs.
+harvest-mirror-difference-member = Project member
 harvest-mirror-difference-manager = Project manager
 harvest-mirror-difference-email = Email
 harvest-mirror-difference-active = Active
