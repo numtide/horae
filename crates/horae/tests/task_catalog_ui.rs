@@ -341,7 +341,32 @@ async fn the_archived_list_restores_at_once() {
         !ui.html().contains("Restore this task?"),
         "restoring asks nothing"
     );
-    assert!(ui.html().contains("Task restored to the catalog."));
+    assert!(ui.html().contains(
+        "Task restored to the catalog. Its project links stay archived: use Add to all projects"
+    ));
+    reload.send(Ok(page)).unwrap();
+    ui.settle();
+}
+
+/// Someone who may not add to all projects is not pointed to it.
+#[tokio::test]
+async fn the_restore_notice_names_add_to_all_only_when_allowed() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.can_add_to_projects = false;
+    page.tasks
+        .push(entry("An old task", false, false, true, None));
+    let archived = page.tasks[1].id;
+    let mut ui = Harness::loaded(&probe, page.clone());
+    ui.click("tasks-status-archived");
+    let reload = probe.reply();
+    ui.click(&format!("task-restore-{archived}"));
+    let html = ui.html();
+    assert!(
+        html.contains("Task restored to the catalog. Its project links stay archived.")
+            && !html.contains("Add to all projects"),
+        "{html}"
+    );
     reload.send(Ok(page)).unwrap();
     ui.settle();
 }
@@ -583,10 +608,11 @@ async fn add_to_all_projects_asks_first_and_reports_the_count() {
         &*probe.calls.borrow(),
         &[("add_task_to_all_projects", vec![id.to_string()], requester)]
     );
-    // Links turned back on are counted apart from new ones.
-    assert!(ui.html().contains(
-        "Task added to 3 projects. Task turned back on in 1 project where it was archived."
-    ));
+    // Links turned back on are counted apart from new ones, in one sentence.
+    assert!(
+        ui.html()
+            .contains("Task added to 3 projects and turned back on in 1 where it was archived.")
+    );
     reload.send(Ok(page)).unwrap();
     ui.settle();
 }

@@ -60,18 +60,9 @@ pub(super) fn TaskActions(
     }
 }
 
-/// What "add to all projects" did: links added and links turned back on, as
-/// a sentence each.
+/// What "add to all projects" did: links added and links turned back on.
 fn added_notice(tr: crate::i18n::Tr, links: TaskLinksAdded) -> String {
-    match (links.added, links.reactivated) {
-        (added, 0) => tr.tasks_added_all_notice(added),
-        (0, reactivated) => tr.tasks_reactivated_notice(reactivated),
-        (added, reactivated) => format!(
-            "{} {}",
-            tr.tasks_added_all_notice(added),
-            tr.tasks_reactivated_notice(reactivated)
-        ),
-    }
+    tr.tasks_added_all_notice(links.added, links.reactivated)
 }
 
 /// Confirms the pending change, runs it and reports how it ended.

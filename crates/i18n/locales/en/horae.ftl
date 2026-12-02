@@ -417,21 +417,34 @@ tasks-archive-body = It is archived in every project. Existing time is kept. Sto
 tasks-archive-confirm = Confirm archive
 tasks-activity-keep = Keep current status
 tasks-archived-notice = Task archived.
-tasks-restored-notice = Task restored to the catalog. Its project links stay archived: use Add to all projects to put it back on every active project.
+tasks-restored-notice = Task restored to the catalog. Its project links stay archived.
+tasks-restored-add-all-notice = Task restored to the catalog. Its project links stay archived: use Add to all projects to put it back on every active project.
 tasks-action-failed = Could not confirm the change. The list was loaded again: check it before retrying.
 tasks-access-changed = Your session or task permissions changed. Check your access before retrying.
 tasks-add-all = Add to all projects…
 tasks-add-all-title = Add this task to all projects?
 tasks-add-all-body = “{ $name }” is added to every active project that does not have it, billable as its default says and at its default rate where the project bills by task rate. Projects that already have it keep their settings; where its link was archived, it is turned back on. Archived projects are left alone.
 tasks-add-all-confirm = Add to all projects
-tasks-added-all-notice = { $count ->
-    [0] The task was already on every active project.
-    [one] Task added to 1 project.
-   *[other] Task added to { $count } projects.
-}
-tasks-reactivated-notice = { $count ->
-    [one] Task turned back on in 1 project where it was archived.
-   *[other] Task turned back on in { $count } projects where it was archived.
+tasks-added-all-notice = { $reactivated ->
+    [0] { $added ->
+        [0] The task was already on every active project.
+        [one] Task added to 1 project.
+       *[other] Task added to { $added } projects.
+    }
+   *[other] { $added ->
+        [0] { $reactivated ->
+            [one] Task turned back on in 1 project where it was archived.
+           *[other] Task turned back on in { $reactivated } projects where it was archived.
+        }
+        [one] { $reactivated ->
+            [one] Task added to 1 project and turned back on in 1 where it was archived.
+           *[other] Task added to 1 project and turned back on in { $reactivated } where it was archived.
+        }
+       *[other] { $reactivated ->
+            [one] Task added to { $added } projects and turned back on in 1 where it was archived.
+           *[other] Task added to { $added } projects and turned back on in { $reactivated } where it was archived.
+        }
+    }
 }
 tasks-delete = Delete…
 tasks-delete-has-time = It has tracked time: archive it instead.

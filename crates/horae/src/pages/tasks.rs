@@ -147,12 +147,19 @@ pub fn TaskCatalog() -> Element {
         if restoring.peek().is_some() {
             return;
         }
+        // Point to Add to all projects only for someone who may use it.
+        let can_add = matches!(&*catalog.peek(), Some(Ok(page)) if page.can_add_to_projects);
         restoring.set(Some(task.id));
         notice.set(None);
         spawn(async move {
             let result = server_fns::set_task_active(task.id.to_string(), true, who).await;
             restoring.set(None);
-            match outcome(result, |_| tr.tasks_restored_notice()) {
+            let restored = if can_add {
+                tr.tasks_restored_add_all_notice()
+            } else {
+                tr.tasks_restored_notice()
+            };
+            match outcome(result, |_| restored) {
                 Outcome::Done(message) => on_done.call(message),
                 Outcome::Denied => on_denied.call(()),
                 Outcome::Refused(message) => notice.set(Some(message)),
