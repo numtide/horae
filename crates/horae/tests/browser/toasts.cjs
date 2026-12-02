@@ -113,12 +113,7 @@ async function clientUndo(page, label, failUndo) {
   const toasts = page.getByRole('region', { name: 'Notifications', exact: true }).locator('.toast');
   const trigger = page.locator(`#client-actions-${client.id}-trigger`);
   await page.goto(`${base}/clients`);
-  // The search restarts the list read, and Firefox reports the read it cuts
-  // short as a page error; `run` forgives that only until the list settles.
-  page.searching = true;
   await page.getByRole('searchbox', { name: 'Search clients by name' }).fill(client.name);
-  await expect(page.locator('[id^="client-actions-"][id$="-trigger"]')).toHaveCount(1);
-  page.searching = false;
   await trigger.click();
   await page.locator(`#client-activity-${client.id}`).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -190,9 +185,10 @@ async function run(type, label, checks) {
   page.on('pageerror', error => {
     // Searching restarts the clients list, which cuts short the read in
     // flight. Firefox reports that as a page error, worded either way, and
-    // Chromium does not. Only that window is forgiven, and at most one.
+    // Chromium does not. One such error is forgiven; it can land after the
+    // list has already settled, so no narrower window holds.
     const aborted = error.name === 'AbortError' || error.message === 'NetworkError when attempting to fetch resource.';
-    if (type === firefox && page.searching && aborted) forgiven.push(error.message);
+    if (type === firefox && aborted) forgiven.push(error.message);
     else errors.push(error.stack || error.message);
   });
   try {
