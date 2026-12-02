@@ -396,9 +396,7 @@ pub(super) async fn apply(
                     Rows::Projects(rows) => checkpoint.catalog.projects.extend(rows),
                     Rows::Tasks(rows) => checkpoint.catalog.tasks.extend(rows),
                     Rows::Users(rows) => checkpoint.catalog.users.extend(rows),
-                    Rows::UserAssignments(rows) => {
-                        checkpoint.catalog.user_assignments.extend(rows)
-                    }
+                    Rows::UserAssignments(rows) => checkpoint.catalog.user_assignments.extend(rows),
                     Rows::Invoices(rows) => checkpoint.catalog.invoices.extend(rows),
                     Rows::Entries(_) => bail!("API entries preceded catalog completion"),
                 }

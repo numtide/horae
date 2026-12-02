@@ -59,9 +59,7 @@ impl From<MoneyError> for Failure {
             MoneyError::UnknownCurrency(_) => InvoiceErrorKind::UnknownCurrency,
             MoneyError::Precision { .. }
             | MoneyError::RatePrecision(_)
-            | MoneyError::Invalid(_) => {
-                InvoiceErrorKind::AmountPrecision
-            }
+            | MoneyError::Invalid(_) => InvoiceErrorKind::AmountPrecision,
         };
         Self::new(kind, error.to_string())
     }

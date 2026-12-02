@@ -325,8 +325,14 @@ async fn rates_import_exactly_or_fail_their_record(pool: PgPool) {
         [
             ("person 5", "rate 60.001 has more than two decimals"),
             ("project 20", "rate 100.005 has more than two decimals"),
-            ("project 21", "unknown Harvest billing method \"Milestones\""),
-            ("user_assignment 30", "rate 80.125 has more than two decimals"),
+            (
+                "project 21",
+                "unknown Harvest billing method \"Milestones\""
+            ),
+            (
+                "user_assignment 30",
+                "rate 80.125 has more than two decimals"
+            ),
         ]
     );
     // A failed membership leaves its project to the entries.
