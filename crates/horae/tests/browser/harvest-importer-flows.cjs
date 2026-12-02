@@ -72,6 +72,10 @@ const longId = 'fixture'.repeat(40);
       starts++;
       return reply({ ...selected, status: 'queued', report: null });
     }
+    // The mirror's reads reach the server, whose mirror is off, so its panel stays hidden.
+    if (pathname === '/api/harvest/mirror/read-only' || pathname === '/api/import/harvest/mirror/status') {
+      return route.continue();
+    }
     errors.push(`Unrecognized importer request was blocked: ${pathname}`);
     return route.abort('failed');
   });

@@ -23,8 +23,9 @@ pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
 }
 
 /// Whether the mirror refuses new records, for any signed-in person: the
-/// screens disable their New and Start timer actions and say why.
-#[dioxus_fullstack::post("/api/import/harvest/mirror/read-only")]
+/// screens disable their New and Start timer actions and say why. A read the
+/// screens make, so its path stays outside the import ones.
+#[dioxus_fullstack::post("/api/harvest/mirror/read-only")]
 pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
     let caller = unchecked_session_caller().await?;
     let state = crate::state::global_state().await;

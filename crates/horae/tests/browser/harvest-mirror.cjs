@@ -25,20 +25,21 @@ const REFUSED = 'Synced from Harvest: edit this in Harvest while the mirror is o
 const week = process.env.HORAE_TEST_WEEK;
 assert.match(week, /^\d{4}-\d{2}-\d{2}$/);
 const [org, admin] = sql(`SELECT org_id || ' ' || id FROM users WHERE email = 'admin@example.com'`).split(' ');
-// The day's first entry of the administrator, as the day view lists it.
+// Every open entry of the administrator's first day is taken over, so the
+// test does not depend on the order the day view lists them in.
 const day = sql(`SELECT min(spent_date) FROM time_entries WHERE user_id = '${admin}' AND state = 'open'`);
-const entry = sql(`SELECT id FROM time_entries WHERE user_id = '${admin}' AND spent_date = '${day}' AND state = 'open'
-                   ORDER BY sort_order, created_at, id LIMIT 1`);
-const minutes = sql(`SELECT minutes FROM time_entries WHERE id = '${entry}'`);
+const dayEntries = `FROM time_entries WHERE user_id = '${admin}' AND spent_date = '${day}' AND state = 'open'`;
+const dayMinutes = () => sql(`SELECT string_agg(id || ':' || minutes, ',' ORDER BY id) ${dayEntries}`);
+const minutes = dayMinutes();
 
 const mirrorOn = () => sql(`BEGIN;
   INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)
-    VALUES ('${org}', 'time_entry', 990001, '${entry}');
+    SELECT '${org}', 'time_entry', 990000 + row_number() OVER (ORDER BY id), id ${dayEntries};
   INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at)
     VALUES (gen_random_uuid(), '${org}', 'on', '${admin}', now());
   COMMIT;`);
 const cleanUp = () => sql(`BEGIN;
-  DELETE FROM harvest_import_map WHERE org_id = '${org}' AND harvest_import_id = 990001;
+  DELETE FROM harvest_import_map WHERE org_id = '${org}' AND harvest_import_id BETWEEN 990001 AND 990999;
   DELETE FROM harvest_mirrors WHERE org_id = '${org}';
   DELETE FROM horae_job_schedules WHERE org_id = '${org}' AND name = 'harvest_mirror_pass';
   DELETE FROM horae_jobs WHERE org_id = '${org}' AND kind = 'harvest_mirror_pass';
@@ -71,7 +72,7 @@ const cleanUp = () => sql(`BEGIN;
     mirrorOn();
     await dialog.getByRole('button', { name: 'Save entry', exact: true }).click();
     await expect(dialog.getByRole('alert')).toContainText(REFUSED);
-    assert.equal(sql(`SELECT minutes FROM time_entries WHERE id = '${entry}'`), minutes);
+    assert.equal(dayMinutes(), minutes);
     await shoot('refused-edit');
     console.log('PASS: an edit saved after the mirror took the entry over is refused with its message');
 

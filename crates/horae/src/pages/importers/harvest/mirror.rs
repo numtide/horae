@@ -85,7 +85,11 @@ pub(super) fn MirrorPanel() -> Element {
             }
         });
     });
-    let confirm = use_callback(move |_| run.call(*confirming.peek()));
+    let confirm = use_callback(move |_| {
+        // Copied out first: `run` writes `confirming`, which a held read would block.
+        let change = *confirming.peek();
+        run.call(change);
+    });
     let dismiss = use_callback(move |_| confirming.set(None));
 
     let current = status.read();

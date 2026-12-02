@@ -50,7 +50,7 @@ POST paths beside the import ones (spec 006's convention), so the CLI can call t
 | Function | Path | JSON fields |
 | --- | --- | --- |
 | `harvest_mirror_status` | `/api/import/harvest/mirror/status` | none |
-| `harvest_mirror_read_only` | `/api/import/harvest/mirror/read-only` | none (any signed-in person) |
+| `harvest_mirror_read_only` | `/api/harvest/mirror/read-only` | none (any signed-in person; a screen read, outside the import paths) |
 | `enable_harvest_mirror` | `/api/import/harvest/mirror/enable` | `interval_secs` |
 | `pause_harvest_mirror` | `/api/import/harvest/mirror/pause` | none |
 | `resume_harvest_mirror` | `/api/import/harvest/mirror/resume` | none |
