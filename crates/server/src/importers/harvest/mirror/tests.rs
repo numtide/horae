@@ -713,10 +713,13 @@ async fn last_replay(pool: &PgPool, org: &Org) -> Stored {
 /// her: never activated in Horae, and active in Harvest.
 async fn mirrored_fresh(pool: &PgPool) -> (Org, Shared, Server) {
     let (org, harvest, server) = mirrored(pool).await;
-    sqlx::query!("DELETE FROM harvest_operation_replays WHERE org_id = $1", org.id)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "DELETE FROM harvest_operation_replays WHERE org_id = $1",
+        org.id
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     (org, harvest, server)
 }
 
@@ -779,7 +782,9 @@ async fn an_entry_stored_differently_names_the_field(pool: PgPool) {
     .await
     .unwrap();
     edited_entry(&harvest, true);
-    let report = pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
     assert_eq!(report.operations.different, 1);
     let stored = last_replay(&pool, &org).await;
     assert_eq!(
@@ -807,7 +812,9 @@ async fn a_validation_refusal_stays_unexplained(pool: PgPool) {
         .await
         .unwrap();
     edited_entry(&harvest, true);
-    let report = pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
     assert_eq!(report.operations.refused, 1);
     let stored = last_replay(&pool, &org).await;
     assert_eq!((stored.outcome.as_str(), stored.rule), ("refused", None));
@@ -830,7 +837,9 @@ async fn a_permission_refusal_is_the_owners(pool: PgPool) {
     .await
     .unwrap();
     edited_entry(&harvest, true);
-    let report = pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
     assert_eq!(report.operations.refused, 1);
     let stored = last_replay(&pool, &org).await;
     assert_eq!(
@@ -855,7 +864,9 @@ async fn an_edit_under_approval_coverage_is_an_approval_lock(pool: PgPool) {
     .await
     .unwrap();
     edited_entry(&harvest, true);
-    pass(&pool, &org, &server, PassScope::Incremental).await.unwrap();
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
     let stored = last_replay(&pool, &org).await;
     assert_eq!(
         (stored.outcome.as_str(), stored.rule.as_deref()),
@@ -868,7 +879,12 @@ async fn skipped_because(pool: &PgPool, org: &Org, server: &Server) -> Option<St
     let report = pass(pool, org, server, PassScope::Incremental)
         .await
         .unwrap();
-    assert_eq!(report.operations.skipped, 1, "{:?}", replays(pool, org).await);
+    assert_eq!(
+        report.operations.skipped,
+        1,
+        "{:?}",
+        replays(pool, org).await
+    );
     let stored = last_replay(pool, org).await;
     assert_eq!(stored.outcome, "skipped");
     assert!(!stored.treated_as_active);
@@ -944,7 +960,9 @@ async fn footprint(pool: &PgPool) -> [i64; 4] {
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_replay_leaves_nothing_behind(pool: PgPool) {
-    use crate::models::scoped_time::{TimesheetCommand, TimesheetEntryInput, TimesheetWriteContext};
+    use crate::models::scoped_time::{
+        TimesheetCommand, TimesheetEntryInput, TimesheetWriteContext,
+    };
     let (org, _, _) = mirrored(&pool).await;
     let dana = dana(&pool, &org).await;
     let (project, task) = sqlx::query!(

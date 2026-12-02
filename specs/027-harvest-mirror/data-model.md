@@ -244,14 +244,20 @@ activates them, which is how a replay tells a person never activated from one de
 | `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
 | `fingerprint` | bytea | SHA-256 of layer, entity, ids or key, class and fields; for `operations`, the replays' pattern |
+| `confirmed` | boolean | The fingerprint was in the previous completed run |
+| `first_seen_run_id` | uuid | |
 
 PR 11 adds the layer `operations`, the class `refused` and the rules `owner_refused` and
 `approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
-`aggregate_key` is `{"action", "outcome", "code", "treated_as_active", "fields": [names], "replays", "first_seen",
-"last_seen", "sample": [{"harvest_id", "horae_id", "fields"}]}` (five samples at most), `fields` is
-the first sample's, and `confirmed` is true from the first run that has it unless it is `known`.
-| `confirmed` | boolean | The fingerprint was in the previous completed run |
-| `first_seen_run_id` | uuid | |
+and `aggregate_key` is:
+
+```text
+{"action", "outcome", "code", "treated_as_active", "fields": [names], "replays",
+ "first_seen", "last_seen", "sample": [{"harvest_id", "horae_id", "fields"}]}
+```
+
+The sample holds five records at most, `fields` is the first sample's, and `confirmed` is true from
+the first run that has it unless it is `known`.
 
 Equal pairs are counted only. Findings are deleted 90 days after their run.
 

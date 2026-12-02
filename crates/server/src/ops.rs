@@ -460,11 +460,11 @@ impl ReplayTx {
 /// Whether `connection` is in a [`ReplayTx`]. The mirror's read-only guard
 /// (spec 027, PR 6) lets a replay through, since it never commits.
 pub async fn replaying(connection: &mut PgConnection) -> Result<bool, OpError> {
-    Ok(
-        sqlx::query_scalar!("SELECT COALESCE(current_setting('horae.replay', true) = 'on', false) AS \"on!\"")
-            .fetch_one(connection)
-            .await?,
+    Ok(sqlx::query_scalar!(
+        "SELECT COALESCE(current_setting('horae.replay', true) = 'on', false) AS \"on!\""
     )
+    .fetch_one(connection)
+    .await?)
 }
 
 /// What a snapshot read bounds besides its authority locks.

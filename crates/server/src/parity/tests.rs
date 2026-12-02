@@ -770,10 +770,13 @@ async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
 
 async fn bare_org(pool: &PgPool) -> Uuid {
     let org = Uuid::now_v7();
-    sqlx::query!("INSERT INTO organizations (id, name) VALUES ($1, 'Replays')", org)
-        .execute(pool)
-        .await
-        .unwrap();
+    sqlx::query!(
+        "INSERT INTO organizations (id, name) VALUES ($1, 'Replays')",
+        org
+    )
+    .execute(pool)
+    .await
+    .unwrap();
     org
 }
 
@@ -789,15 +792,41 @@ async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
     let billable = [FieldDiff::new("billable", "true", "false")];
     stage(&pool, org, 4, "different", None, None, &billable).await;
     let forbidden = [FieldDiff::new("outcome", "accepted", "forbidden: No")];
-    stage(&pool, org, 5, "refused", Some(Rule::OwnerRefused), Some("forbidden: No"), &forbidden).await;
+    stage(
+        &pool,
+        org,
+        5,
+        "refused",
+        Some(Rule::OwnerRefused),
+        Some("forbidden: No"),
+        &forbidden,
+    )
+    .await;
     stage(&pool, org, 6, "equal", None, None, &[]).await;
-    stage(&pool, org, 7, "skipped", None, Some("nothing the operation edits changed"), &[]).await;
+    stage(
+        &pool,
+        org,
+        7,
+        "skipped",
+        None,
+        Some("nothing the operation edits changed"),
+        &[],
+    )
+    .await;
 
     let run_id = store_run(&pool, org).await;
-    let summary = store::runs(&pool, org, Some(run_id), None, 1).await.unwrap().remove(0);
+    let summary = store::runs(&pool, org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
     let counts = &summary.counts["operations"];
     assert_eq!(
-        (counts.equal, counts.different, counts.refused, counts.skipped),
+        (
+            counts.equal,
+            counts.different,
+            counts.refused,
+            counts.skipped
+        ),
         (1, 1, 3, 1)
     );
     assert_eq!(counts.known.get("owner_refused"), Some(&1));
@@ -821,11 +850,16 @@ async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
 
     // The CSV lists each replay behind a pattern.
     let mut conn = pool.acquire().await.unwrap();
-    let rows = store::findings_per_record(&mut conn, org, run_id).await.unwrap();
+    let rows = store::findings_per_record(&mut conn, org, run_id)
+        .await
+        .unwrap();
     let mut ids: Vec<_> = rows.iter().filter_map(|row| row.harvest_id).collect();
     ids.sort_unstable();
     assert_eq!(ids, [1, 2, 3, 4, 5]);
-    assert!(rows.iter().all(|row| row.aggregate_key.as_ref().unwrap().get("sample").is_none()));
+    assert!(
+        rows.iter()
+            .all(|row| row.aggregate_key.as_ref().unwrap().get("sample").is_none())
+    );
 
     // The next run takes only what was replayed since.
     stage(&pool, org, 8, "refused", None, Some(daily), &refusal).await;
@@ -844,9 +878,16 @@ async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
         at: Utc::now(),
         import_job_id: Uuid::now_v7(),
     };
-    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot).await.unwrap();
-    store::fail(&pool, org, failed, "Harvest was down").await.unwrap();
+    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot)
+        .await
+        .unwrap();
+    store::fail(&pool, org, failed, "Harvest was down")
+        .await
+        .unwrap();
     let run_id = store_run(&pool, org).await;
-    let summary = store::runs(&pool, org, Some(run_id), None, 1).await.unwrap().remove(0);
+    let summary = store::runs(&pool, org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
     assert_eq!(summary.counts["operations"].equal, 1);
 }

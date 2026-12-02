@@ -76,11 +76,23 @@ struct Editable {
 impl Editable {
     fn diff(&self, horae: &Self) -> Vec<FieldDiff> {
         diff_fields([
-            ("project", self.project.to_string(), horae.project.to_string()),
+            (
+                "project",
+                self.project.to_string(),
+                horae.project.to_string(),
+            ),
             ("task", self.task.to_string(), horae.task.to_string()),
             ("date", self.date.to_string(), horae.date.to_string()),
-            ("minutes", self.minutes.to_string(), horae.minutes.to_string()),
-            ("billable", self.billable.to_string(), horae.billable.to_string()),
+            (
+                "minutes",
+                self.minutes.to_string(),
+                horae.minutes.to_string(),
+            ),
+            (
+                "billable",
+                self.billable.to_string(),
+                horae.billable.to_string(),
+            ),
             ("notes", trimmed(&self.notes), trimmed(&horae.notes)),
         ])
     }
@@ -118,8 +130,8 @@ pub(super) async fn page(
             Outcome::Refused { .. } => counts.refused += 1,
             Outcome::Skipped(_) => counts.skipped += 1,
         }
-        let treated_as_active = mapped.account == Account::NeverActivated
-            && !matches!(outcome, Outcome::Skipped(_));
+        let treated_as_active =
+            mapped.account == Account::NeverActivated && !matches!(outcome, Outcome::Skipped(_));
         let replayed = Replayed {
             harvest_id: entry.id,
             action,

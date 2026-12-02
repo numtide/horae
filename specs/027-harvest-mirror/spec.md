@@ -685,8 +685,7 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   non-known operations finding MUST count as unexplained the first time it appears (the two-run rule
   of FR-032 does not apply: a replay is one deterministic observation, not data in flux). The CSV
   MUST list every replay of the run, one row per differing field.
-- **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs
-  report` and the CSV, like the other layers.
+- **FR-048**: The operations layer MUST show in the run's counts, the parity panel, `horae jobs report` and the CSV, like the other layers.
 - **FR-049**: The import creates Harvest's people inactive in Horae, and they become active when
   someone activates them. A replay MUST treat a person who has never been activated
   (`users.activated_at` is null) and whom Harvest has active as active, with the permissions of

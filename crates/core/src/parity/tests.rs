@@ -319,7 +319,10 @@ fn an_operation_pattern_ignores_values_but_not_what_differs() {
     let minutes = [FieldDiff::new("minutes", "90", "75")];
     assert_eq!(pattern(None, &billable), pattern(None, &other_entry));
     assert_ne!(pattern(None, &billable), pattern(None, &minutes));
-    assert_ne!(pattern(None, &billable), pattern(Some("conflict: no"), &billable));
+    assert_ne!(
+        pattern(None, &billable),
+        pattern(Some("conflict: no"), &billable)
+    );
     let treated = OperationPattern {
         action: "update",
         outcome: "different",
