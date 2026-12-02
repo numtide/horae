@@ -551,7 +551,8 @@ async fn task_assignments(
         let mut fields = vec![
             (
                 "billable",
-                assignment.billable.to_string(),
+                // Read as the mirror reads it.
+                assignment.billable.unwrap_or(false).to_string(),
                 row.billable.to_string(),
             ),
             (

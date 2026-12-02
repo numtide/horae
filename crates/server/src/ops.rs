@@ -49,7 +49,7 @@ pub mod time;
 pub mod time_reads;
 
 pub use actor::{Actor, Channel, OrganizationSettings};
-pub use error::{ACCOUNT_NOT_ACTIVE, OpError};
+pub use error::{ACCOUNT_NOT_ACTIVE, LOST_RACE, OpError};
 
 pub type Tx = Transaction<'static, Postgres>;
 
@@ -388,6 +388,93 @@ pub async fn begin_read(pool: &PgPool, caller: Caller) -> Result<ReadTx, OpError
     let tx = begin_lock_only_read_async_commit(pool, ReadIsolation::ReadCommitted).await?;
     let (tx, actor) = load_actor(tx, caller).await?;
     Ok(ReadTx { tx, actor })
+}
+
+/// A change someone made elsewhere (in Harvest, for the mirror), replayed
+/// through the operations as that person to see what Horae would do with it
+/// (spec 027, research R-12). It has no commit: [`ReplayTx::finish`] and drop
+/// both roll back, so nothing a replay writes stays and the events its
+/// operation returns are never dispatched.
+pub struct ReplayTx {
+    tx: Tx,
+    actor: Actor,
+}
+
+/// The account a replay runs as.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplayAccount {
+    /// As stored: an inactive person is refused as signed out.
+    AsStored,
+    /// A person the import created and nobody has activated since
+    /// (`activated_at` is null) is active for the replay, with the
+    /// permissions their stored profile gives them. They will be active after
+    /// the cutover, and the replay predicts how Horae will treat them then.
+    /// Anyone deactivated or created inactive in Horae stays inactive.
+    TreatNeverActivatedAsActive,
+}
+
+/// Begins a replay at READ COMMITTED, as [`begin`] does, and marks the
+/// transaction as one ([`replaying`]).
+pub async fn begin_replay(
+    pool: &PgPool,
+    caller: Caller,
+    account: ReplayAccount,
+) -> Result<ReplayTx, OpError> {
+    let mut tx = begin_bounded(pool, WriteIsolation::ReadCommitted).await?;
+    if let Err(error) = mark_replay(&mut tx, caller, account).await {
+        return Err(roll_back(tx, error).await);
+    }
+    let (tx, actor) = load_actor(tx, caller).await?;
+    Ok(ReplayTx { tx, actor })
+}
+
+async fn mark_replay(tx: &mut Tx, caller: Caller, account: ReplayAccount) -> Result<(), OpError> {
+    // The transaction's own id, so a value that outlives it on the session
+    // never matches a later transaction (the read-only guard compares it).
+    sqlx::query!("SELECT set_config('horae.replay', txid_current()::text, true)")
+        .fetch_one(&mut **tx)
+        .await?;
+    if account == ReplayAccount::TreatNeverActivatedAsActive {
+        // Organization before person, as Actor::load and access changes lock,
+        // so a replay cannot deadlock an administrator changing this person.
+        lock_organization(tx, caller.org_id, OrganizationLock::Shared).await?;
+        // Inside this transaction only, which never commits.
+        // Only someone the import created, which inserts them with their map
+        // row at one now(); a person created in Horae stays as stored.
+        sqlx::query!(
+            "UPDATE users u SET active = true
+              WHERE u.id = $1 AND u.org_id = $2 AND NOT u.active AND u.activated_at IS NULL
+                AND EXISTS (SELECT 1 FROM harvest_import_map m
+                             WHERE m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                               AND m.horae_id = u.id AND m.created_at = u.created_at)",
+            caller.user_id,
+            caller.org_id,
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
+impl ReplayTx {
+    /// The transaction and actor to run the replayed operation with.
+    pub fn parts(&mut self) -> (&mut Tx, &Actor) {
+        (&mut self.tx, &self.actor)
+    }
+
+    pub async fn finish(self) {
+        let _ = self.tx.rollback().await;
+    }
+}
+
+/// Whether `connection` is in a [`ReplayTx`]. The mirror's read-only guard
+/// (spec 027, PR 6) lets a replay through, since it never commits.
+pub async fn replaying(connection: &mut PgConnection) -> Result<bool, OpError> {
+    Ok(sqlx::query_scalar!(
+        "SELECT COALESCE(current_setting('horae.replay', true) = txid_current()::text, false) AS \"on!\""
+    )
+    .fetch_one(connection)
+    .await?)
 }
 
 /// What a snapshot read bounds besides its authority locks.

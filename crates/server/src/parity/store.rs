@@ -10,7 +10,7 @@ use horae_core::parity::{Class, FindingKey, Layer, Rule, fingerprint};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{Comparison, Finding, RunMeta, Snapshot};
+use super::{Comparison, Finding, RunMeta, Snapshot, operations};
 use crate::models::harvest_parity::{
     LayerCounts, NotImportedField, ParityFinding, ParityRunSummary,
 };
@@ -218,20 +218,9 @@ pub(super) async fn finish(
     let mut tx = pool.begin().await?;
     let (runs, earlier) = previous(&mut tx, org_id, run_id, &comparison.findings).await?;
 
-    let mut ids = Vec::new();
-    let mut layers = Vec::new();
-    let mut entities = Vec::new();
-    let mut harvest_ids = Vec::new();
-    let mut horae_ids = Vec::new();
-    let mut keys = Vec::new();
-    let mut classes = Vec::new();
-    let mut rules = Vec::new();
-    let mut fields = Vec::new();
-    let mut bounds = Vec::new();
-    let mut fingerprints = Vec::new();
-    let mut confirmed = Vec::new();
-    let mut first_seen = Vec::new();
-    let (mut pending, mut unexplained) = (0, 0);
+    // Each finding with its fingerprint, whether it is confirmed, and the
+    // run it was first seen in.
+    let mut stored: Vec<(&Finding, Vec<u8>, bool, Uuid)> = Vec::new();
     for finding in &comparison.findings {
         let key_text = finding.aggregate_key.as_ref().map(|key| key.to_string());
         // A night that did not compare the finding keeps its history: it is
@@ -255,8 +244,42 @@ pub(super) async fn finish(
             .get(&covered(finding))
             .and_then(|run| earlier.get(&(*run, print.clone())))
             .and_then(|sighting| sighting.first_seen);
+        stored.push((
+            finding,
+            print,
+            seen.is_some() && !not_compared,
+            seen.unwrap_or(run_id),
+        ));
+    }
+    // A replay is one deterministic observation, not data in flux: its
+    // pattern is confirmed the first time it appears (contracts/parity.md).
+    let operations = operations::claim(&mut tx, org_id, run_id).await?;
+    for pattern in &operations.findings {
+        stored.push((
+            &pattern.finding,
+            pattern.pattern.clone(),
+            pattern.finding.class != Class::Known,
+            pattern.first_seen_run_id,
+        ));
+    }
+
+    let mut ids = Vec::new();
+    let mut layers = Vec::new();
+    let mut entities = Vec::new();
+    let mut harvest_ids = Vec::new();
+    let mut horae_ids = Vec::new();
+    let mut keys = Vec::new();
+    let mut classes = Vec::new();
+    let mut rules = Vec::new();
+    let mut fields = Vec::new();
+    let mut bounds = Vec::new();
+    let mut fingerprints = Vec::new();
+    let mut confirmed = Vec::new();
+    let mut first_seen = Vec::new();
+    let (mut pending, mut unexplained) = (0, 0);
+    for (finding, print, is_confirmed, seen_in) in stored {
         if finding.class != Class::Known {
-            if seen.is_some() {
+            if is_confirmed {
                 unexplained += 1;
             } else {
                 pending += 1;
@@ -273,8 +296,8 @@ pub(super) async fn finish(
         fields.push(serde_json::to_value(&finding.fields)?);
         bounds.push(finding.bound.clone());
         fingerprints.push(print);
-        confirmed.push(seen.is_some() && !not_compared);
-        first_seen.push(seen.unwrap_or(run_id));
+        confirmed.push(is_confirmed);
+        first_seen.push(seen_in);
     }
     // In chunks, so one statement's parameters stay bounded.
     const CHUNK: usize = 5_000;
@@ -311,11 +334,14 @@ pub(super) async fn finish(
         .await?;
     }
 
-    let counts: BTreeMap<&str, &LayerCounts> = comparison
+    let mut counts: BTreeMap<&str, &LayerCounts> = comparison
         .counts
         .iter()
         .map(|(layer, counts)| (layer.as_str(), counts))
         .collect();
+    if let Some(replays) = &operations.counts {
+        counts.insert(Layer::Operations.as_str(), replays);
+    }
     let not_imported: Vec<NotImportedField> = comparison
         .not_imported
         .iter()
@@ -332,7 +358,9 @@ pub(super) async fn finish(
         r#"UPDATE harvest_parity_runs
               SET status = 'succeeded', finished_at = now(), months = $3, weeks = $4,
                   harvest_rounding = $5, horae_rounding = $6, counts = $7, not_imported = $8,
-                  expenses_excluded = $9, unexplained = $10, pending = $11
+                  expenses_excluded = $9, unexplained = $10, pending = $11, snapshot_at = $12,
+                  watermarks = COALESCE((SELECT synced_watermark FROM harvest_credentials
+                                          WHERE org_id = $2), '{}')
             WHERE id = $1 AND org_id = $2"#,
         run_id,
         org_id,
@@ -345,6 +373,7 @@ pub(super) async fn finish(
         serde_json::to_value(&comparison.expenses)?,
         unexplained,
         pending,
+        meta.snapshot_at as DateTime<Utc>,
     )
     .execute(&mut *tx)
     .await?;
@@ -372,6 +401,17 @@ pub(super) async fn retain(pool: &PgPool) -> anyhow::Result<()> {
     sqlx::query!(
         r#"DELETE FROM harvest_parity_findings f USING harvest_parity_runs r
             WHERE f.run_id = r.id AND r.started_at < now() - interval '90 days'"#
+    )
+    .execute(pool)
+    .await?;
+    // Claimed replays go with their run's findings, which the CSV lists them
+    // under; unclaimed ones after 90 days, for a mirror whose parity never runs.
+    sqlx::query!(
+        r#"DELETE FROM harvest_operation_replays o
+            WHERE CASE WHEN o.run_id IS NULL THEN o.replayed_at < now() - interval '90 days'
+                       ELSE EXISTS (SELECT 1 FROM harvest_parity_runs r
+                                     WHERE r.id = o.run_id
+                                       AND r.started_at < now() - interval '90 days') END"#
     )
     .execute(pool)
     .await?;
@@ -440,6 +480,78 @@ pub async fn runs<'e>(
             })
         })
         .collect()
+}
+
+/// [`findings`] as the CSV lists them: an operations finding becomes one
+/// row per replay of its pattern in the run, with that replay's ids and
+/// fields, and the pattern's key without its sample.
+pub async fn findings_per_record(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    run_id: Uuid,
+) -> anyhow::Result<Vec<ParityFinding>> {
+    let mut findings = findings(&mut *conn, org_id, run_id).await?;
+    findings.retain(|finding| finding.layer != Layer::Operations.as_str());
+    let rows = sqlx::query!(
+        r#"SELECT r.id, f.layer, f.entity, r.harvest_id, r.horae_id,
+                  f.aggregate_key - 'sample' AS aggregate_key, f.class, f.rule, r.fields,
+                  f.confirmed, f.first_seen_run_id
+             FROM harvest_operation_replays r
+             JOIN harvest_parity_findings f
+               ON f.run_id = r.run_id AND f.org_id = r.org_id AND f.layer = 'operations'
+              AND f.fingerprint = r.pattern
+            WHERE r.org_id = $1 AND r.run_id = $2
+            ORDER BY r.replayed_at, r.id"#,
+        org_id,
+        run_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in rows {
+        findings.push(ParityFinding {
+            id: row.id,
+            layer: row.layer,
+            entity: row.entity,
+            harvest_id: Some(row.harvest_id),
+            horae_id: row.horae_id,
+            aggregate_key: row.aggregate_key,
+            class: row.class,
+            rule: row.rule,
+            fields: serde_json::from_value(row.fields)?,
+            bound: None,
+            confirmed: row.confirmed,
+            first_seen_run_id: row.first_seen_run_id,
+        });
+    }
+    // Skipped replays raise no finding; the CSV still names each one and why.
+    let skipped = sqlx::query!(
+        r#"SELECT id, harvest_id, horae_id,
+                  jsonb_build_object('action', action, 'outcome', outcome, 'code', code) AS "aggregate_key!"
+             FROM harvest_operation_replays
+            WHERE org_id = $1 AND run_id = $2 AND outcome = 'skipped'
+            ORDER BY replayed_at, id"#,
+        org_id,
+        run_id,
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    for row in skipped {
+        findings.push(ParityFinding {
+            id: row.id,
+            layer: Layer::Operations.as_str().to_owned(),
+            entity: "time_entry".to_owned(),
+            harvest_id: Some(row.harvest_id),
+            horae_id: row.horae_id,
+            aggregate_key: Some(row.aggregate_key),
+            class: "skipped".to_owned(),
+            rule: None,
+            fields: Vec::new(),
+            bound: None,
+            confirmed: false,
+            first_seen_run_id: run_id,
+        });
+    }
+    Ok(findings)
 }
 
 /// Every finding of a run, in a stable order for the CSV.

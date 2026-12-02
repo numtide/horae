@@ -3,9 +3,10 @@
 //! difference and stores the run with its findings
 //! (specs/027-harvest-mirror/contracts/parity.md).
 //!
-//! It needs no mirror. Horae's data is the last import's snapshot, so a
-//! record Harvest changed after that import started is in flight, not a
-//! difference, and the aggregates it belongs to are stale. Horae's figures
+//! It needs no mirror. Horae's data is the last import's snapshot, or with
+//! the mirror on the last pass's watermarks ([`snapshot`]), so a record
+//! Harvest changed after it is in flight, not a difference, and the
+//! aggregates it belongs to are stale. Horae's figures
 //! come from the operations users see (`ops::reports::time`, the uninvoiced
 //! view) under the authority of the administrator who asked for the run.
 
@@ -35,6 +36,7 @@ use crate::state::AppState;
 
 mod harvest;
 mod invoices;
+mod operations;
 mod records;
 pub(crate) mod store;
 mod totals;
@@ -77,9 +79,51 @@ pub struct Snapshot {
     pub import_job_id: Uuid,
 }
 
-/// The last committed API import, once a full one has completed; parity
-/// has nothing to compare before that.
-pub async fn snapshot<'e>(
+/// What Horae's data stands for, once a full import has completed (parity
+/// has nothing to compare before that). With the mirror off, the last
+/// committed API import. With it on or paused, imports are refused and the
+/// mirror keeps Horae current, so once a pass has completed `at` is the
+/// oldest stored watermark of the entities parity compares: Harvest records
+/// changed after it may not be applied yet.
+pub async fn snapshot(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+) -> sqlx::Result<Option<Snapshot>> {
+    let Some(import) = import_snapshot(&mut *conn, org_id).await? else {
+        return Ok(None);
+    };
+    let mirrored = sqlx::query_scalar!(
+        r#"SELECT min(w.value::timestamptz) AS "at: DateTime<Utc>"
+             FROM harvest_mirrors m
+             JOIN harvest_credentials c ON c.org_id = m.org_id
+             CROSS JOIN LATERAL jsonb_each_text(c.synced_watermark) w
+            WHERE m.org_id = $1 AND m.state <> 'off' AND m.last_success_at IS NOT NULL
+              AND w.key = ANY($2)"#,
+        org_id,
+        &MIRRORED_ENTITIES.map(String::from) as &[String],
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    Ok(Some(Snapshot {
+        at: mirrored.unwrap_or(import.at),
+        ..import
+    }))
+}
+
+/// The mirror's steps whose records parity compares.
+const MIRRORED_ENTITIES: [&str; 8] = [
+    "person",
+    "client",
+    "project",
+    "task",
+    "task_assignment",
+    "user_assignment",
+    "invoice",
+    "time_entry",
+];
+
+/// The last committed API import, once a full one has completed.
+async fn import_snapshot<'e>(
     exec: impl sqlx::PgExecutor<'e>,
     org_id: Uuid,
 ) -> sqlx::Result<Option<Snapshot>> {
@@ -475,6 +519,9 @@ pub(crate) fn money_text(cents: i64) -> String {
 
 /// What a finished comparison stores besides its findings.
 pub(crate) struct RunMeta {
+    /// The snapshot the run compared against: under the mirror, the
+    /// watermarks when Horae was read.
+    pub snapshot_at: DateTime<Utc>,
     pub months: Vec<NaiveDate>,
     pub weeks: Vec<NaiveDate>,
     pub harvest_rounding: String,
@@ -491,7 +538,7 @@ pub async fn run(
     payload: Payload,
     http: ApiHttp,
 ) -> anyhow::Result<Uuid> {
-    let snapshot = snapshot(pool, org_id)
+    let snapshot = snapshot(&mut *pool.acquire().await?, org_id)
         .await?
         .context("parity needs a completed full Harvest import")?;
     let run_id = store::start(pool, org_id, job_id, snapshot).await?;
@@ -575,7 +622,7 @@ async fn compare(
         .unwrap_or(chrono::Weekday::Mon);
     let weeks = weeks_to_compare(today, week_start, PREVIOUS_WEEKS);
     let windows = harvest::windows(earliest.unwrap_or(today), today);
-    let scope = Scope {
+    let mut scope = Scope {
         touched: touched(&records, snapshot),
         by_person: records
             .projects
@@ -623,11 +670,16 @@ async fn compare(
     let result = async {
         // An import that committed while Harvest was read changed what
         // Horae's data stands for: this run's snapshot no longer holds.
-        let current = self::snapshot(pool, org_id).await?;
-        anyhow::ensure!(
-            current.map(|current| current.import_job_id) == Some(snapshot.import_job_id),
-            "a Harvest import finished during the parity run; run it again"
-        );
+        let current = self::snapshot(&mut *pool.acquire().await?, org_id)
+            .await?
+            .filter(|current| current.import_job_id == snapshot.import_job_id)
+            .context("a Harvest import finished during the parity run; run it again")?;
+        // A mirror pass that committed meanwhile moved the watermarks: Horae
+        // is read now, under the lock, so records are in flight against them.
+        if current.at != scope.snapshot.at {
+            scope.touched = touched(&records, current);
+            scope.snapshot = current;
+        }
         horae_side(
             pool,
             org_id,
@@ -791,6 +843,7 @@ async fn horae_side(
     Ok((
         comparison,
         RunMeta {
+            snapshot_at: scope.snapshot.at,
             months: scope.months.clone(),
             weeks: scope.weeks.iter().map(|(first, _)| *first).collect(),
             harvest_rounding: rounding.describe(),

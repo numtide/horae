@@ -189,6 +189,22 @@ impl World {
         cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap()).unwrap()
     }
 
+    /// The rate a report prices an entry at: without `include_fixed_fee`,
+    /// none on a fixed-fee project, whose time keeps its hours but leaves
+    /// the amounts.
+    fn report_rate(&self, entry: &Value, include_fixed_fee: bool) -> i64 {
+        let project = &entry["project"]["id"];
+        let fixed_fee = self
+            .projects
+            .iter()
+            .any(|p| &p["id"] == project && p["is_fixed_fee"] == json!(true));
+        if fixed_fee && !include_fixed_fee {
+            0
+        } else {
+            Self::rate_cents(entry)
+        }
+    }
+
     fn hours_text(hundredths: i64) -> Value {
         let sign = if hundredths < 0 { "-" } else { "" };
         let abs = hundredths.abs();
@@ -197,7 +213,13 @@ impl World {
 
     /// Harvest's time report: the exact sums of its entries' rounded decimal
     /// hours and amounts, printed to hundredths (half up).
-    fn time_report(&self, dimension: &str, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
+    fn time_report(
+        &self,
+        dimension: &str,
+        from: NaiveDate,
+        to: NaiveDate,
+        include_fixed_fee: bool,
+    ) -> Vec<Value> {
         let mut groups: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new();
         for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
             let project = entry["project"]["id"].as_i64().unwrap();
@@ -212,7 +234,7 @@ impl World {
             group.0 += hours;
             if entry["billable"] == json!(true) {
                 group.1 += hours;
-                group.2 += Self::rate_cents(entry) * hours;
+                group.2 += self.report_rate(entry, include_fixed_fee) * hours;
             }
         }
         groups
@@ -242,7 +264,7 @@ impl World {
             .collect()
     }
 
-    fn uninvoiced(&self, from: NaiveDate, to: NaiveDate) -> Vec<Value> {
+    fn uninvoiced(&self, from: NaiveDate, to: NaiveDate, include_fixed_fee: bool) -> Vec<Value> {
         let mut projects: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
         for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
             if entry["billable"] != json!(true) || entry["is_billed"] == json!(true) {
@@ -253,7 +275,7 @@ impl World {
                 .entry(entry["project"]["id"].as_i64().unwrap())
                 .or_default();
             group.0 += hours;
-            group.1 += Self::rate_cents(entry) * hours;
+            group.1 += self.report_rate(entry, include_fixed_fee) * hours;
         }
         projects
             .into_iter()
@@ -285,6 +307,9 @@ impl World {
         let page = |key: &str, items: Vec<Value>| {
             Response::json(json!({key: items, "links": {"next": null}}))
         };
+        let fixed_fee = url
+            .query_pairs()
+            .any(|(key, value)| key == "include_fixed_fee" && value == "true");
         match path {
             "company" => Response::json(self.company.clone()),
             "users" => page(path, self.users.clone()),
@@ -297,13 +322,18 @@ impl World {
             "invoices" => page(path, self.invoices.clone()),
             "reports/uninvoiced" => page(
                 "results",
-                self.uninvoiced(query("from").unwrap(), query("to").unwrap()),
+                self.uninvoiced(query("from").unwrap(), query("to").unwrap(), fixed_fee),
             ),
             report => {
                 let dimension = report.strip_prefix("reports/time/").unwrap();
                 page(
                     "results",
-                    self.time_report(dimension, query("from").unwrap(), query("to").unwrap()),
+                    self.time_report(
+                        dimension,
+                        query("from").unwrap(),
+                        query("to").unwrap(),
+                        fixed_fee,
+                    ),
                 )
             }
         }
@@ -885,6 +915,299 @@ async fn a_queued_check_runs_through_the_worker(pool: PgPool) {
     let runs = store::runs(pool, harness.org, None, None, 5).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, "succeeded");
+}
+
+/// A fixed-fee project's time leaves Harvest's report amounts (they are read
+/// without `include_fixed_fee`) while Horae prices it hourly: every total
+/// it changes is `not_imported`, nothing is left unexplained.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn fixed_fee_time_harvest_leaves_out_is_not_imported(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let (_, before) = harness.run(ParityMonths::Nightly).await;
+    {
+        let mut world = harness.world();
+        let project = world.projects.iter_mut().find(|p| p["id"] == 8).unwrap();
+        project["is_fixed_fee"] = json!(true);
+        project["fee"] = num("500");
+    }
+    let (_, after) = harness.run(ParityMonths::Nightly).await;
+
+    let open = |findings: &[ParityFinding]| {
+        findings
+            .iter()
+            .filter(|f| f.class != "known")
+            .map(|f| (f.entity.clone(), f.aggregate_key.clone()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        open(&after),
+        open(&before),
+        "{:#?}",
+        after
+            .iter()
+            .filter(|f| f.class != "known")
+            .collect::<Vec<_>>()
+    );
+    let month = today().format("%Y-%m").to_string();
+    let project = find(&after, "report_project", |f| {
+        f.aggregate_key
+            .as_ref()
+            .is_some_and(|k| k["project"] == 8 && k["month"] == month)
+    });
+    assert_eq!(class(project), ("known", Some("not_imported")));
+    assert_eq!(field(project, "billable_amount"), ("0.00", "100.00"));
+    assert_eq!(project.bound.as_ref().unwrap()["fixed_fee_entries"], 1);
+}
+
+/// With the mirror on, Horae's data stands for the last pass, not the
+/// import: a change Harvest made between the import and the pass is
+/// compared (a pass applied it, or failed to), and only one after the pass's
+/// watermarks is in flight.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn under_the_mirror_the_pass_watermarks_are_the_snapshot(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let now = Utc::now();
+    let (between, pass, after) = (
+        now + Duration::seconds(5),
+        now + Duration::seconds(60),
+        now + Duration::seconds(120),
+    );
+    let marks: serde_json::Map<String, Value> = MIRRORED_ENTITIES
+        .iter()
+        .map(|entity| ((*entity).to_owned(), json!(pass.to_rfc3339())))
+        .collect();
+    sqlx::query!(
+        "UPDATE harvest_credentials SET synced_watermark = $2 WHERE org_id = $1",
+        harness.org,
+        Value::Object(marks),
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at, last_success_at)
+         VALUES ($1, $2, 'on', $2, $3, $4)",
+        Uuid::now_v7(),
+        harness.org,
+        now as chrono::DateTime<Utc>,
+        pass as chrono::DateTime<Utc>,
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    {
+        let mut world = harness.world();
+        for (id, at) in [(11, between), (12, after)] {
+            let changed = world.entries.iter_mut().find(|e| e["id"] == id).unwrap();
+            changed["notes"] = json!("changed in Harvest");
+            changed["updated_at"] = json!(at.to_rfc3339());
+        }
+    }
+
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded", "{:?}", summary.error);
+    assert_eq!(
+        summary.snapshot_at.map(|at| at.timestamp()),
+        Some(pass.timestamp())
+    );
+    let applied = find(&findings, "time_entry", |f| f.harvest_id == Some(11));
+    assert_eq!(class(applied), ("different", None));
+    assert_eq!(field(applied, "notes"), ("changed in Harvest", "entry 11"));
+    let late = find(&findings, "time_entry", |f| f.harvest_id == Some(12));
+    assert_eq!(class(late), ("known", Some("in_flight")));
+}
+
+/// A replay as a mirror pass stores it (research R-12).
+async fn stage(
+    pool: &PgPool,
+    org: Uuid,
+    harvest_id: i64,
+    outcome: &str,
+    rule: Option<horae_core::parity::Rule>,
+    code: Option<&str>,
+    fields: &[horae_core::parity::FieldDiff],
+) {
+    let pattern_fields: &[horae_core::parity::FieldDiff] =
+        if outcome == "refused" { &[] } else { fields };
+    let pattern = horae_core::parity::OperationPattern {
+        action: "update",
+        outcome,
+        rule,
+        code,
+        fields: pattern_fields,
+        treated_as_active: true,
+    }
+    .fingerprint();
+    sqlx::query!(
+        "INSERT INTO harvest_operation_replays
+           (id, org_id, action, outcome, rule, code, harvest_id, fields, pattern,
+            treated_as_active)
+         VALUES ($1, $2, 'update', $3, $4, $5, $6, $7, $8, true)",
+        Uuid::now_v7(),
+        org,
+        outcome,
+        rule.map(horae_core::parity::Rule::as_str),
+        code,
+        harvest_id,
+        serde_json::to_value(fields).unwrap(),
+        pattern.as_slice(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A parity run with nothing but the staged replays: no Harvest records.
+async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
+    let snapshot = Snapshot {
+        at: Utc::now(),
+        import_job_id: Uuid::now_v7(),
+    };
+    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot)
+        .await
+        .unwrap();
+    let meta = RunMeta {
+        snapshot_at: snapshot.at,
+        months: Vec::new(),
+        weeks: Vec::new(),
+        harvest_rounding: "unknown".into(),
+        horae_rounding: "off".into(),
+    };
+    store::finish(pool, org, run_id, &Comparison::default(), &meta)
+        .await
+        .unwrap();
+    run_id
+}
+
+async fn bare_org(pool: &PgPool) -> Uuid {
+    let org = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO organizations (id, name) VALUES ($1, 'Replays')",
+        org
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    org
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn replays_become_one_confirmed_finding_per_pattern(pool: PgPool) {
+    use horae_core::parity::{FieldDiff, Rule};
+    let org = bare_org(&pool).await;
+    let daily = "conflict: Daily hours cannot exceed 240.";
+    let refusal = [FieldDiff::new("outcome", "accepted", daily)];
+    for id in 1..=3 {
+        stage(&pool, org, id, "refused", None, Some(daily), &refusal).await;
+    }
+    let billable = [FieldDiff::new("billable", "true", "false")];
+    stage(&pool, org, 4, "different", None, None, &billable).await;
+    let locked = format!("conflict: {}", crate::ops::time::APPROVAL_COVERAGE);
+    let lock = [FieldDiff::new("outcome", "accepted", &locked)];
+    stage(
+        &pool,
+        org,
+        5,
+        "refused",
+        Some(Rule::ApprovalLock),
+        Some(&locked),
+        &lock,
+    )
+    .await;
+    stage(&pool, org, 6, "equal", None, None, &[]).await;
+    stage(
+        &pool,
+        org,
+        7,
+        "skipped",
+        None,
+        Some("nothing the operation edits changed"),
+        &[],
+    )
+    .await;
+
+    let run_id = store_run(&pool, org).await;
+    let summary = store::runs(&pool, org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    let counts = &summary.counts["operations"];
+    assert_eq!(
+        (
+            counts.equal,
+            counts.different,
+            counts.refused,
+            counts.skipped
+        ),
+        (1, 1, 3, 1)
+    );
+    assert_eq!(counts.known.get("approval_lock"), Some(&1));
+    // Two unexplained patterns at once: no second run needed.
+    assert_eq!((summary.unexplained, summary.pending), (2, 0));
+
+    let findings = store::findings(&pool, org, run_id).await.unwrap();
+    assert_eq!(findings.len(), 3, "{findings:#?}");
+    let refused = find(&findings, "time_entry", |f| f.class == "refused");
+    assert!(refused.confirmed);
+    let key = refused.aggregate_key.as_ref().unwrap();
+    assert_eq!(key["replays"], 3);
+    assert_eq!(key["code"], daily);
+    assert_eq!(key["treated_as_active"], true);
+    assert_eq!(key["sample"].as_array().unwrap().len(), 3);
+    let known = find(&findings, "time_entry", |f| f.class == "known");
+    assert_eq!(class(known), ("known", Some("approval_lock")));
+    assert!(!known.confirmed);
+    let different = find(&findings, "time_entry", |f| f.class == "different");
+    assert_eq!(field(different, "billable"), ("true", "false"));
+
+    // The CSV lists each replay behind a pattern, and each skipped one with why.
+    let mut conn = pool.acquire().await.unwrap();
+    let rows = store::findings_per_record(&mut conn, org, run_id)
+        .await
+        .unwrap();
+    let mut ids: Vec<_> = rows.iter().filter_map(|row| row.harvest_id).collect();
+    ids.sort_unstable();
+    assert_eq!(ids, [1, 2, 3, 4, 5, 7]);
+    let skipped = rows.iter().find(|row| row.class == "skipped").unwrap();
+    assert_eq!(skipped.harvest_id, Some(7));
+    assert_eq!(
+        skipped.aggregate_key.as_ref().unwrap()["code"],
+        "nothing the operation edits changed"
+    );
+    assert!(
+        rows.iter()
+            .all(|row| row.aggregate_key.as_ref().unwrap().get("sample").is_none())
+    );
+
+    // The next run takes only what was replayed since.
+    stage(&pool, org, 8, "refused", None, Some(daily), &refusal).await;
+    let next = store_run(&pool, org).await;
+    let findings = store::findings(&pool, org, next).await.unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].aggregate_key.as_ref().unwrap()["replays"], 1);
+    assert_eq!(findings[0].first_seen_run_id, run_id);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
+    let org = bare_org(&pool).await;
+    stage(&pool, org, 1, "equal", None, None, &[]).await;
+    let snapshot = Snapshot {
+        at: Utc::now(),
+        import_job_id: Uuid::now_v7(),
+    };
+    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot)
+        .await
+        .unwrap();
+    store::fail(&pool, org, failed, "Harvest was down")
+        .await
+        .unwrap();
+    let run_id = store_run(&pool, org).await;
+    let summary = store::runs(&pool, org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!(summary.counts["operations"].equal, 1);
 }
 
 mod planted;

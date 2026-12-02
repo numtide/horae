@@ -193,6 +193,46 @@ records (FR-016).
 
 Kept for at least a year. Migration `0020_harvest_parity.sql`.
 
+### `harvest_operation_replays` (PR 11)
+
+One mirrored change replayed through Horae's operations (research R-12, FR-042 to FR-049). A pass
+writes one row per replayed entry, equal ones included so the run can count them; the next parity
+run claims every row without a run and turns them into `operations` findings. Kept as long as
+findings (90 days).
+
+| Column | Type | Notes |
+| --- | --- | --- |
+| `id` | uuid | v7 |
+| `org_id` | uuid | FK to `organizations` |
+| `pass_job_id` | uuid, null | The pass that replayed it |
+| `run_id` | uuid, null | The parity run that took it; FK `(run_id, org_id)` ON DELETE CASCADE |
+| `replayed_at` | timestamptz | |
+| `action` | text | `create`, `update`, `delete`; `CHECK` |
+| `outcome` | text | `equal`, `different`, `refused`, `skipped`; `CHECK` |
+| `rule` | text, null | A known class: `approval_lock` |
+| `code` | text, null | For a refusal, the `OpError` kind and message (`conflict: …`); for a skip, its reason |
+| `harvest_id` | bigint | The Harvest time entry |
+| `horae_id` | uuid, null | The Horae entry, for an update or a delete |
+| `person_id` | uuid, null | The Horae person the replay ran as |
+| `fields` | jsonb | `[{"field", "harvest", "horae"}]`: the differing fields, or for a refusal one `outcome` field |
+| `pattern` | bytea | SHA-256 of action, outcome, rule, code, `treated_as_active` and the differing fields' names; the finding's fingerprint |
+| `treated_as_active` | boolean | The person had never been activated and was active inside the replay only (FR-049) |
+
+Index on `(org_id, run_id)` for claiming and on `(org_id, pattern, replayed_at)` for a pattern's
+first sighting. Migration `0022_harvest_operation_replays.sql` (the next free number when written),
+which also widens the findings' checks below and adds `users.activated_at`.
+
+`users.activated_at` (timestamptz, null): when the person was first active. A trigger sets it
+whenever `active` becomes true and it is still null. The import creates Harvest's people inactive,
+so it stays null until someone activates them, which is how a replay tells a person never activated
+from one deactivated in Horae (FR-049). No row records an activation, so the migration sets it to
+`created_at` for everyone with a trace of having been active (active now, an OIDC binding, an API
+token, an OAuth grant, an audit entry or an approval of theirs) and for everyone the import did not
+create (no `harvest_import_map` person row with the same `created_at`, since the import inserts the
+person and that row in one transaction). The one case it cannot see: a person the import created
+whom an administrator activated and deactivated before the migration, and who never signed in,
+made a token, approved or acted. A replay treats them as active.
+
 ### `harvest_parity_findings` (PR 7)
 
 | Column | Type | Notes |
@@ -200,18 +240,29 @@ Kept for at least a year. Migration `0020_harvest_parity.sql`.
 | `id` | uuid | v7 |
 | `org_id` | uuid | |
 | `run_id` | uuid | FK `(run_id, org_id)` ON DELETE CASCADE |
-| `layer` | text | `records`, `totals`, `invoices` |
+| `layer` | text | `records`, `totals`, `invoices`, `operations` (PR 11) |
 | `entity` | text | `person`, `client`, `project`, `task`, `task_assignment`, `user_assignment`, `time_entry`, `invoice`, or an aggregate (`report_client`, `report_project`, `report_task`, `report_person`, `person_week`, `uninvoiced`, `billing_mode`, `rounding_setting`) |
 | `harvest_id` | bigint, null | Records and invoices |
 | `horae_id` | uuid, null | |
 | `aggregate_key` | jsonb, null | Names the aggregate and nothing it measures. Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}`. Task and user assignments: `{"project": …, "task" or "person": …}`. A per-field `not_imported` finding: `{"field": …}`; a `created_in_horae` count: `{"source": "horae"}` |
-| `bound` | jsonb, null | A differing aggregate's sums from its Harvest entries, the rounding rule's inputs: `entries`, `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount`, `by_person_amount`, `fixed_fee_entries`, `negative_hours_entries`. Outside the fingerprint |
+| `bound` | jsonb, null | A differing aggregate's sums from its Harvest entries, the rounding rule's inputs: `entries`, `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount`, `by_person_amount`, `fixed_fee_entries`, `negative_hours_entries`. Outside the fingerprint. Added by `0023_harvest_parity_bounds.sql`, with the `created_in_horae` rule |
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
 | `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale`, `created_in_horae` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
-| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key and class (not the differing fields or their values); a not-compared finding uses the class it would have had |
-| `confirmed` | boolean | The fingerprint was in the latest earlier completed run that compared the finding's scope (its month or week for totals, else the previous run) |
+| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key and class (not the differing fields or their values); a not-compared finding uses the class it would have had; for `operations`, the replays' pattern |
+| `confirmed` | boolean | The fingerprint was in the latest earlier completed run that compared the finding's scope (its month or week for totals, else the previous run); an `operations` finding from its first run unless `known` |
 | `first_seen_run_id` | uuid | |
+
+PR 11 adds the layer `operations`, the class `refused` and the rule `approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
+and `aggregate_key` is:
+
+```text
+{"action", "outcome", "code", "treated_as_active", "fields": [names], "replays",
+ "first_seen", "last_seen", "sample": [{"harvest_id", "horae_id", "fields"}]}
+```
+
+The sample holds five records at most, `fields` is the first sample's, and `confirmed` is true from
+the first run that has it unless it is `known`.
 
 Equal pairs are counted only, and so are records that differ only in fields the importer does not
 carry and Horae records without provenance: each of those is stored once per run, per field or

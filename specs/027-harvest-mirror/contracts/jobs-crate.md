@@ -174,7 +174,11 @@ paused and did nothing.
 - Without an invoice mark, entries are read in full; the invoice mark is stored once that read has
   paged through every entry, whatever its record errors (they stay behind the entry mark), and only
   if no invoice errored.
-- A pause takes effect at the next pass: a pass already running finishes its steps. A reconciliation's report counts
-  removed, archived and kept records per entity. A parity job's report is the run's
-  `ParityRunSummary`. All stay under the existing 16 KiB report budget; detail goes to the error
-  chunks (pass, reconciliation) or to `harvest_parity_findings`.
+- A pause takes effect at the next pass: a pass already running finishes its steps.
+
+The pass report's `operations` counts the replays of PR 11 (`equal`, `different`, `refused`,
+`skipped`, `errored` for transient failures that failed again after one retry, and `not_replayed`
+past the per-pass cap, which counts only replays that ran the operation). A reconciliation's report
+counts removed, archived and kept records per entity. A parity job's report is the run's
+`ParityRunSummary`. All stay under the existing 16 KiB report budget; detail goes to the error
+chunks (pass, reconciliation), to `harvest_operation_replays` or to `harvest_parity_findings`.

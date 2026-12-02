@@ -855,7 +855,7 @@ harvest-billing-conflicts-more = { $count ->
 ## Importers: parity
 
 harvest-parity-title = Parity with Harvest
-harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it.
+harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it. Changes the mirror replayed through { -brand }'s own rules count the first time.
 harvest-parity-not-ready = Run a full import first: the check compares Horae with what it imported.
 harvest-parity-run = Run parity check
 harvest-parity-starting = Starting…
@@ -894,13 +894,19 @@ harvest-parity-layer = Layer
 harvest-parity-layer-records = Records
 harvest-parity-layer-totals = Report totals
 harvest-parity-layer-invoices = Invoices
+harvest-parity-layer-operations = Replayed changes
 harvest-parity-equal = Equal
 harvest-parity-missing = Missing in { -brand }
 harvest-parity-extra = Only in { -brand }
 harvest-parity-different = Different
+harvest-parity-refused = Refused by { -brand }
 harvest-parity-explained = Explained
 harvest-parity-not-compared = Not compared yet
 harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
+harvest-parity-skipped = { $count ->
+    [one] 1 change was skipped instead of replayed. The download says why.
+   *[other] { $count } changes were skipped instead of replayed. The download says why for each.
+}
 harvest-parity-not-imported-title = Fields the import does not bring in yet
 harvest-parity-not-imported-row = { $entity } { $field }: { $count ->
     [one] 1 record

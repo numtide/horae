@@ -36,7 +36,7 @@ async fn ready(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
     )
     .fetch_one(&mut **tx)
     .await?;
-    Ok(connected && parity::snapshot(&mut **tx, org_id).await?.is_some())
+    Ok(connected && parity::snapshot(tx, org_id).await?.is_some())
 }
 
 async fn schedule(tx: &mut Tx, org_id: Uuid) -> Result<Option<ParitySchedule>, OpError> {
@@ -192,7 +192,7 @@ pub async fn findings(
         .into_iter()
         .next()
         .ok_or_else(|| OpError::not_found(RUN_NOT_FOUND))?;
-    let findings = parity::store::findings(&mut **tx, org_id, run_id)
+    let findings = parity::store::findings_per_record(tx, org_id, run_id)
         .await
         .map_err(storage)?;
     Ok((summary, findings))

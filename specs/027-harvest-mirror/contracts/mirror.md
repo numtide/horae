@@ -43,6 +43,23 @@ As built in PR 4:
   (data-model.md), which `status` lists as `differences` for an administrator to settle by hand.
   People's names follow Harvest.
 
+Shadow operations (PR 11, research R-12): the time entry step replays each entry of a page that it
+is about to apply, before the page's import transaction begins, through
+`crate::importers::harvest::mirror::replay`. A replay opens
+`ops::begin_replay(pool, Caller::session(org, person), account)`, where `account` is
+`ReplayAccount::TreatNeverActivatedAsActive` for a person the import created, never activated in
+Horae and active in Harvest (FR-049: set active inside the replay's transaction only, after taking
+the organization `FOR SHARE`, the order every access change locks in) and `AsStored` otherwise,
+calls `ops::time::apply`, compares, and rolls back; the outcome goes to `harvest_operation_replays`
+(data-model.md) and to the pass report's `operations` counts. A pass replays at most 500 entries
+(`replay::CAP`) and counts the rest as `not_replayed`; `MirrorStatus.replay_cap_reached_at` is when
+a pass last did.
+
+`ops::begin_replay` returns a `ReplayTx { tx, actor }` with no commit: `finish` and drop roll back.
+It sets the transaction-local `horae.replay` to `txid_current()::text`, and `ops::replaying(tx)` is
+true only while that equals the current transaction's id. The read-only guard of PR 6 MUST return
+without refusing on the same comparison; nothing else opens a replay context.
+
 `cut_over` runs as a job (`harvest_mirror_cutover`, one attempt, concurrency key
 `harvest:<org>:cutover`) because it waits for a pass and a parity run; the server function returns
 its job id.

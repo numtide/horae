@@ -144,12 +144,26 @@ Starts only after the maintainer authorizes it (FR-041).
 - [ ] T080 [US8] Time-entry writes in `horae-harvest` (`POST`, `PATCH`, `DELETE`, `restart`, `stop`) and the calls in the time operations (research R-10)
 - [ ] T081 [US8] Test-account trial recorded in `specs/harvest-parity.md` with fixture ids and cleanup; production enablement only with the maintainer's recorded authorization
 
+## Phase 11: PR 11, shadow operations (US10)
+
+Approved by the maintainer on 2026-12-01 ("option 1"); research R-12.
+
+- [X] T082 [US10] Tests first in `horae-server`: a mirrored entry replays accepted and equal, accepted but stored differently (`billable`), refused by a validation rule, refused for permission as the owner (unexplained), refused under approval coverage (`approval_lock`) and skipped (only fields the operation does not edit changed); the pass report counts each, and the cap counts the rest as not replayed, skips aside; transient failures are retried once and counted as errored
+- [X] T083 [P] [US10] Tests first: a replay leaves no time entry, audit entry, outbox row, notification or map row and does not change its person, and its events are never dispatched; `ops::replaying` is true inside a `ReplayTx` and false in any other transaction on the same connection; a never-activated person the import created and active in Harvest replays as active and is marked, while a transaction after the replay still refuses them; people deactivated or created inactive in Horae, or inactive in Harvest, are skipped (FR-049); a replay waits behind an access change to its person instead of deadlocking
+- [X] T084 [P] [US10] Tests first: a parity run claims the staged replays into one `operations` finding per pattern, confirmed and unexplained from the first run unless known, with replays, first and last sighting and at most five samples; a failed run leaves them for the next; the CSV has one row per replay
+- [X] T085 [US10] Migration `0022_harvest_operation_replays.sql`: the table, the findings' checks widened to the `operations` layer, the `refused` class and the `approval_lock` rule, and `users.activated_at` with its trigger and backfill, tested on the four kinds of person (data-model.md)
+- [X] T086 [US10] `ops::begin_replay`, `ReplayTx` and `ops::replaying` in `crates/server/src/ops.rs` (contracts/mirror.md)
+- [X] T087 [US10] `crates/server/src/importers/harvest/mirror/replay.rs`: the replay, its comparison and classification, called by the time entry step before each page's import transaction; `operations` counts on `MirrorPassReport`
+- [X] T088 [US10] Core: `Layer::Operations`, `Class::Refused`, `Rule::ApprovalLock`; `LayerCounts.{refused, skipped}`; the claim and grouping in `parity/store.rs`; the CSV expansion in `horae-api`; the panel's layer name and refused column; `.sqlx/` regenerated
+- [ ] T089 [US10] Replay deletions found by PR 5's reconciliation with the Timesheet's Delete (with PR 5)
+
 ## Dependencies
 
 - PR 1 → PR 2 → PR 3 → PR 4. PR 5 and PR 6 need PR 4 and are independent of each other. PR 7
   needs only PR 3 and runs on imported data (Clarifications, 2026-12-01); `deletion_pending`
   applies once PR 5 lands. PR 8 needs PR 7. PR 9 needs PR 6 and PR 8. PR 10
-  needs PR 6 and the maintainer's authorization.
+  needs PR 6 and the maintainer's authorization. PR 11 needs PR 4 and PR 7; PR 6's guard honours
+  its replay context, and T089 lands with PR 5.
 - Inside a phase, tests first, then migration, then code.
 - [P] tasks touch different files.
 

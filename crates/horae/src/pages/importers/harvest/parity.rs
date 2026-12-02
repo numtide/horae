@@ -204,6 +204,7 @@ fn layer_name(tr: Tr, layer: &str) -> String {
     match layer {
         "records" => tr.harvest_parity_layer_records(),
         "totals" => tr.harvest_parity_layer_totals(),
+        "operations" => tr.harvest_parity_layer_operations(),
         _ => tr.harvest_parity_layer_invoices(),
     }
 }
@@ -244,6 +245,11 @@ fn LatestRun(run: ParityRunSummary) -> Element {
                 Counts { run: run.clone() }
                 p { class: "text-sm text-secondary m-0",
                     {tr.harvest_parity_rounding(run.harvest_rounding.clone(), run.horae_rounding.clone())}
+                }
+                if let Some(skipped) = run.counts.get("operations").map(|counts| counts.skipped).filter(|&skipped| skipped > 0) {
+                    p { class: "text-sm text-secondary m-0", "data-testid": "parity-skipped",
+                        {tr.harvest_parity_skipped(skipped)}
+                    }
                 }
                 if !run.not_imported.is_empty() {
                     h3 { class: "text-sm font-semibold m-0", {tr.harvest_parity_not_imported_title()} }
@@ -294,6 +300,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                         th { scope: "col", class: "text-right", {tr.harvest_parity_missing()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_extra()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_different()} }
+                        th { scope: "col", class: "text-right", {tr.harvest_parity_refused()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_explained()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_not_compared()} }
                     }
@@ -306,6 +313,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                             td { class: "text-right text-mono", "{counts.missing_in_horae}" }
                             td { class: "text-right text-mono", "{counts.extra_in_horae}" }
                             td { class: "text-right text-mono", "{counts.different}" }
+                            td { class: "text-right text-mono", {counts.refused.to_string()} }
                             td { class: "text-right text-mono", {known(counts, false).to_string()} }
                             td { class: "text-right text-mono", {known(counts, true).to_string()} }
                         }

@@ -16,6 +16,13 @@ pub struct LayerCounts {
     pub missing_in_horae: i64,
     pub extra_in_horae: i64,
     pub different: i64,
+    /// Replays Horae's operation refused (operations layer).
+    #[serde(default)]
+    pub refused: i64,
+    /// Replays not compared: no Horae person, or nothing the operation
+    /// edits changed (operations layer).
+    #[serde(default)]
+    pub skipped: i64,
     /// By rule name (`rounding`, `unsupported`, …).
     pub known: BTreeMap<String, i64>,
 }

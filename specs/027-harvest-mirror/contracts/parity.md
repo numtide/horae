@@ -7,8 +7,12 @@ Tables are in [data-model.md](../data-model.md#parity-owned-by-horae-server).
 Parity does not need the mirror. A run can start once the organization has a Harvest connection
 and a committed full API import has succeeded. With the mirror off, Horae's data is the last
 committed import's snapshot: `snapshot_at` is the start of that import's last attempt, and the run
-stores it so a reader sees how old the data is. With the mirror on (PR 4), the pass watermarks
-play the same part. Only the mirror's own status fields depend on PR 4 and PR 6.
+stores it so a reader sees how old the data is. With the mirror on or paused (PR 4), imports are
+refused, so the pass watermarks play the same part: once a pass has succeeded, `snapshot_at` is
+the oldest stored watermark of the entities parity compares (people, clients, projects, tasks,
+both assignments, invoices, time entries), read again under the import lock when Horae is read,
+since a pass may have moved it while Harvest was read. Parity itself is never refused while
+mirrored: the nightly check is how the shadow mode is watched. Only the mirror's own status fields depend on PR 4 and PR 6.
 
 The run takes the import session lock while it reads Horae, so no import or pass writes Harvest
 data meanwhile (see Months compared for when it holds it). It reads Horae under the authority of the administrator who started it, or who turned
@@ -114,6 +118,7 @@ lines) and of the expected sums, and the rest is compared under the normal rules
   anything, and nothing tells whether the deletion came before or after the snapshot, so such a
   record makes no aggregate stale.
 - `different`: both have it; `fields` lists every differing field.
+- `refused` (operations layer only): Horae's operation refused a change Harvest accepted.
 - `known` with a rule:
   - `rounding`: the difference is no larger than what rounding the aggregate's own entries
     produced (FR-031). Each side is checked on its own against the aggregate's Harvest entries.
@@ -144,7 +149,8 @@ lines) and of the expected sums, and the rest is compared under the normal rules
     the aggregate's period; and the client aggregates of a project changed after the snapshot
     (moving a project to another client moves only the project). A changed person, client or task
     makes nothing stale: an entry Harvest re-rates moves its own `updated_at`. For the uninvoiced
-    layer, which spans the whole history, a client is stale when any of its groups was touched.
+    layer, which spans the whole history, a client is stale when any of its groups was touched;
+  - `approval_lock` (operations layer only): see Operations layer.
 
 Rules are applied in that order; the first that matches wins. `in_flight`, `stale` and
 `deletion_pending` mean the pair was not compared yet; the panel counts them apart from the rules
@@ -155,13 +161,87 @@ differing fields or their values, so a difference whose value moves between runs
 total, an entry edited again) or that another field joins is still the same finding. It is
 `confirmed` when the latest earlier completed run that compared its scope had it too: for a month
 or a week of the totals layer, the latest run whose `months` or `weeks` include it; for anything
-else, the previous run. Unexplained = confirmed and not `known`; pending = first seen and not
-`known`.
+else, the previous run; in the operations layer, from its first run. Unexplained = confirmed and
+not `known`; pending = first seen and not `known`.
 
 A not-compared finding (`in_flight`, `stale`, `deletion_pending`) is fingerprinted with the class it
 would have had, and carries the `first_seen_run_id` of the sighting before it without counting as
 one. So a difference seen, then stale for a night, then seen again is confirmed on the third
 night; one first seen while stale is pending when it is next compared.
+
+## Operations layer (PR 11)
+
+The fourth layer holds the mirror's replays of time entries through Horae's own operations
+(research R-12). It is empty while the mirror is off.
+
+Each pass replays every time entry it is about to create or update (at most 500 replays that run
+the operation per pass; skips do not count) through
+`ops::time::apply` as the entry's person, in a `ReplayTx` that always rolls back, and stores one
+`harvest_operation_replays` row per replay. A parity run claims every row no run has taken yet, in
+the same transaction that stores its findings, so a failed run leaves them for the next one.
+
+Outcomes, by replay:
+
+| Outcome | When | Counted as |
+| --- | --- | --- |
+| `equal` | Accepted, and the saved entry has Harvest's project, task, date, minutes, billable and notes | `equal` |
+| `different` | Accepted, and one of those fields differs; `fields` names each with both values | `different` |
+| `refused` | The operation returned an `OpError` other than a transient one; `code` is its kind and message | `refused` |
+| `skipped` | No Horae person for the entry, the person is inactive in Horae (deactivated, or created inactive there) or in Harvest, the account stopped being active before the replay (`Unauthenticated`), or only fields the operation does not edit changed | `skipped` |
+
+A transient failure (`Internal`, from a lost connection or a timeout, or the lost-race conflict
+from a serialization failure or deadlock) is retried once. If it fails again, the pass counts it as
+`errored` and stores no row, so it never becomes a finding.
+
+A person the import created and nobody has activated yet replays as active, with their stored
+profile, inside the replay only (FR-049). The replay records `treated_as_active`, and the pattern
+includes it, so those findings group apart and their key says so.
+
+Minutes are Harvest's `hours` converted as the importer converts them, compared with what the
+operation stored after its own normalization (the clamp at midnight). Notes are compared trimmed.
+Rates are not compared: the operation never sets one (research R-12).
+
+Known classes (`known`, with the rule), decided by reading `ops::time`:
+
+- `approval_lock`: the conflict "Approval or billing coverage requires the approval editing
+  integration". Horae refuses any edit while an approval covers the day or the entry is submitted,
+  approved or invoiced; Harvest lets approvers edit submitted time, and unlocks an entry when its
+  approval or invoice goes.
+
+Deliberately unexplained: "cannot currently track this project/task" (archived project, client or
+task, an inactive task on the project, no assignment, a restricted task), the daily limit, a
+`billable` stored differently, minutes clamped at midnight, and anything else. Harvest has the same
+rules for the first two, and the mirror copies what decides the third, so each points at something
+to look at. A `Forbidden` as the owner stays unexplained too: every valid profile grants writing
+one's own time (`MEMBER_FLOOR`), so it means broken permission state, which would stop the person
+tracking any time after the cutover. What a manager may do and the owner may not comes back as
+the "cannot currently track" conflict.
+
+Findings: one per pattern per run. The pattern is the SHA-256 of action, outcome, rule, code,
+`treated_as_active` and the names of the differing fields, and it is the finding's fingerprint. The
+finding carries no ids; `aggregate_key` holds `action`, `outcome`, `code`, `treated_as_active`,
+`fields` (names), `replays` (how many in this
+run), `first_seen` and `last_seen` (the earliest replay with this pattern still kept, and the latest
+in this run) and `sample` (up to five replays with their ids and fields); `fields` is the first
+sample's. `first_seen_run_id` is the earliest kept run with the pattern.
+
+Confirmation differs from the other layers: an `operations` finding that is not `known` is
+`confirmed`, and counts as unexplained, in the first run that has it. FR-032's two-run rule filters
+data a snapshot caught in flux; a replay is one deterministic observation of Horae's rules against a
+change Harvest accepted, and it cannot be observed again once Harvest's version is applied
+(decided with the maintainer, 2026-12-01).
+
+The layer's counts are per replay (`equal`, `different`, `refused`, `skipped`, and `known` by
+rule); the run's `unexplained` and `pending` count findings, so a pattern counts once.
+
+In the CSV, an `operations` finding becomes one row per replay of its pattern in the run (one per
+differing field), with that replay's `harvest_id` and `horae_id`, the pattern's `aggregate_key`
+without its sample, and the finding's class, rule and confirmation. Each skipped replay is one more
+row with class `skipped`, no rule, `confirmed` false, no field columns and `aggregate_key`
+`{"action", "outcome": "skipped", "code": reason}`. Equal replays are counted only.
+
+The panel shows the skipped count as a line under the run's table ("N changes were skipped instead
+of replayed"), not as a column, so the table keeps its width on phones.
 
 ## Months compared
 
@@ -183,7 +263,7 @@ A run whose job ends without it (cancelled, its lease lost, the process restarte
 id, job_id, started_at, finished_at, status: running | succeeded | partial | failed
 snapshot_at, months: [date], weeks: [date]
 harvest_rounding, horae_rounding
-counts: { records|totals|invoices: { equal, missing_in_horae, extra_in_horae, different, known: { rule: n } } }
+counts: { records|totals|invoices|operations: { equal, missing_in_horae, extra_in_horae, different, refused, skipped, known: { rule: n } } }
 not_imported: [{ entity, field, records, changes_amount }]
 expenses_excluded: [{ from, to, currency, cents }]
 pending, unexplained, error

@@ -49,12 +49,8 @@ CREATE TABLE harvest_parity_findings (
     class text NOT NULL
         CHECK (class IN ('missing_in_horae', 'extra_in_horae', 'different', 'known')),
     rule text CHECK (rule IN ('rounding', 'unsupported', 'not_imported',
-                              'deletion_pending', 'in_flight', 'stale', 'created_in_horae')),
+                              'deletion_pending', 'in_flight', 'stale')),
     fields jsonb NOT NULL DEFAULT '[]',
-    -- For a differing aggregate: what Horae should hold from Harvest's
-    -- entries, the rounding rule's inputs. Outside the fingerprint, like the
-    -- field values.
-    bound jsonb,
     fingerprint bytea NOT NULL CHECK (octet_length(fingerprint) = 32),
     confirmed boolean NOT NULL DEFAULT false,
     first_seen_run_id uuid NOT NULL,
