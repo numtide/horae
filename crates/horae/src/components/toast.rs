@@ -92,10 +92,11 @@ impl ToastSpec {
         self.action.as_ref().is_some_and(|action| action.busy)
     }
 
-    /// `None` stays until closed.
+    /// `None` stays until closed. A warning reports a partly failed action and
+    /// usually a next step, so like an error it waits to be read.
     fn lifetime(&self) -> Option<Duration> {
         match (self.kind, &self.action) {
-            (ToastKind::Error, _) => None,
+            (ToastKind::Error | ToastKind::Warning, _) => None,
             (_, Some(_)) => Some(ACTION_LIFETIME),
             _ => Some(LIFETIME),
         }
@@ -453,5 +454,25 @@ pub fn Toast(
                 NavIcon { name: "x" }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn of(kind: ToastKind) -> ToastSpec {
+        ToastSpec {
+            kind,
+            ..ToastSpec::success("Task created")
+        }
+    }
+
+    #[test]
+    fn confirmations_leave_and_problems_wait_to_be_closed() {
+        assert_eq!(of(ToastKind::Success).lifetime(), Some(LIFETIME));
+        assert_eq!(of(ToastKind::Info).lifetime(), Some(LIFETIME));
+        assert_eq!(of(ToastKind::Warning).lifetime(), None);
+        assert_eq!(of(ToastKind::Error).lifetime(), None);
     }
 }

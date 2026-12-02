@@ -113,7 +113,12 @@ async function clientUndo(page, label, failUndo) {
   const toasts = page.getByRole('region', { name: 'Notifications', exact: true }).locator('.toast');
   const trigger = page.locator(`#client-actions-${client.id}-trigger`);
   await page.goto(`${base}/clients`);
+  // The search restarts the list read, and Firefox reports the read it cuts
+  // short as a page error; `run` forgives that only until the list settles.
+  page.searching = true;
   await page.getByRole('searchbox', { name: 'Search clients by name' }).fill(client.name);
+  await expect(page.locator('[id^="client-actions-"][id$="-trigger"]')).toHaveCount(1);
+  page.searching = false;
   await trigger.click();
   await page.locator(`#client-activity-${client.id}`).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
@@ -149,23 +154,52 @@ async function clientUndo(page, label, failUndo) {
   console.log(`PASS (${label}): Undo restores, returns focus to the row and its toast leaves`);
 }
 
+// The Projects list hands focus back through `return_focus`, unlike Clients:
+// archive a row, Undo from the keyboard, focus lands on the row's Actions.
+async function projectUndo(page) {
+  const project = JSON.parse(sql(`SELECT row_to_json(p) FROM (SELECT id, name FROM projects
+    WHERE active AND org_id=(SELECT org_id FROM users WHERE id='${actor.id}') ORDER BY name LIMIT 1) p`));
+  const projectActive = () => sql(`SELECT active FROM projects WHERE id='${project.id}'`);
+  const toasts = page.getByRole('region', { name: 'Notifications', exact: true }).locator('.toast');
+  const trigger = page.locator(`#project-actions-${project.id}-trigger`);
+  try {
+    await page.goto(`${base}/projects`);
+    await page.getByRole('searchbox', { name: 'Search by project or client' }).fill(project.name);
+    await trigger.click();
+    await page.getByRole('menuitem', { name: 'Archive', exact: true }).click();
+    const archived = toasts.filter({ hasText: 'Project archived' });
+    await expect(archived).toHaveCount(1);
+    await expect.poll(projectActive).toBe('f');
+    await archived.getByRole('button', { name: 'Undo', exact: true }).focus();
+    await page.keyboard.press('Enter');
+    await expect(toasts.filter({ hasText: 'Project reactivated' })).toHaveCount(1);
+    await expect.poll(projectActive).toBe('t');
+    await expect(trigger).toBeFocused();
+    console.log('PASS: Undo on a Projects row returns focus to its Actions button');
+  } finally {
+    sql(`UPDATE projects SET active=true WHERE id='${project.id}'`);
+  }
+}
+
 async function run(type, label, checks) {
   const browser = await type.launch({ executablePath: type === chromium ? process.env.CHROMIUM_PATH || undefined : undefined });
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.setDefaultTimeout(15000);
   const errors = [];
+  const forgiven = [];
   page.on('pageerror', error => {
     // Searching restarts the clients list, which cuts short the read in
-    // flight; Firefox reports that as a page error, worded either way, and
-    // Chromium does not.
+    // flight. Firefox reports that as a page error, worded either way, and
+    // Chromium does not. Only that window is forgiven, and at most one.
     const aborted = error.name === 'AbortError' || error.message === 'NetworkError when attempting to fetch resource.';
-    if (type === firefox && aborted) return;
-    errors.push(error.stack || error.message);
+    if (type === firefox && page.searching && aborted) forgiven.push(error.message);
+    else errors.push(error.stack || error.message);
   });
   try {
     await signIn(page);
     await checks(page);
     assert.deepEqual(errors, []);
+    assert.ok(forgiven.length <= 1, `one cut-short read at most: ${forgiven}`);
   } catch (error) {
     console.error(`${label}:`, error);
     console.error({ url: page.url(), errors, page: await page.locator('body').ariaSnapshot({ timeout: 3000 }).catch(failure => failure.message) });
@@ -180,6 +214,7 @@ async function run(type, label, checks) {
     await run(chromium, 'chromium', async page => {
       await profileChecks(page);
       await clientUndo(page, 'chromium', true);
+      await projectUndo(page);
     });
     await run(firefox, 'firefox', page => clientUndo(page, 'firefox', false));
   } finally {
