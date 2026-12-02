@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT run_id, fingerprint, first_seen_run_id\n             FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)",
+  "query": "SELECT run_id, fingerprint, first_seen_run_id, rule\n             FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,11 @@
         "ordinal": 2,
         "name": "first_seen_run_id",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule",
+        "type_info": "Text"
       }
     ],
     "parameters": {
@@ -28,8 +33,9 @@
     "nullable": [
       false,
       false,
-      false
+      false,
+      true
     ]
   },
-  "hash": "e4780a9ed74b575f6a7fc75ae5f472ac557cb8674c0522650021b9c0e2e1a574"
+  "hash": "cb649387aa2eb35469f6ad85c784a4e897de58c8d0838e269f76d95f5b0227de"
 }

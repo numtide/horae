@@ -121,10 +121,13 @@ maintainer approved these corrections, which supersede the bullets above where t
   clients stale. A record deleted in Harvest makes nothing stale.
 - A finding is confirmed against the latest earlier run that compared its scope (the month or week
   of a totals finding), so months compared in rotation can be confirmed. The fingerprint leaves the
-  values out, so a difference whose value moves between runs still confirms.
-- The rounding rule allows only what converting and rounding the aggregate's own entries produced,
-  computed exactly from those entries, plus half the last printed digit; Horae's amount must also
-  equal the sum of its own lines, checked from its entries. A whole missing entry is never rounding.
+  differing fields and their values out, so a difference whose value moves, or that another field
+  joins, still confirms. A night that did not compare the finding (in flight or stale) neither
+  confirms it nor resets it.
+- The rounding rule checks each side against the aggregate's own Harvest entries, exactly: Horae
+  must hold what its conversion and pricing give for those entries (and the sum of its own lines),
+  and Harvest's report must print the entries' exact sum to within half its last digit. A whole
+  missing or extra entry is never rounding.
 - Projects billed by person: their share is taken out of an aggregate's amount on both sides, and
   the aggregate is `unsupported` only when the rest agrees.
 - A report amount one side withholds is a difference. Records that differ only in fields the
@@ -556,9 +559,10 @@ schedule across a daylight-saving change.
   rule's name, not as failures:
   - rounding: an invoice amount whose difference from Harvest is at most the number of lines times
     half a minor unit, and whose Horae value equals the sum of Horae's rounded lines (spec 026,
-    FR-023); a report amount or hours total whose difference is no larger than what converting and
-    rounding the aggregate's own Harvest entries produced, plus half the report's last digit, and,
-    for amounts, whose Horae value equals the sum of its own lines;
+    FR-023); a report amount or hours total whose Horae value is exactly what Horae's conversion
+    and pricing give for the aggregate's own Harvest entries (and, for amounts, the sum of its own
+    lines), and whose Harvest value is those entries' exact sum to within half the report's last
+    digit;
   - unsupported: what Horae does not model (the share of projects billed by person, when the rest
     of the aggregate agrees; Harvest's draft invoices);
   - not imported: a field the importer does not carry yet (FR-028);
@@ -568,9 +572,10 @@ schedule across a daylight-saving change.
   - stale: an aggregate an in-flight record belongs to (FR-027).
     A report amount one side withholds MUST be a difference, not a skipped comparison.
 - **FR-032**: A difference MUST count as unexplained only when the same finding (same layer, entity,
-  ids or aggregate, class and differing fields, whatever their values) appears in two consecutive
-  runs that compared it: for a month or week compared in rotation, the latest earlier run that
-  compared that month or week. A first sighting MUST be shown as pending.
+  ids or aggregate and class, whatever its differing fields and their values) appears in two
+  consecutive runs that compared it: for a month or week compared in rotation, the latest earlier
+  run that compared that month or week, passing over runs where it was in flight or stale. A first
+  sighting MUST be shown as pending.
 - **FR-033**: Each run MUST be stored with its date, the watermarks it compared, its counts per class
   and per layer, and a detail of every finding that is not equal, downloadable as CSV. Runs and their
   counts MUST be kept for at least a year; their detail for at least 90 days.

@@ -102,9 +102,11 @@ express.
 - `different`: both have it; `fields` lists every differing field.
 - `known` with a rule:
   - `rounding`: the difference is no larger than what rounding the aggregate's own entries
-    produced (FR-031). Hours: `|printed hours × 60 − Horae's minutes| ≤ |Σ hours × 60 − Σ whole minutes| + half the last printed digit of each row`, over the aggregate's Harvest entries.
-    Amounts: Horae's value is the sum of its own lines, and `|Harvest − Horae| ≤ max(|Σ rate × hours − Σ Horae lines|, |Σ per-entry amounts − Σ Horae lines|) + half a step per row`. Entries
-    that convert exactly (whole minutes, whole hours) allow nothing, so a missing or extra entry is
+    produced (FR-031). Each side is checked on its own against the aggregate's Harvest entries.
+    Hours: Horae's minutes equal `Σ whole minutes` of the entries, and `|printed hours × 60 − Σ hours × 60| ≤ half the last printed digit of each row`.
+    Amounts: Horae's value is the sum of its own lines and equals `Σ Horae lines` of the entries
+    (each entry's whole minutes at its rate), and Harvest's is `Σ rate × hours` to within half a
+    step per row, or `Σ per-entry amounts`. A missing or extra entry changes Horae's side, so it is
     never rounding. All in integers;
   - `unsupported`: the difference comes from something Horae does not model (the share of projects
     billed by person, Harvest's draft invoices, which the importer leaves out by design);
@@ -128,12 +130,18 @@ Rules are applied in that order; the first that matches wins. `in_flight`, `stal
 `deletion_pending` mean the pair was not compared yet; the panel counts them apart from the rules
 that explain a difference.
 
-A finding's fingerprint covers its layer, entity, ids or aggregate key, class and the names of
-its differing fields, not their values, so a difference whose value moves between runs (a
-growing total, an entry edited again) is still the same finding. It is `confirmed` when the
-latest earlier completed run that compared its scope had it too: for a month or a week of the
-totals layer, the latest run whose `months` or `weeks` include it; for anything else, the
-previous run. Unexplained = confirmed and not `known`; pending = first seen and not `known`.
+A finding's fingerprint covers its layer, entity, ids or aggregate key and class, not its
+differing fields or their values, so a difference whose value moves between runs (a growing
+total, an entry edited again) or that another field joins is still the same finding. It is
+`confirmed` when the latest earlier completed run that compared its scope had it too: for a month
+or a week of the totals layer, the latest run whose `months` or `weeks` include it; for anything
+else, the previous run. Unexplained = confirmed and not `known`; pending = first seen and not
+`known`.
+
+A not-compared finding (`in_flight`, `stale`, `deletion_pending`) is fingerprinted with the class it
+would have had, and carries the `first_seen_run_id` of the sighting before it without counting as
+one. So a difference seen, then stale for a night, then seen again is confirmed on the third
+night; one first seen while stale is pending when it is next compared.
 
 ## Months compared
 

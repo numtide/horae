@@ -299,14 +299,14 @@ impl EntrySums {
     }
 }
 
-/// Whether rounding explains a difference in report hours. Harvest prints
-/// each row's sum of decimal hours at its precision (at least
-/// [`REPORT_DECIMALS`]), and Horae sums each entry's whole minutes. The two
-/// may differ by what converting the entries produced, `|Σ hours × 60 − Σ
-/// minutes|`, plus half the last printed digit of each row; in integers, in
-/// minutes × 10^9. Unreadable text is never explained.
+/// Whether rounding explains a difference in report hours. Each side is
+/// checked against Harvest's entries on its own, exactly: Horae must hold
+/// the sum of each entry's whole minutes, and Harvest's rows must print the
+/// entries' exact sum of decimal hours to within half their last digit (at
+/// least [`REPORT_DECIMALS`]); in integers, in minutes × 10^9. Unreadable
+/// text is never explained.
 pub fn hours_explained(rows: &[&str], horae_minutes: i64, entries: &EntrySums) -> bool {
-    if entries.invalid {
+    if entries.invalid || horae_minutes != entries.minutes {
         return false;
     }
     let mut printed = 0_i128;
@@ -319,17 +319,15 @@ pub fn hours_explained(rows: &[&str], horae_minutes: i64, entries: &EntrySums) -
         // Half a unit of the last digit, in minutes × 10^9.
         printing += 30 * SCALE / 10_i128.pow(decimals(row).max(REPORT_DECIMALS));
     }
-    let difference = (printed - i128::from(horae_minutes) * SCALE).abs();
-    let conversion = (entries.exact_minutes - i128::from(entries.minutes) * SCALE).abs();
-    difference <= conversion + printing
+    (printed - entries.exact_minutes).abs() <= printing
 }
 
-/// Whether rounding explains a difference in a report amount (FR-031):
-/// Horae's value is the sum of its own rounded lines, and it differs from
-/// Harvest's by at most what rounding the entries produced. Harvest's total
-/// is either its entries' exact sum printed in `rows` rows (half a step each)
-/// or the sum of each entry's rounded amount; Horae's expected value is the
-/// sum of each entry's line at its whole minutes. All in hundredths × 10^9.
+/// Whether rounding explains a difference in a report amount (FR-031). Each
+/// side is checked against Harvest's entries on its own: Horae's value is
+/// the sum of its own lines and exactly the sum of each entry's line at its
+/// whole minutes; Harvest's total is either its entries' exact sum printed
+/// in `rows` rows (half a step each) or the sum of each entry's rounded
+/// amount. In hundredths × 10^9.
 pub fn amount_explained(
     harvest: i64,
     horae: i64,
@@ -338,15 +336,11 @@ pub fn amount_explained(
     entries: &EntrySums,
     step: i64,
 ) -> bool {
-    if horae != horae_sum_of_lines || entries.invalid {
+    if entries.invalid || horae != horae_sum_of_lines || horae != entries.amount_of_lines {
         return false;
     }
-    let lines = i128::from(entries.amount_of_lines) * SCALE;
-    let gap = (entries.exact_amount - lines)
-        .abs()
-        .max((i128::from(entries.amount_per_entry) * SCALE - lines).abs());
-    let difference = (i128::from(harvest) - i128::from(horae)).abs() * SCALE;
-    2 * difference <= 2 * gap + i128::from(rows) * i128::from(step) * SCALE
+    let printed = 2 * (i128::from(harvest) * SCALE - entries.exact_amount).abs();
+    printed <= i128::from(rows) * i128::from(step) * SCALE || harvest == entries.amount_per_entry
 }
 
 /// Whether one entry's minutes are its decimal hours to within half a
@@ -560,10 +554,10 @@ pub fn week_approval<'a>(states: impl IntoIterator<Item = &'a str>) -> &'static 
 }
 
 /// What identifies a finding across runs (FR-032): the same layer, entity,
-/// ids or aggregate key, class and differing field names give the same
-/// fingerprint. The values stay out, so a difference whose value moves
-/// between runs (a growing total, an entry edited again) is still the same
-/// finding; they are stored beside it for the CSV.
+/// ids or aggregate key and class give the same fingerprint. The differing
+/// fields and their values stay out, so a difference whose value moves or
+/// that another field joins (a growing total, an entry edited again) is
+/// still the same finding; they are stored beside it for the CSV.
 pub struct FindingKey<'a> {
     pub layer: Layer,
     pub entity: &'a str,
@@ -573,7 +567,6 @@ pub struct FindingKey<'a> {
     /// and nothing it measures.
     pub aggregate_key: Option<&'a str>,
     pub class: Class,
-    pub fields: &'a [FieldDiff],
 }
 
 pub fn fingerprint(key: &FindingKey<'_>) -> [u8; 32] {
@@ -594,16 +587,6 @@ pub fn fingerprint(key: &FindingKey<'_>) -> [u8; 32] {
     );
     part(key.aggregate_key.unwrap_or_default().as_bytes());
     part(key.class.as_str().as_bytes());
-    let mut names: Vec<&str> = key
-        .fields
-        .iter()
-        .map(|field| field.field.as_str())
-        .collect();
-    names.sort_unstable();
-    names.dedup();
-    for name in names {
-        part(name.as_bytes());
-    }
     hash.finalize().into()
 }
 

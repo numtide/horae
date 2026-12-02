@@ -173,7 +173,7 @@ Kept for at least a year. Migration `0020_harvest_parity.sql`.
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
 | `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale`, `created_in_horae` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
-| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key, class and the differing field names (not their values) |
+| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key and class (not the differing fields or their values); a not-compared finding uses the class it would have had |
 | `confirmed` | boolean | The fingerprint was in the latest earlier completed run that compared the finding's scope (its month or week for totals, else the previous run) |
 | `first_seen_run_id` | uuid | |
 

@@ -220,10 +220,11 @@ not guarded.
 - Layer 3 reads invoices from the same lists as layer 1.
 - Horae's side of layer 2 uses `ops::reports::time` and the uninvoiced view under the mirror
   administrator's actor, so the comparison runs the same code users see.
-- Each finding has a fingerprint (hash of layer, entity, ids or aggregate key, class and the
-  differing field names; values change between runs without making it a new finding). A finding is
-  unexplained when its fingerprint was also in the latest earlier completed run that compared its
-  month or week, or the previous run for everything compared every night (FR-032).
+- Each finding has a fingerprint (hash of layer, entity, ids or aggregate key and class; the
+  differing fields and their values change between runs without making it a new finding). A
+  finding is unexplained when its fingerprint was also in the latest earlier completed run that
+  compared its month or week, or the previous run for everything compared every night, passing
+  over nights where it was in flight or stale (FR-032).
 - Equal pairs are only counted; storing them would write a row per record per night.
 - Fixed-fee projects: Harvest's report adds fixed-fee amounts only with `include_fixed_fee=true`.
   Horae's reports compute hourly amounts. The checker requests `include_fixed_fee=false` and

@@ -234,16 +234,14 @@ fn amount(
         harvest - expected.by_person.amount_per_entry,
         horae - lines.by_person,
     );
-    if harvest == horae
-        || amount_explained(
-            harvest,
-            horae,
-            lines.cents - lines.by_person,
-            rows,
-            &rest,
-            step,
-        )
-    {
+    if amount_explained(
+        harvest,
+        horae,
+        lines.cents - lines.by_person,
+        rows,
+        &rest,
+        step,
+    ) {
         Explained::Unsupported
     } else {
         Explained::No

@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
-use horae_core::parity::{Class, FindingKey, Layer, fingerprint};
+use horae_core::parity::{Class, FindingKey, Layer, Rule, fingerprint};
 use sqlx::PgPool;
 use uuid::Uuid;
 
@@ -146,7 +146,7 @@ async fn previous(
     org_id: Uuid,
     run_id: Uuid,
     findings: &[Finding],
-) -> sqlx::Result<(HashMap<Covered, Uuid>, HashMap<(Uuid, Vec<u8>), Uuid>)> {
+) -> sqlx::Result<(HashMap<Covered, Uuid>, HashMap<(Uuid, Vec<u8>), Sighting>)> {
     let earlier: Vec<Earlier> = sqlx::query!(
         r#"SELECT id, months AS "months: Vec<NaiveDate>", weeks AS "weeks: Vec<NaiveDate>"
              FROM harvest_parity_runs
@@ -179,7 +179,7 @@ async fn previous(
         .into_iter()
         .collect();
     let seen = sqlx::query!(
-        r#"SELECT run_id, fingerprint, first_seen_run_id
+        r#"SELECT run_id, fingerprint, first_seen_run_id, rule
              FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)"#,
         org_id,
         &ids,
@@ -187,9 +187,25 @@ async fn previous(
     .fetch_all(&mut *tx)
     .await?
     .into_iter()
-    .map(|row| ((row.run_id, row.fingerprint), row.first_seen_run_id))
+    .map(|row| {
+        let compared = !row
+            .rule
+            .and_then(|rule| serde_json::from_value::<Rule>(serde_json::Value::String(rule)).ok())
+            .is_some_and(Rule::not_compared);
+        // A not-compared row only carries a sighting from before it.
+        let first_seen =
+            (compared || row.first_seen_run_id != row.run_id).then_some(row.first_seen_run_id);
+        ((row.run_id, row.fingerprint), Sighting { first_seen })
+    })
     .collect();
     Ok((runs, seen))
+}
+
+/// A finding's row in an earlier run: the run that first saw it compared,
+/// or `None` when that row is a not-compared one with no sighting behind it.
+#[derive(Clone, Copy)]
+struct Sighting {
+    first_seen: Option<Uuid>,
 }
 
 pub(super) async fn finish(
@@ -218,20 +234,27 @@ pub(super) async fn finish(
     let (mut pending, mut unexplained) = (0, 0);
     for finding in &comparison.findings {
         let key_text = finding.aggregate_key.as_ref().map(|key| key.to_string());
+        // A night that did not compare the finding keeps its history: it is
+        // fingerprinted as it would have been and carries the earlier
+        // sighting, but is not one itself.
+        let not_compared = finding.rule.is_some_and(Rule::not_compared);
         let print = fingerprint(&FindingKey {
             layer: finding.layer,
             entity: finding.entity,
             harvest_id: finding.harvest_id,
             horae_id: finding.horae_id,
             aggregate_key: key_text.as_deref(),
-            class: finding.class,
-            fields: &finding.fields,
+            class: if not_compared {
+                finding.compared
+            } else {
+                finding.class
+            },
         })
         .to_vec();
         let seen = runs
             .get(&covered(finding))
             .and_then(|run| earlier.get(&(*run, print.clone())))
-            .copied();
+            .and_then(|sighting| sighting.first_seen);
         if finding.class != Class::Known {
             if seen.is_some() {
                 unexplained += 1;
@@ -250,7 +273,7 @@ pub(super) async fn finish(
         fields.push(serde_json::to_value(&finding.fields)?);
         bounds.push(finding.bound.clone());
         fingerprints.push(print);
-        confirmed.push(seen.is_some());
+        confirmed.push(seen.is_some() && !not_compared);
         first_seen.push(seen.unwrap_or(run_id));
     }
     // In chunks, so one statement's parameters stay bounded.

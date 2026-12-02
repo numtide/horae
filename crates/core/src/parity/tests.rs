@@ -172,6 +172,14 @@ fn report_hours_allow_what_converting_the_entries_produced() {
     assert_eq!(small.minutes, 60);
     assert!(hours_explained(&["1.20"], 60, &small));
     assert!(!hours_explained(&["1.20"], 59, &small));
+    // Horae must hold exactly its conversion, 60 × 20 minutes, not anything
+    // as far from Harvest's 1188: an extra 10-minute entry is a difference.
+    let meetings = sums(&["0.33"; 60]);
+    assert!(hours_explained(&["19.80"], 1200, &meetings));
+    assert!(!hours_explained(&["19.80"], 1210, &meetings));
+    assert!(!hours_explained(&["19.80"], 1190, &meetings));
+    // Harvest's side must print its entries: a report off by a minute is not.
+    assert!(!hours_explained(&["19.82"], 1200, &meetings));
     // Whole quarter hours convert exactly: two missing entries are not
     // rounding, however many entries the aggregate has.
     let quarters = sums(&["0.25"; 60]);
@@ -202,6 +210,10 @@ fn report_amounts_allow_what_rounding_the_entries_produced() {
     assert_eq!(entries.amount_of_lines, 9_999);
     assert!(amount_explained(10_000, 9_999, 9_999, 1, &entries, 1));
     assert!(!amount_explained(10_002, 9_999, 9_999, 1, &entries, 1));
+    // Harvest may also sum each entry's rounded amount.
+    assert!(amount_explained(9_999, 9_999, 9_999, 1, &entries, 1));
+    // Horae must hold exactly its lines' sum, even when that matches Harvest.
+    assert!(!amount_explained(10_000, 10_000, 10_000, 1, &entries, 1));
     // Horae's report is not the sum of its own lines.
     assert!(!amount_explained(10_000, 9_999, 9_998, 1, &entries, 1));
     // Whole hours round to nothing: a cent is a difference.
@@ -326,25 +338,27 @@ fn a_weeks_approval_follows_its_entries() {
 }
 
 #[test]
-fn fingerprints_follow_ids_and_field_names_not_values() {
-    let fields = [FieldDiff::new("minutes", "90", "75")];
-    let key = |harvest_id, fields: &'static [FieldDiff]| FindingKey {
+fn fingerprints_follow_ids_and_class_not_fields() {
+    let key = |harvest_id, class| FindingKey {
         layer: Layer::Records,
         entity: "time_entry",
         harvest_id: Some(harvest_id),
         horae_id: None,
         aggregate_key: None,
-        class: Class::Different,
-        fields,
+        class,
     };
-    let fields: &'static [FieldDiff] = Box::leak(Box::new(fields));
-    let other: &'static [FieldDiff] = Box::leak(Box::new([FieldDiff::new("minutes", "90", "76")]));
-    assert_eq!(fingerprint(&key(1, fields)), fingerprint(&key(1, fields)));
-    assert_ne!(fingerprint(&key(1, fields)), fingerprint(&key(2, fields)));
-    assert_eq!(fingerprint(&key(1, fields)), fingerprint(&key(1, other)));
-    let rate: &'static [FieldDiff] =
-        Box::leak(Box::new([FieldDiff::new("rate", "100.00", "120.00")]));
-    assert_ne!(fingerprint(&key(1, fields)), fingerprint(&key(1, rate)));
+    assert_eq!(
+        fingerprint(&key(1, Class::Different)),
+        fingerprint(&key(1, Class::Different))
+    );
+    assert_ne!(
+        fingerprint(&key(1, Class::Different)),
+        fingerprint(&key(2, Class::Different))
+    );
+    assert_ne!(
+        fingerprint(&key(1, Class::Different)),
+        fingerprint(&key(1, Class::MissingInHorae))
+    );
 }
 
 #[test]

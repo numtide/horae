@@ -117,6 +117,9 @@ pub(crate) struct Finding {
     pub aggregate_key: Option<serde_json::Value>,
     pub class: Class,
     pub rule: Option<Rule>,
+    /// The class before any rule: what a not-compared finding (in flight,
+    /// stale) would be, so its fingerprint links the nights around it.
+    pub compared: Class,
     pub fields: Vec<FieldDiff>,
     /// For an aggregate, the inputs of its rounding rule: what Horae should
     /// hold from Harvest's entries. Not part of the fingerprint.
@@ -167,9 +170,10 @@ impl Comparison {
             (Class::ExtraInHorae, _) => counts.extra_in_horae += 1,
             _ => counts.different += 1,
         }
-        let fields = match outcome {
-            Outcome::Different(fields) => fields,
-            _ => Vec::new(),
+        let (compared, fields) = match outcome {
+            Outcome::Different(fields) => (Class::Different, fields),
+            Outcome::MissingInHorae => (Class::MissingInHorae, Vec::new()),
+            _ => (Class::ExtraInHorae, Vec::new()),
         };
         self.findings.push(Finding {
             layer,
@@ -179,6 +183,7 @@ impl Comparison {
             aggregate_key: ids.key,
             class,
             rule,
+            compared,
             fields,
             bound: ids.bound,
         });
@@ -270,6 +275,7 @@ impl Comparison {
             aggregate_key: Some(key),
             class: Class::Known,
             rule: Some(rule),
+            compared: Class::Known,
             fields: vec![field],
             bound: None,
         };
