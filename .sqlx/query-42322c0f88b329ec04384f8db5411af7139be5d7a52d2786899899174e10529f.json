@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.active,\n                  COALESCE(s.is_administrator, false) AS \"administrator!\",\n                  (EXISTS (SELECT 1 FROM horae_jobs j\n                            WHERE j.org_id = $1 AND j.status = 'running'\n                              AND j.kind IN ('harvest_api_import', 'harvest_csv_import',\n                                             'harvest_mirror_pass')\n                              AND j.original_requester_id = u.id)\n                   OR EXISTS (SELECT 1 FROM harvest_mirrors h\n                               WHERE h.org_id = $1 AND h.authority_id = u.id)) AS \"runs!\"\n             FROM users u\n             LEFT JOIN person_permission_states s ON s.org_id = u.org_id AND s.user_id = u.id\n            WHERE u.id = $2 AND u.org_id = $1\n            FOR NO KEY UPDATE OF u",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "active",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "administrator!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "runs!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "42322c0f88b329ec04384f8db5411af7139be5d7a52d2786899899174e10529f"
+}

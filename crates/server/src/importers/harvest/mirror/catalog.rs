@@ -11,6 +11,7 @@ use uuid::Uuid;
 use crate::models::harvest_mirror::{DifferenceKind, MirrorEntity, MirrorEntityCounts};
 
 use super::super::api_source::{ApiClient, ApiProject, ApiTask, ApiUser, decimal};
+use super::super::billing::{self, Skipped};
 use super::super::resolve::fields::{ClientFields, ProjectFields, TaskFields};
 use super::super::resolve::{self, OrgDefaults, PersonFields, RowFailure, RunCache};
 use super::{Applied, Billing, Pass, Seen, cents, count, differences, known, remember};
@@ -25,6 +26,8 @@ impl Pass<'_> {
         while let Some(page) = fetch.pages.recv().await {
             let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
             for user in &page {
+                self.default_rates
+                    .insert(user.id, user.default_hourly_rate.clone());
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = person(&mut sp, self.org_id, user).await;
                 finish_record(sp, &result).await?;
@@ -103,6 +106,13 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = project(&mut sp, org, source).await;
                 finish_record(sp, &result).await?;
+                let result = result.map(|(applied, skipped)| {
+                    for Skipped { field, reason } in skipped {
+                        let location = format!("project {} {field}", source.id);
+                        super::error(&mut self.report, entity, location, reason);
+                    }
+                    applied
+                });
                 let seen = Seen {
                     marks: &self.marks,
                     updated_at: source.updated_at,
@@ -175,7 +185,6 @@ impl Billing {
     pub(super) fn of(project: &ApiProject) -> Self {
         Self {
             bill_by: project.bill_by.clone(),
-            hourly_rate: project.hourly_rate.clone(),
         }
     }
 }
@@ -227,6 +236,9 @@ async fn person(
             )
         }
     };
+    // A person the import or the mirror created follows Harvest's active
+    // flag; an account they matched keeps its own, recorded as a difference.
+    let active_changed = resolve::follow_harvest_active(conn, org_id, id, user.is_active).await?;
     let current = sqlx::query!("SELECT name, email, active FROM users WHERE id = $1", id)
         .fetch_one(&mut *conn)
         .await?;
@@ -242,7 +254,7 @@ async fn person(
         conn,
         org_id,
         (DifferenceKind::Email, user.id),
-        (id, None),
+        (Some(id), None),
         email_differs.then(|| (email.to_owned(), current.email.clone())),
     )
     .await?;
@@ -250,7 +262,7 @@ async fn person(
         conn,
         org_id,
         (DifferenceKind::Active, user.id),
-        (id, None),
+        (Some(id), None),
         (user.is_active != current.active)
             .then(|| (user.is_active.to_string(), current.active.to_string())),
     )
@@ -264,7 +276,7 @@ async fn person(
         user.updated_at,
     )
     .await?;
-    Ok(match (created, renamed) {
+    Ok(match (created, renamed || active_changed) {
         (true, _) => Applied::Created,
         (false, true) => Applied::Updated,
         (false, false) => Applied::Skipped,
@@ -338,17 +350,21 @@ fn applied(created: bool, updated: bool) -> Applied {
     }
 }
 
-/// A project that bills by project rates every task at the project's rate:
-/// the import took each task's rate from its entries' billable rate, which
-/// is that project rate, so the mirror keeps every task of the project on it.
+/// A project the import or the mirror created bills as Harvest bills it, in
+/// its client's currency (`billing::carry`); what it cannot take comes back
+/// as not-imported values. A Horae project they matched keeps its own
+/// billing, and a `billing` difference records where Harvest disagrees.
 async fn project(
     conn: &mut PgConnection,
     org: OrgDefaults<'_>,
     source: &ApiProject,
-) -> Result<Applied, RowFailure> {
+) -> Result<(Applied, Vec<Skipped>), RowFailure> {
     let Some(client) = known(conn, org.org_id, MirrorEntity::Client, source.client.id).await?
     else {
-        return Ok(Applied::Deferred(MirrorEntity::Client, source.client.id));
+        return Ok((
+            Applied::Deferred(MirrorEntity::Client, source.client.id),
+            Vec::new(),
+        ));
     };
     let fields = ProjectFields {
         harvest_project_id: Some(source.id),
@@ -378,7 +394,7 @@ async fn project(
         .as_deref()
         .map(keys::trim_ws)
         .filter(|code| !code.is_empty());
-    let mut updated = !created
+    let updated = !created
         && sqlx::query!(
             "UPDATE projects SET name = $3, code = $4, client_id = $5, active = $6,
                                  starts_on = $7, ends_on = $8
@@ -398,18 +414,34 @@ async fn project(
         .await?
         .rows_affected()
             == 1;
-    if source.bill_by.as_deref() == Some("Project") {
-        let cents = cents(source.hourly_rate.as_ref())?;
-        let rerated = sqlx::query!(
-            "UPDATE project_tasks SET rate_cents = $2
-              WHERE project_id = $1 AND rate_cents IS DISTINCT FROM $2",
-            id,
-            cents,
+    // The client step has given the client Harvest's currency.
+    let currency = sqlx::query_scalar!(
+        "SELECT currency FROM clients WHERE id = $1",
+        client.horae_id
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    let mut skipped = Vec::new();
+    if billing::created_by_import(conn, org.org_id, id).await? {
+        billing::carry(conn, org.org_id, source, Some(&currency), id, &mut skipped).await?;
+        differences::note(
+            conn,
+            org.org_id,
+            (DifferenceKind::Billing, source.id),
+            (None, Some(id)),
+            None,
         )
-        .execute(&mut *conn)
-        .await?
-        .rows_affected();
-        updated |= rerated > 0 && !created;
+        .await?;
+    } else {
+        let differs = billing::difference(conn, source, &currency, id).await?;
+        differences::note(
+            conn,
+            org.org_id,
+            (DifferenceKind::Billing, source.id),
+            (None, Some(id)),
+            differs,
+        )
+        .await?;
     }
     remember(
         conn,
@@ -420,7 +452,7 @@ async fn project(
         source.updated_at,
     )
     .await?;
-    Ok(applied(created, updated))
+    Ok((applied(created, updated), skipped))
 }
 
 async fn task(

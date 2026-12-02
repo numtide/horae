@@ -181,9 +181,12 @@ async fn mapped(pool: &PgPool, org_id: Uuid, entry: &ApiTimeEntry) -> sqlx::Resu
              u.active AS "active?", u.activated_at IS NOT NULL AS "ever_activated?",
              -- The import inserts the person and the map row at one now().
              pm.created_at = u.created_at AS "import_created?",
-             EXISTS (SELECT 1 FROM harvest_mirror_differences d
-                      WHERE d.org_id = $1 AND d.kind = 'active' AND d.harvest_id = $2
-                        AND d.harvest_value = 'true') AS "active_in_harvest!"
+             -- Harvest's flag as a run last read it; before any run recorded
+             -- it, the difference the mirror keeps where it disagrees.
+             COALESCE(pm.harvest_active,
+                      EXISTS (SELECT 1 FROM harvest_mirror_differences d
+                               WHERE d.org_id = $1 AND d.kind = 'active' AND d.harvest_id = $2
+                                 AND d.harvest_value = 'true')) AS "active_in_harvest!"
            FROM (SELECT 1) one
            LEFT JOIN harvest_import_map pm ON pm.org_id = $1
                 AND pm.harvest_entity_type = 'person' AND pm.harvest_import_id = $2

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH moved AS (\n             UPDATE projects SET currency = $2\n             WHERE id = $1 AND upper(currency) <> upper($2) AND NOT EXISTS (\n               SELECT 1 FROM time_entries WHERE project_id = $1 AND invoice_id IS NOT NULL\n             )\n             RETURNING currency\n           )\n           SELECT COALESCE((SELECT currency FROM moved), p.currency) AS \"currency!\"\n           FROM projects p WHERE p.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "currency!",
+        "type_info": "Bpchar"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "177e1eed02c8699c1e92959915a7b11be326c0064de278311709a9aaf244a67d"
+}

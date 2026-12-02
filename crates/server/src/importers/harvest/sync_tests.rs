@@ -5,6 +5,7 @@ use serde_json::json;
 
 mod api_ids;
 mod archived_clients;
+mod billing;
 mod checkpoints;
 mod invoices;
 mod paging;
@@ -124,6 +125,7 @@ async fn apply_api_data_in_session(
         currency,
         mode,
         capture_started_at,
+        false,
         move |pages| {
             pages.blocking_send(streaming::Page::Catalog(catalog))?;
             for page in entries.chunks(100) {
