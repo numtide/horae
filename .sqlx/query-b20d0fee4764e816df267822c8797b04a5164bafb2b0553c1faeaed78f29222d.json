@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.id, p.name, p.currency,\n                  COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) as \"starts_on!: NaiveDate\",\n                  p.ends_on as \"ends_on: NaiveDate\", s.fee_mode as \"fee_mode!\",\n                  s.fee_amount_cents, s.monthly_day\n           FROM projects p JOIN project_settings s ON s.project_id = p.id\n           WHERE p.org_id = $1 AND p.client_id = $2 AND p.project_type = 'fixed_fee'\n             AND s.fee_mode IS NOT NULL\n             AND ($3::uuid[] IS NULL OR p.id = ANY($3))\n           ORDER BY p.id LIMIT 1001 ",
+  "query": "SELECT p.id, p.name, p.currency,\n                  COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) as \"starts_on!: NaiveDate\",\n                  LEAST(p.ends_on, (p.archived_at AT TIME ZONE 'UTC')::date,\n                        (c.archived_at AT TIME ZONE 'UTC')::date) as \"ends_on: NaiveDate\",\n                  s.fee_mode as \"fee_mode!\", s.fee_amount_cents, s.monthly_day\n           FROM projects p JOIN project_settings s ON s.project_id = p.id\n           JOIN clients c ON c.id = p.client_id\n           WHERE p.org_id = $1 AND p.client_id = $2 AND p.project_type = 'fixed_fee'\n             AND s.fee_mode IS NOT NULL\n             AND ($3::uuid[] IS NULL OR p.id = ANY($3))\n           ORDER BY p.id LIMIT 1001 FOR SHARE OF p, s",
   "describe": {
     "columns": [
       {
@@ -56,11 +56,11 @@
       false,
       false,
       null,
-      true,
+      null,
       true,
       true,
       true
     ]
   },
-  "hash": "901b0b68e74aec3e69d0e9e55a27ac3f670495e030c3cbe01a3ee2043cde7e40"
+  "hash": "b20d0fee4764e816df267822c8797b04a5164bafb2b0553c1faeaed78f29222d"
 }

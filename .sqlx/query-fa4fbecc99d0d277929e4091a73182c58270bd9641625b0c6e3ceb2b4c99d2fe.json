@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project_settings (id, org_id, project_id, creator_id, rate_mode, fee_mode, fee_amount_cents, monthly_day)\n         VALUES ($1, $2, $1, $3, 'person', 'monthly', 1000, 'first')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fa4fbecc99d0d277929e4091a73182c58270bd9641625b0c6e3ceb2b4c99d2fe"
+}

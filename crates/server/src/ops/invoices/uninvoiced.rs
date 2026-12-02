@@ -87,8 +87,10 @@ async fn sums(tx: &mut Tx, org_id: Uuid, today: NaiveDate) -> Result<Vec<Sum>, s
            fee_projects AS (
              SELECT p.id, p.client_id, p.currency, s.fee_mode, s.fee_amount_cents, s.monthly_day,
                     COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) AS starts_on,
-                    LEAST(COALESCE(p.ends_on, $2), $2) AS ends_on
+                    LEAST(p.ends_on, $2, (p.archived_at AT TIME ZONE 'UTC')::date,
+                          (c.archived_at AT TIME ZONE 'UTC')::date) AS ends_on
              FROM projects p JOIN project_settings s ON s.project_id = p.id
+             JOIN clients c ON c.id = p.client_id
              WHERE p.org_id = $1 AND p.project_type = 'fixed_fee' AND s.fee_mode IS NOT NULL
            ),
            scheduled AS (

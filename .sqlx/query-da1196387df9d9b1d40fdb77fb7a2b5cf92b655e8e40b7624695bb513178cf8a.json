@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE projects SET archived_at = '2026-03-10T12:00:00Z' WHERE id = $1 AND archived_at IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da1196387df9d9b1d40fdb77fb7a2b5cf92b655e8e40b7624695bb513178cf8a"
+}
