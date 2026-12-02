@@ -194,7 +194,10 @@ impl RunCache {
     /// The rate the person joins the project at when they have time on it,
     /// if their inactive assignment keeps them there.
     pub fn member_on_time(&self, project_id: Uuid, user_id: Uuid) -> Option<Option<i64>> {
-        self.members_on_time.get(&project_id)?.get(&user_id).copied()
+        self.members_on_time
+            .get(&project_id)?
+            .get(&user_id)
+            .copied()
     }
 
     pub fn set_invoice(&mut self, harvest_id: i64, slot: InvoiceSlot) {
@@ -913,6 +916,41 @@ fn ambiguous_person(email: &str, name: &str) -> RowFailure {
 /// another request created meanwhile is matched instead; one elsewhere is
 /// reported. The "user created" event is queued with the account, so it is
 /// delivered exactly when the account commits.
+/// A person the import or the mirror created is active or archived as Harvest
+/// has them, on every run (harvest-parity D-022). An account they matched by
+/// email keeps its own state (spec 019 FR-003), and the organization's last
+/// active administrator stays active. Nothing else about the account changes:
+/// no sign-in binding, no rates. Returns whether the state changed.
+pub async fn follow_harvest_active(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+) -> sqlx::Result<bool> {
+    let changed = sqlx::query!(
+        "UPDATE users u SET active = $3
+          WHERE u.id = $2 AND u.org_id = $1 AND u.active <> $3
+            AND EXISTS (
+              SELECT 1 FROM harvest_import_map m
+               WHERE m.org_id = $1 AND m.harvest_entity_type = 'person'
+                 AND m.horae_id = u.id AND m.created_at = u.created_at)
+            AND ($3 OR NOT EXISTS (
+                   SELECT 1 FROM person_permission_states s
+                    WHERE s.org_id = $1 AND s.user_id = u.id AND s.is_administrator)
+                 OR EXISTS (
+                   SELECT 1 FROM users o
+                     JOIN person_permission_states s ON s.org_id = o.org_id AND s.user_id = o.id
+                    WHERE o.org_id = $1 AND o.id <> u.id AND o.active AND s.is_administrator))",
+        org_id,
+        user_id,
+        active,
+    )
+    .execute(conn)
+    .await?
+    .rows_affected();
+    Ok(changed == 1)
+}
+
 async fn create_person(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,

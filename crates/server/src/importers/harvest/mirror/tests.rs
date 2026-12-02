@@ -522,41 +522,75 @@ async fn unsupported_records_and_fields_are_counted_never_errors(pool: PgPool) {
     );
 }
 
+/// A person the mirror created follows Harvest's active flag; an email
+/// change is recorded, never applied.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn account_changes_are_recorded_not_applied(pool: PgPool) {
+async fn a_created_person_follows_harvest_active_and_an_email_change_is_recorded(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
-    // The import created Dana inactive; Harvest has her active.
-    let differences = sqlx::query_scalar!(
-        "SELECT kind FROM harvest_mirror_differences WHERE org_id = $1 ORDER BY kind",
-        org.id
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(differences, ["active"]);
+    let dana = || async {
+        sqlx::query!(
+            "SELECT email, active FROM users WHERE org_id = $1 AND email LIKE 'dana@%'",
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let differences = || async {
+        sqlx::query_scalar!(
+            "SELECT kind FROM harvest_mirror_differences WHERE org_id = $1 ORDER BY kind",
+            org.id
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+    };
+    // Created active, as Harvest has her: nothing to record.
+    assert!(dana().await.active);
+    assert!(differences().await.is_empty());
     harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@new.example","first_name":"Dana","last_name":"Dev","is_active":false,"updated_at":at(Utc::now())}));
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
-    let person = sqlx::query!(
-        "SELECT email, active FROM users WHERE org_id = $1 AND email LIKE 'dana@%'",
+    let person = dana().await;
+    assert_eq!(
+        (person.email.as_str(), person.active),
+        ("dana@example.com", false)
+    );
+    assert_eq!(differences().await, ["email"]);
+}
+
+/// An account the mirror matched by email keeps its own active state, even
+/// when Harvest archives the person; the difference is recorded.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_matched_account_keeps_its_active_state(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    harvest.lock().unwrap().put("users", json!({"id":6,"email":"admin@example.com","first_name":"Ada","last_name":"Admin","is_active":false,"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let active = sqlx::query_scalar!("SELECT active FROM users WHERE id = $1", org.admin)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(active);
+    let difference = sqlx::query!(
+        "SELECT user_id, harvest_value, horae_value FROM harvest_mirror_differences
+          WHERE org_id = $1 AND kind = 'active'",
         org.id
     )
     .fetch_one(&pool)
     .await
     .unwrap();
     assert_eq!(
-        (person.email.as_str(), person.active),
-        ("dana@example.com", false)
+        (
+            difference.user_id,
+            difference.harvest_value.as_str(),
+            difference.horae_value.as_str()
+        ),
+        (Some(org.admin), "false", "true")
     );
-    let differences = sqlx::query_scalar!(
-        "SELECT kind FROM harvest_mirror_differences WHERE org_id = $1 ORDER BY kind",
-        org.id
-    )
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(differences, ["email"]);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -607,18 +641,72 @@ async fn membership_follows_harvest_and_each_change_is_audited(pool: PgPool) {
     assert_eq!(taken, "600");
 }
 
-#[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn a_project_rate_reaches_every_task_of_a_project_billed_by_project(pool: PgPool) {
-    let (org, harvest, server) = mirrored(&pool).await;
-    let now = at(Utc::now());
-    harvest.lock().unwrap().put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"bill_by":"Project","hourly_rate":150,"updated_at":now}));
-    let report = pass(&pool, &org, &server, PassScope::Incremental)
+/// The project's rate mode and rate, its task's rate, and the time's amount.
+async fn billing(pool: &PgPool, org: &Org) -> (Option<String>, Option<i64>, Option<i64>, i64) {
+    let row = sqlx::query!(
+        r#"SELECT ps.rate_mode AS "rate_mode?", p.rate_cents, pt.rate_cents AS task_rate
+             FROM projects p JOIN project_tasks pt ON pt.project_id = p.id
+             LEFT JOIN project_settings ps ON ps.project_id = p.id
+            WHERE p.org_id = $1"#,
+        org.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let mut read = crate::ops::begin_read(pool, crate::ops::Caller::session(org.id, org.admin))
         .await
         .unwrap();
-    assert_eq!(counts(&report, MirrorEntity::Project).updated, 1);
-    let rate = || async {
+    let spend = crate::ops::projects::spend(&mut read.tx, &read.actor, None).await;
+    let spend = read.finish(spend).await.unwrap();
+    let amount = spend.iter().filter_map(|row| row.spent_cents).sum();
+    (row.rate_mode, row.rate_cents, row.task_rate, amount)
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_project_bills_as_harvest_bills_it(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    // Billed by task at the assignment's 100: an hour and a half is 150.
+    assert_eq!(
+        billing(&pool, &org).await,
+        (Some("task".into()), None, Some(10_000), 15_000)
+    );
+    let now = at(Utc::now());
+    harvest.lock().unwrap().put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"bill_by":"Project","hourly_rate":150,"updated_at":now}));
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(
+        billing(&pool, &org).await,
+        (Some("project".into()), Some(15_000), Some(10_000), 22_500)
+    );
+    // A task assignment sets its own rate, which project billing ignores.
+    harvest.lock().unwrap().put("task_assignments", json!({"id":30,"project":{"id":2},"task":{"id":3},"is_active":true,"billable":true,"hourly_rate":120,"updated_at":at(Utc::now())}));
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(
+        billing(&pool, &org).await,
+        (Some("project".into()), Some(15_000), Some(12_000), 22_500)
+    );
+}
+
+/// On a project billed by person, an assignment that uses the default rates
+/// carries the person's rate, and follows it when only the person changes.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_person_billed_project_carries_the_default_rate_on_the_assignment(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let now = at(Utc::now());
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"bill_by":"People","updated_at":now}));
+        harvest.put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"default_hourly_rate":70,"updated_at":now}));
+    }
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    let member_rate = || async {
         sqlx::query_scalar!(
-            "SELECT pt.rate_cents FROM project_tasks pt JOIN projects p ON p.id = pt.project_id
+            "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id
               WHERE p.org_id = $1",
             org.id
         )
@@ -626,13 +714,101 @@ async fn a_project_rate_reaches_every_task_of_a_project_billed_by_project(pool: 
         .await
         .unwrap()
     };
-    assert_eq!(rate().await, Some(15000));
-    // A task assignment of that project keeps the project's rate, not its own.
-    harvest.lock().unwrap().put("task_assignments", json!({"id":30,"project":{"id":2},"task":{"id":3},"is_active":true,"billable":true,"hourly_rate":100,"updated_at":at(Utc::now())}));
+    assert_eq!(member_rate().await, Some(7_000));
+    assert_eq!(billing(&pool, &org).await.3, 10_500);
+    // The account has no rate.
+    let account = sqlx::query_scalar!(
+        "SELECT billable_rate_cents FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(account, None);
+
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"default_hourly_rate":80,"updated_at":at(Utc::now())}));
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
-    assert_eq!(rate().await, Some(15000));
+    assert_eq!(member_rate().await, Some(8_000));
+}
+
+/// On a project billed by person, an inactive assignment keeps a person who
+/// has time on the project, at its rate.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_inactive_assignment_keeps_a_person_with_time_on_a_person_billed_project(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let now = at(Utc::now());
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"bill_by":"People","updated_at":now}));
+        harvest.put("user_assignments", json!({"id":40,"project":{"id":2},"user":{"id":4},"is_active":false,"is_project_manager":false,"use_default_rates":false,"hourly_rate":90,"budget":10,"updated_at":now}));
+    }
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let rates = sqlx::query_scalar!(
+        "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id
+          WHERE p.org_id = $1",
+        org.id
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(rates, [Some(9_000)]);
+}
+
+/// A Horae project the mirror matched by code keeps its billing; where
+/// Harvest bills it otherwise, a difference says so.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_matched_project_keeps_its_billing_and_records_the_difference(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let client = sqlx::query_scalar!("SELECT id FROM clients WHERE org_id = $1", org.id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let native = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO projects (id, org_id, client_id, code, name, currency, created_at)
+         VALUES ($1, $2, $3, 'NAT', 'Native', 'USD', now() - interval '1 day')",
+        native,
+        org.id,
+        client,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    harvest.lock().unwrap().put("projects", json!({"id":9,"name":"Native","code":"NAT","client":{"id":1},"is_active":true,"bill_by":"Project","hourly_rate":150,"updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let settings = sqlx::query_scalar!(
+        "SELECT count(*) FROM project_settings WHERE project_id = $1",
+        native
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(settings, Some(0));
+    let difference = sqlx::query!(
+        "SELECT user_id, project_id, harvest_value, horae_value FROM harvest_mirror_differences
+          WHERE org_id = $1 AND kind = 'billing'",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            difference.user_id,
+            difference.project_id,
+            difference.harvest_value.as_str(),
+            difference.horae_value.as_str()
+        ),
+        (None, Some(native), "project 150.00 USD", "legacy USD")
+    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

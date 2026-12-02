@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT billable_rate_cents FROM users WHERE id = $1",
+  "query": "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id\n              WHERE p.org_id = $1",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "billable_rate_cents",
+        "name": "rate_cents",
         "type_info": "Int8"
       }
     ],
@@ -18,5 +18,5 @@
       true
     ]
   },
-  "hash": "c230bd1c5693745d547700303e7f915349201ff3ce80fafc07a360a7681d09cb"
+  "hash": "0d8d56ee559a99157e26ad9e950515bedf988b1824757f40d9febadee5eec63f"
 }

@@ -207,13 +207,17 @@ pub enum DifferenceKind {
     Manager,
     Email,
     Active,
+    /// How Harvest bills a Horae project the mirror matched rather than
+    /// created: the mirror leaves its billing to Horae. Names no person.
+    Billing,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MirrorDifference {
     pub kind: DifferenceKind,
-    pub person_id: Uuid,
-    pub person_name: String,
+    /// `None` for a [`DifferenceKind::Billing`] difference.
+    pub person_id: Option<Uuid>,
+    pub person_name: Option<String>,
     pub project_id: Option<Uuid>,
     pub project_name: Option<String>,
     pub harvest_value: String,

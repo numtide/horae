@@ -30,7 +30,7 @@ use horae_core::importers::harvest::convert;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::api_source::{ApiTaskAssignment, ApiUserAssignment, decimal};
+use super::api_source::{ApiProject, ApiTaskAssignment, ApiUserAssignment, decimal};
 
 /// A Harvest rate in hundredths, exactly, or why Horae cannot keep it.
 pub fn rate(value: Option<&serde_json::Number>) -> Result<Option<i64>, String> {
@@ -203,6 +203,96 @@ pub async fn apply_project_billing(
     Ok(None)
 }
 
+/// A currency Harvest bills the project in that Horae does not take, and why.
+pub fn currency_kept(kept: &str, currency: &str, why: &str) -> Skipped {
+    Skipped {
+        field: "currency",
+        reason: format!("Harvest bills the project in {currency}; Horae keeps {kept} {why}"),
+    }
+}
+
+/// Carries Harvest's billing and its client's `currency` onto a project the
+/// import created: the currency while none of its time is invoiced, then the
+/// rate mode and, in project mode, the rate. What it cannot take goes to
+/// `skipped`.
+pub async fn carry(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project: &ApiProject,
+    currency: Option<&str>,
+    project_id: Uuid,
+    skipped: &mut Vec<Skipped>,
+) -> sqlx::Result<()> {
+    if let Some(currency) = currency
+        && let Some(kept) = follow_client_currency(conn, project_id, currency).await?
+    {
+        skipped.push(currency_kept(
+            &kept,
+            currency,
+            "because some of its time is invoiced",
+        ));
+    }
+    if let Some(billing) = ProjectBilling::of(
+        project.bill_by.as_deref(),
+        project.hourly_rate.as_ref(),
+        skipped,
+    ) && let Some(left_out) = apply_project_billing(conn, org_id, project_id, billing).await?
+    {
+        skipped.push(left_out);
+    }
+    Ok(())
+}
+
+/// How Harvest bills a Horae project the import matched rather than created,
+/// next to how Horae bills it, when the two differ in rate mode, project
+/// rate (in project mode) or currency. A Horae project without settings
+/// prices by the legacy precedence in its client's currency.
+pub async fn difference(
+    conn: &mut PgConnection,
+    project: &ApiProject,
+    currency: &str,
+    project_id: Uuid,
+) -> sqlx::Result<Option<(String, String)>> {
+    let horae = sqlx::query!(
+        r#"SELECT ps.rate_mode AS "rate_mode?", p.rate_cents,
+                  CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END AS "currency!"
+             FROM projects p JOIN clients c ON c.id = p.client_id
+             LEFT JOIN project_settings ps ON ps.project_id = p.id
+            WHERE p.id = $1"#,
+        project_id,
+    )
+    .fetch_one(conn)
+    .await?;
+    let Some(harvest) = ProjectBilling::of(
+        project.bill_by.as_deref(),
+        project.hourly_rate.as_ref(),
+        &mut Vec::new(),
+    ) else {
+        return Ok(None);
+    };
+    let shown = |mode: &str, rate: Option<i64>, currency: &str| match (mode, rate) {
+        ("project", Some(cents)) => {
+            format!("project {}.{:02} {currency}", cents / 100, cents % 100)
+        }
+        (mode, _) => format!("{mode} {currency}"),
+    };
+    let harvest_rate = match harvest.rate {
+        RateWrite::Set(cents) => cents,
+        // A rate Horae cannot keep: compare the mode and currency only.
+        RateWrite::Keep => horae.rate_cents,
+    };
+    let horae_mode = horae.rate_mode.as_deref().unwrap_or("legacy");
+    let same = horae_mode == harvest.rate_mode
+        && horae.currency.trim().eq_ignore_ascii_case(currency)
+        && (harvest.rate_mode != "project" || horae.rate_cents == harvest_rate);
+    Ok((!same).then(|| {
+        (
+            shown(harvest.rate_mode, harvest_rate, currency),
+            shown(horae_mode, horae.rate_cents, horae.currency.trim()),
+        )
+    }))
+}
+
 /// Bills the project in its Harvest client's currency while none of its time
 /// is invoiced. Returns the currency the project keeps when it differs.
 pub async fn follow_client_currency(
@@ -295,6 +385,22 @@ pub fn assignment_rate(
     } else {
         RateWrite::Set(None)
     }
+}
+
+/// Whether Horae holds some of the person's time on the project.
+pub async fn has_time(
+    conn: &mut PgConnection,
+    project_id: Uuid,
+    user_id: Uuid,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM time_entries WHERE project_id = $1 AND user_id = $2)
+           AS "has_time!""#,
+        project_id,
+        user_id,
+    )
+    .fetch_one(conn)
+    .await
 }
 
 /// Whether the person is a member of the project or has time on it.

@@ -185,6 +185,69 @@ async fn people_are_matched_or_created_and_their_entries_import(pool: PgPool) {
     assert_eq!(queued_user_events(&pool, org).await, 1);
 }
 
+/// A person the import created is active or archived as Harvest has them, on
+/// every import; an account it matched keeps its own state (FR-003).
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_harvest_active_on_every_import(pool: PgPool) {
+    let org = setup(&pool).await;
+    // Archived in Horae, active in Harvest (person 6): stays archived.
+    add_old_account(&pool, org).await;
+    let mut data = people_data();
+    data.users[1].is_active = true;
+    let active = |email: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar!(
+                "SELECT active FROM users WHERE org_id = $1 AND email = $2",
+                org,
+                email
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for (harvest_active, day_number) in [(true, 4), (false, 5), (true, 6)] {
+        data.users[1].is_active = harvest_active;
+        apply_api_data(
+            &pool,
+            org,
+            "USD",
+            ImportMode::Commit,
+            &data,
+            day(day_number),
+        )
+        .await
+        .unwrap();
+        assert_eq!(active("new@example.com").await, harvest_active);
+        assert!(!active("old@example.com").await);
+    }
+    // Following Harvest binds no sign-in and sets no rate.
+    let created = sqlx::query!(
+        "SELECT oidc_subject, billable_rate_cents FROM users
+          WHERE org_id = $1 AND email = 'new@example.com'",
+        org,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (created.oidc_subject, created.billable_rate_cents),
+        (None, None)
+    );
+    // The account matched by email (person 4, the organization's own
+    // account) stays active even when Harvest archives the person.
+    data.users[0].is_active = false;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(7))
+        .await
+        .unwrap();
+    let admin = sqlx::query_scalar!("SELECT active FROM users WHERE id = $1", org)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(admin);
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_second_commit_creates_nobody_and_follows_the_harvest_identity(pool: PgPool) {
     let org = setup(&pool).await;

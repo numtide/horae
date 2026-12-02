@@ -361,10 +361,10 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
     })
     .collect();
     let differences = sqlx::query!(
-        r#"SELECT d.kind, d.user_id, u.name AS person_name, d.project_id, p.name AS "project_name?",
+        r#"SELECT d.kind, d.user_id, u.name AS "person_name?", d.project_id, p.name AS "project_name?",
                   d.harvest_value, d.horae_value, d.seen_at AS "seen_at: DateTime<Utc>"
              FROM harvest_mirror_differences d
-             JOIN users u ON u.id = d.user_id
+             LEFT JOIN users u ON u.id = d.user_id
              LEFT JOIN projects p ON p.id = d.project_id
             WHERE d.org_id = $1
             ORDER BY d.kind, u.name, p.name"#,

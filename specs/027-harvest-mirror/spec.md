@@ -420,7 +420,17 @@ schedule across a daylight-saving change.
   A user assignment is project membership in Horae (`assignments`, with its rate); a project
   manager flag, and a person's email and active flag, are never applied and are recorded for an
   administrator (decided 2026-12-01, research R-3). Invoices are read before time entries, which
-  link to them (the import's order).
+  link to them (the import's order). *Billing (decided 2026-12-02, harvest-parity D-021):* a pass
+  applies Harvest's billing (rate mode, project rate, task rates, currency) with the importer's
+  `billing.rs`, and only to projects the import or the mirror created. A Horae project they matched
+  keeps its own billing, and a `billing` difference is recorded for an administrator when Harvest
+  bills it otherwise. On a project billed by person, an assignment that uses the default rates
+  carries the person's default rate, and a pass that reads a person updates it. When Harvest marks
+  an assignment inactive, the membership stays, re-rated, for a person with time on the project,
+  and is removed otherwise, as decided on 2026-12-01. *Active flag (decided 2026-12-02,
+  harvest-parity D-022):* a person the import or the mirror created follows Harvest's
+  `is_active`. An account they matched by email keeps its own state, and the difference is
+  recorded, as before.
 - **FR-013**: Each entity MUST have one stored watermark. When an entity's step finishes, a pass
   MUST store its watermark at the time the step started minus a safety margin, or one second before
   the oldest record the step failed or deferred when that is earlier, so those records are read

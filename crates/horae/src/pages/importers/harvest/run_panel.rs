@@ -228,7 +228,7 @@ pub(super) fn RunPanel(
                         }
                         if report.as_ref().is_some_and(|report| report.summary.people.created > 0) {
                             p { class: "text-sm text-secondary",
-                                "New people are deactivated members; activate the ones who should sign in on Team."
+                                {tr.harvest_run_new_people()}
                             }
                         }
                         div { class: "flex gap-3 flex-wrap",

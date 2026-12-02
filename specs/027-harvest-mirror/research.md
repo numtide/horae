@@ -99,7 +99,9 @@ them. Each batch of membership changes is audited (`harvest_mirror.assignments_c
 assignments are the reconciliation's (FR-019, PR 5). `is_project_manager` is a designation, access
 beyond the project, so it is never applied: it is counted as unsupported and recorded in
 `harvest_mirror_differences` for an administrator, as are a person's email and active flag (spec
-015: imported people never bring Harvest privileges). The import lock stays, so a pass and a manual
+015: imported people never bring Harvest privileges). *Update 2026-12-02 (harvest-parity D-022):*
+the active flag is applied to people the import or the mirror created, and stays a recorded
+difference only for accounts matched by email. The last active administrator stays active. The import lock stays, so a pass and a manual
 import can never run together.
 
 *Update 2026-12-01:* the import now brings how each project bills
@@ -113,7 +115,17 @@ its own. Each active user assignment becomes an `assignments` row whose rate is 
 (019 FR-011). On a project billed by person, an assignment that uses the default rates instead
 carries the person's `default_hourly_rate`, and a person whose assignment is inactive but who has
 time on the project keeps the membership at the assignment's rate (harvest-parity D-021). The
-mirror reuses this on every pass, so a changed default rate moves to those assignments. With that,
+mirror reuses this on every pass, so a changed default rate moves to those assignments. A pass that
+read people reads every user assignment once more, because Harvest does not mark an assignment
+changed when its person's default rate changes.
+
+*Update 2026-12-02:* on a person-billed project, the 2026-12-01 rule (an inactive assignment removes
+the membership) gives way to D-021 for a person with time on the project: the membership stays,
+re-rated. A person without time is removed as before, and if the same pass's entries then bring
+their time, it is added back. The mirror applies billing only to projects the import or the mirror
+created. On a Horae project they matched, Harvest's billing is recorded as a `billing` difference
+(project, no person: `harvest_mirror_differences.user_id` became nullable for it) instead of
+applied, and its task rates are left alone. With that,
 the person's rate on a project has a Horae column (`assignments.rate_cents`), and people-billed
 projects price as Harvest prices them, in any currency. A project billed by project no longer
 needs its rate copied into its task rates. A rate Horae cannot keep exactly is reported and left

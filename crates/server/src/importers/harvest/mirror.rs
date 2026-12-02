@@ -175,7 +175,12 @@ pub(crate) async fn run_pass(
         None => work.await,
     };
     let result = match result {
-        Err(ApiImportError::ReconnectRequired | ApiImportError::Forbidden) => {
+        Err(
+            ApiImportError::ReconnectRequired
+            | ApiImportError::Forbidden
+            | ApiImportError::CollectionForbidden(_)
+            | ApiImportError::InvoicesForbidden,
+        ) => {
             // The refusal itself is what the job reports; the pause makes the
             // schedule stop asking until an administrator renews the connection.
             pause_in(
@@ -265,6 +270,7 @@ async fn in_session(
         report,
         cache: RunCache::default(),
         projects: HashMap::new(),
+        default_rates: HashMap::new(),
         floor: Floor::default(),
     };
     pass.run().await?;
@@ -286,6 +292,7 @@ struct Harvest {
 /// One collection's pages, read on a blocking thread one page ahead of the
 /// step applying them.
 struct Fetch<T> {
+    collection: &'static str,
     pages: mpsc::Receiver<Vec<T>>,
     producer: tokio::task::JoinHandle<(ApiHttp, anyhow::Result<Option<String>>)>,
 }
@@ -330,7 +337,11 @@ impl Harvest {
             });
             (http, result)
         });
-        Ok(Fetch { pages, producer })
+        Ok(Fetch {
+            collection,
+            pages,
+            producer,
+        })
     }
 
     /// Takes the client back once the fetch's pages are all consumed.
@@ -343,7 +354,7 @@ impl Harvest {
         self.http = Some(http);
         // A step may read twice (task assignments, then projects): keep the
         // first shortfall for the step to report.
-        if let Some(short) = result? {
+        if let Some(short) = result.map_err(ApiImportError::reading(fetch.collection))? {
             self.short.get_or_insert(short);
         }
         Ok(())
@@ -374,7 +385,6 @@ impl Harvest {
 #[derive(Clone)]
 struct Billing {
     bill_by: Option<String>,
-    hourly_rate: Option<serde_json::Number>,
 }
 
 struct Pass<'c> {
@@ -389,6 +399,10 @@ struct Pass<'c> {
     cache: RunCache,
     /// The billing of every project this pass read, by Harvest id.
     projects: HashMap<i64, Billing>,
+    /// The default billable rate of every person this pass read, by Harvest
+    /// id: an assignment that uses it carries it on a project billed by
+    /// person.
+    default_rates: HashMap<i64, Option<serde_json::Number>>,
     /// The current step's failed and deferred records.
     floor: Floor,
 }

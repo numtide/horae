@@ -13,7 +13,7 @@ use sqlx::{Acquire, Postgres, Transaction};
 use super::api_source::{
     ApiClient, ApiProject, ApiTask, ApiTaskAssignment, ApiUser, ApiUserAssignment, HarvestData,
 };
-use super::billing::{self, ProjectBilling, RateWrite, Skipped};
+use super::billing::{self, RateWrite, Skipped};
 use super::report::ImportReport;
 use super::resolve::fields::{ClientFields, ProjectFields, TaskFields};
 use super::resolve::{
@@ -264,6 +264,7 @@ async fn resolve_person(
     };
     let (key, horae_id, outcome, notice) =
         resolve::resolve_person(conn, org.org_id, &fields).await?;
+    resolve::follow_harvest_active(conn, org.org_id, horae_id, user.is_active).await?;
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -397,16 +398,12 @@ async fn project_billing(
     project_id: uuid::Uuid,
     skipped: &mut Vec<Skipped>,
 ) -> sqlx::Result<()> {
-    let mismatch = |kept: &str, currency: &str, why: &str| Skipped {
-        field: "currency",
-        reason: format!("Harvest bills the project in {currency}; Horae keeps {kept} {why}"),
-    };
     if !billing::created_by_import(conn, org.org_id, project_id).await? {
         if let Some(currency) = currency
             && let Some(kept) = billing::configured_currency(conn, project_id).await?
             && !kept.trim().eq_ignore_ascii_case(currency)
         {
-            skipped.push(mismatch(
+            skipped.push(billing::currency_kept(
                 &kept,
                 currency,
                 "because the project was made in Horae",
@@ -414,25 +411,7 @@ async fn project_billing(
         }
         return Ok(());
     }
-    if let Some(currency) = currency
-        && let Some(kept) = billing::follow_client_currency(conn, project_id, currency).await?
-    {
-        skipped.push(mismatch(
-            &kept,
-            currency,
-            "because some of its time is invoiced",
-        ));
-    }
-    if let Some(billing) = ProjectBilling::of(
-        project.bill_by.as_deref(),
-        project.hourly_rate.as_ref(),
-        skipped,
-    ) && let Some(left_out) =
-        billing::apply_project_billing(conn, org.org_id, project_id, billing).await?
-    {
-        skipped.push(left_out);
-    }
-    Ok(())
+    billing::carry(conn, org.org_id, project, currency, project_id, skipped).await
 }
 
 async fn resolve_parent(

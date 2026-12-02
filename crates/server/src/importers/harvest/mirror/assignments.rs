@@ -1,7 +1,10 @@
 //! Task and user assignments. A task assignment maps onto the project's task
-//! (`project_tasks`). A user assignment is project membership (`assignments`,
-//! with its own rate unless it uses the default rates) and the person's
-//! budget on the project; an inactive one removes both, and the audit entry
+//! (`project_tasks`) on a project the import or the mirror created. A user
+//! assignment is project membership (`assignments`, with its own rate, or
+//! the person's default rate on a project billed by person; see
+//! `billing.rs`) and the person's budget on the project. An inactive one
+//! removes both (except, on a project billed by person, for a person with
+//! time on it: harvest-parity D-021), and the audit entry
 //! lists what went with them, unless the membership holds cost rates or task
 //! memberships only Horae has: then it stays, recorded as a `member`
 //! difference for an administrator. Membership follows
@@ -17,12 +20,17 @@ use sqlx::{Acquire, PgConnection};
 use uuid::Uuid;
 
 use crate::importers::harvest::ApiImportError;
-use crate::models::harvest_mirror::{DifferenceKind, MirrorEntity, MirrorEntityCounts};
+use crate::models::harvest_mirror::{
+    DifferenceKind, MirrorEntity, MirrorEntityCounts, MirrorPassReport,
+};
 
-use super::super::api_source::{ApiProject, ApiTaskAssignment, ApiUserAssignment, decimal};
+use super::super::api_source::{
+    ApiProject, ApiTaskAssignment, ApiUser, ApiUserAssignment, decimal,
+};
+use super::super::billing::{self, RateWrite, Skipped};
 use super::super::resolve::RowFailure;
 use super::catalog::finish_record;
-use super::{Applied, Billing, Pass, Seen, cents, count, differences, known, remember};
+use super::{Applied, Billing, Pass, Seen, count, differences, known, remember};
 
 /// How many assignments one transaction applies.
 const BATCH: usize = 200;
@@ -36,29 +44,17 @@ impl Pass<'_> {
             .harvest
             .all("task_assignments", self.since(entity))
             .await?;
-        // A rate depends on how its project bills. Projects this pass did not
-        // read are listed once, only when an assignment needs one.
-        if records
-            .iter()
-            .any(|assignment| !self.projects.contains_key(&assignment.project.id))
-        {
-            for project in self.harvest.all::<ApiProject>("projects", None).await? {
-                self.projects
-                    .entry(project.id)
-                    .or_insert_with(|| Billing::of(&project));
-            }
-        }
         for batch in records.chunks(BATCH) {
             let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
             for assignment in batch {
-                let billing = self.projects.get(&assignment.project.id);
-                if billing.is_some_and(|billing| billing.bill_by.as_deref() == Some("People")) {
-                    // Billed at each person's rate, which Horae has no column for.
-                    counts.unsupported += 1;
-                }
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
-                let result = task_assignment(&mut sp, self.org_id, assignment, billing).await;
+                let result = task_assignment(&mut sp, self.org_id, assignment).await;
                 finish_record(sp, &result).await?;
+                let result = result.map(|(applied, skipped)| {
+                    let location = format!("task_assignment {}", assignment.id);
+                    left_out(&mut self.report, entity, &location, skipped);
+                    applied
+                });
                 let seen = Seen {
                     marks: &self.marks,
                     updated_at: assignment.updated_at,
@@ -82,20 +78,52 @@ impl Pass<'_> {
         let entity = MirrorEntity::UserAssignment;
         let started = Utc::now();
         let mut counts = MirrorEntityCounts::new(entity);
-        let records: Vec<ApiUserAssignment> = self
-            .harvest
-            .all("user_assignments", self.since(entity))
-            .await?;
+        let since = self.since(entity);
+        let mut records: Vec<ApiUserAssignment> =
+            self.harvest.all("user_assignments", since).await?;
+        // A person's new default rate moves to the assignments that use it,
+        // which Harvest does not mark as changed: a pass that read people
+        // reads every assignment once more for theirs.
+        let read_people: Vec<i64> = self.default_rates.keys().copied().collect();
+        if since.is_some() && !read_people.is_empty() {
+            let listed: std::collections::HashSet<i64> = records.iter().map(|a| a.id).collect();
+            let all: Vec<ApiUserAssignment> = self.harvest.all("user_assignments", None).await?;
+            records.extend(all.into_iter().filter(|assignment| {
+                assignment.use_default_rates
+                    && read_people.contains(&assignment.user.id)
+                    && !listed.contains(&assignment.id)
+            }));
+        }
+        self.know_billing(&records).await?;
         for batch in records.chunks(BATCH) {
             let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
             let mut changes = Vec::new();
             for assignment in batch {
+                let by_person = self
+                    .projects
+                    .get(&assignment.project.id)
+                    .is_some_and(|billing| billing.bill_by.as_deref() == Some("People"));
+                let default_rate = self
+                    .default_rates
+                    .get(&assignment.user.id)
+                    .and_then(Option::as_ref);
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
-                let result = user_assignment(&mut sp, self.org_id, assignment).await;
+                let result = user_assignment(
+                    &mut sp,
+                    self.org_id,
+                    assignment,
+                    by_person.then_some(default_rate),
+                )
+                .await;
                 finish_record(sp, &result).await?;
                 let result = result.map(|done| {
                     counts.unsupported += done.unsupported;
                     changes.extend(done.change);
+                    let location = format!("user_assignment {}", assignment.id);
+                    left_out(&mut self.report, entity, &location, done.skipped);
+                    if let Some((project_id, user_id, rate)) = done.member_on_time {
+                        self.cache.add_member_on_time(project_id, user_id, rate);
+                    }
                     done.applied
                 });
                 let seen = Seen {
@@ -129,47 +157,87 @@ impl Pass<'_> {
         self.finish_step(counts, started).await?;
         Ok(())
     }
+
+    /// How each assignment's project bills and, where it bills by person,
+    /// the default rate of each person whose assignment uses it. Projects
+    /// and people this pass did not read are listed once, only when needed.
+    async fn know_billing(
+        &mut self,
+        assignments: &[ApiUserAssignment],
+    ) -> Result<(), ApiImportError> {
+        if assignments
+            .iter()
+            .any(|assignment| !self.projects.contains_key(&assignment.project.id))
+        {
+            for project in self.harvest.all::<ApiProject>("projects", None).await? {
+                self.projects
+                    .entry(project.id)
+                    .or_insert_with(|| Billing::of(&project));
+            }
+        }
+        let needs_rate = |assignment: &&ApiUserAssignment| {
+            assignment.use_default_rates
+                && self
+                    .projects
+                    .get(&assignment.project.id)
+                    .is_some_and(|billing| billing.bill_by.as_deref() == Some("People"))
+                && !self.default_rates.contains_key(&assignment.user.id)
+        };
+        if assignments.iter().any(|assignment| needs_rate(&assignment)) {
+            for user in self.harvest.all::<ApiUser>("users", None).await? {
+                self.default_rates
+                    .entry(user.id)
+                    .or_insert(user.default_hourly_rate);
+            }
+        }
+        Ok(())
+    }
 }
 
-/// The rate a project's task bills at, as the import derives it: the
-/// billable rate of the task's entries, which is the project's rate when the
-/// project bills by project and the assignment's when it bills by task.
-/// `None` keeps the rate Horae has: billing by person has no task rate, and
-/// a project with no billing bills nothing.
-///
-/// shortcut: a project switched from project to task billing moves only the
-/// project, so its tasks keep the project's rate until their assignments
-/// change or a full pass reads them; read the project's task assignments in
-/// the project step if parity (PR 7) finds it.
-fn task_rate(
-    billing: Option<&Billing>,
-    assignment: &ApiTaskAssignment,
-) -> Result<Option<Option<i64>>, RowFailure> {
-    Ok(
-        match billing.and_then(|billing| billing.bill_by.as_deref()) {
-            Some("Project") => Some(cents(billing.and_then(|b| b.hourly_rate.as_ref()))?),
-            Some("Tasks") => Some(cents(assignment.hourly_rate.as_ref())?),
-            _ => None,
-        },
-    )
+/// Reports the values a record left out, as the import does, without
+/// failing the record.
+fn left_out(
+    report: &mut MirrorPassReport,
+    entity: MirrorEntity,
+    location: &str,
+    skipped: Vec<Skipped>,
+) {
+    for Skipped { field, reason } in skipped {
+        super::error(report, entity, format!("{location} {field}"), reason);
+    }
 }
 
+/// A project's task bills at its assignment's rate, whatever the project's
+/// rate mode, as on import (`billing::link_task`): the mode decides which
+/// rate applies. Only on a project the import or the mirror created; a Horae
+/// project they matched keeps its own task rates and billability.
 async fn task_assignment(
     conn: &mut PgConnection,
     org_id: Uuid,
     assignment: &ApiTaskAssignment,
-    billing: Option<&Billing>,
-) -> Result<Applied, RowFailure> {
+) -> Result<(Applied, Vec<Skipped>), RowFailure> {
+    let mut skipped = Vec::new();
     let Some(project) = known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?
     else {
-        return Ok(Applied::Deferred(
-            MirrorEntity::Project,
-            assignment.project.id,
-        ));
+        let waits = Applied::Deferred(MirrorEntity::Project, assignment.project.id);
+        return Ok((waits, skipped));
     };
     let Some(task) = known(conn, org_id, MirrorEntity::Task, assignment.task.id).await? else {
-        return Ok(Applied::Deferred(MirrorEntity::Task, assignment.task.id));
+        let waits = Applied::Deferred(MirrorEntity::Task, assignment.task.id);
+        return Ok((waits, skipped));
     };
+    if !billing::created_by_import(conn, org_id, project.horae_id).await? {
+        remember(
+            conn,
+            org_id,
+            MirrorEntity::TaskAssignment,
+            assignment.id,
+            project.horae_id,
+            assignment.updated_at,
+        )
+        .await?;
+        return Ok((Applied::Skipped, skipped));
+    }
     let current = sqlx::query!(
         "SELECT billable, rate_cents, active FROM project_tasks
           WHERE project_id = $1 AND task_id = $2",
@@ -178,9 +246,9 @@ async fn task_assignment(
     )
     .fetch_optional(&mut *conn)
     .await?;
-    let rate = match task_rate(billing, assignment)? {
-        Some(rate) => rate,
-        None => current.as_ref().and_then(|current| current.rate_cents),
+    let rate = match RateWrite::of("hourly_rate", assignment.hourly_rate.as_ref(), &mut skipped) {
+        RateWrite::Set(rate) => rate,
+        RateWrite::Keep => current.as_ref().and_then(|current| current.rate_cents),
     };
     let wanted = (assignment.billable, rate, assignment.is_active);
     let applied = match &current {
@@ -218,20 +286,32 @@ async fn task_assignment(
         assignment.updated_at,
     )
     .await?;
-    Ok(applied)
+    Ok((applied, skipped))
 }
 
 /// Returns what the assignment did and how many of its fields Horae has no
-/// place for.
+/// place for. `by_person` is `Some` when Harvest bills the project by person,
+/// with the person's default rate.
+///
+/// On a project billed by person that the import or the mirror created
+/// (harvest-parity D-021), an assignment that uses the default rates carries
+/// the person's default rate, and a person whose assignment Harvest made
+/// inactive but who has time on the project keeps the membership at its
+/// rate, since Harvest still prices that time. Without time the membership
+/// goes, as anywhere else, and the run's entries add it back if they bring
+/// the person's time.
 async fn user_assignment(
     conn: &mut PgConnection,
     org_id: Uuid,
     assignment: &ApiUserAssignment,
+    by_person: Option<Option<&serde_json::Number>>,
 ) -> Result<UserAssignment, RowFailure> {
     let waits = |parent, id| UserAssignment {
         applied: Applied::Deferred(parent, id),
         unsupported: 0,
         change: None,
+        skipped: Vec::new(),
+        member_on_time: None,
     };
     let Some(project) = known(conn, org_id, MirrorEntity::Project, assignment.project.id).await?
     else {
@@ -263,14 +343,31 @@ async fn user_assignment(
     // memberships only Horae has: those stay until an administrator decides.
     let horae_only = state.costs + state.task_members > 0;
     let current_rate = state.member.as_ref().map(|member| member["rate"].as_i64());
-    let rate = if assignment.use_default_rates {
-        None
-    } else {
-        cents(assignment.hourly_rate.as_ref())?
+    let by_person = match by_person {
+        Some(default_rate) if billing::created_by_import(conn, org_id, project_id).await? => {
+            Some(default_rate)
+        }
+        _ => None,
     };
+    let mut skipped = Vec::new();
+    let rate = match billing::assignment_rate(
+        assignment,
+        by_person.flatten(),
+        by_person.is_some(),
+        &mut skipped,
+    ) {
+        RateWrite::Set(rate) => rate,
+        RateWrite::Keep => current_rate.flatten(),
+    };
+    let held_by_time = !assignment.is_active
+        && by_person.is_some()
+        && billing::has_time(conn, project_id, user_id).await?;
+    let member_on_time = (!assignment.is_active && by_person.is_some() && !held_by_time)
+        .then_some((project_id, user_id, rate));
     // Membership follows Harvest: while mirrored, Horae is read only, so it
     // only lets people see the projects Harvest already gives them.
-    let membership = match (current_rate, assignment.is_active) {
+    let active = assignment.is_active || held_by_time;
+    let membership = match (current_rate, active) {
         (None, true) => {
             sqlx::query!(
                 "INSERT INTO assignments (id, project_id, user_id, rate_cents) VALUES ($1, $2, $3, $4)",
@@ -307,12 +404,12 @@ async fn user_assignment(
         }
         _ => None,
     };
-    let kept = state.member.is_some() && !assignment.is_active && horae_only;
+    let kept = state.member.is_some() && !active && horae_only;
     differences::note(
         conn,
         org_id,
         (DifferenceKind::Member, assignment.id),
-        (user_id, Some(project_id)),
+        (Some(user_id), Some(project_id)),
         kept.then(|| {
             let held = format!(
                 "true ({} cost rates, {} task memberships)",
@@ -369,7 +466,7 @@ async fn user_assignment(
         conn,
         org_id,
         (DifferenceKind::Manager, assignment.id),
-        (user_id, Some(project_id)),
+        (Some(user_id), Some(project_id)),
         differs.then(|| (manager.to_string(), state.designated.to_string())),
     )
     .await?;
@@ -403,6 +500,8 @@ async fn user_assignment(
         applied,
         unsupported: u64::from(differs) + u64::from(kept),
         change,
+        skipped,
+        member_on_time,
     })
 }
 
@@ -421,4 +520,9 @@ struct UserAssignment {
     unsupported: u64,
     /// The membership change, as the audit entry lists it.
     change: Option<serde_json::Value>,
+    /// Rates Horae could not keep, reported without failing the record.
+    skipped: Vec<Skipped>,
+    /// The membership the run's entries add if they bring the person's time
+    /// on the project: project, person and rate.
+    member_on_time: Option<(Uuid, Uuid, Option<i64>)>,
 }
