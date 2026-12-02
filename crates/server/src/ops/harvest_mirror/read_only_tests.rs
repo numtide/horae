@@ -20,6 +20,7 @@ use crate::models::project_creation::{ProjectEditRequest, ProjectTaskInput, Task
 use crate::models::scoped_time::{TimesheetCommand, TimesheetEntryInput, TimesheetWriteContext};
 use crate::models::task::TaskRateEdit;
 use crate::models::user::{Activation, NewPerson};
+use crate::ops::projects::task_actions;
 use crate::ops::projects::task_writes::{self, TaskDetails};
 use crate::ops::{self, Caller, begin, clients, invoices, people, projects};
 use crate::testing::{SeedIds, seed};
@@ -257,6 +258,27 @@ async fn refusals(pool: &PgPool, fixture: &Fixture) -> Vec<(&'static str, bool)>
             "task_writes::set_active",
             refused(pool, ids, async |tx, actor| {
                 task_writes::set_active(tx, actor, actor.requester(), task, false).await
+            })
+            .await,
+        ),
+        (
+            "task_actions::delete",
+            refused(pool, ids, async |tx, actor| {
+                task_actions::delete(tx, actor, actor.requester(), task).await
+            })
+            .await,
+        ),
+        (
+            "task_actions::add_to_all_projects",
+            refused(pool, ids, async |tx, actor| {
+                task_actions::add_to_all_projects(tx, actor, actor.requester(), task).await
+            })
+            .await,
+        ),
+        (
+            "task_actions::archive_or_delete",
+            refused(pool, ids, async |tx, actor| {
+                task_actions::archive_or_delete(tx, actor, actor.requester(), &[], &[task]).await
             })
             .await,
         ),
@@ -570,6 +592,27 @@ async fn what_horae_owns_stays_editable(pool: PgPool) {
     ops::profile::update(&mut write.tx, &write.actor, &name, Some("Europe/Madrid"))
         .await
         .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_horae_task_cannot_be_added_to_a_mirrored_project(pool: PgPool) {
+    let fixture = fixture(&pool).await;
+    let ids = &fixture.ids;
+    sqlx::query!(
+        "INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)
+         VALUES ($1, 'project', 1, $2)",
+        ids.org_id,
+        ids.project_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    set_mirror(&pool, &fixture, "on").await;
+    let answer = refused(&pool, ids, async |tx, actor| {
+        task_actions::add_to_all_projects(tx, actor, actor.requester(), ids.task_id).await
+    })
+    .await;
+    assert!(answer);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

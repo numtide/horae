@@ -308,6 +308,19 @@ async fn delete_is_disabled_with_its_reason_for_a_task_with_time() {
 }
 
 #[tokio::test]
+async fn a_synced_task_is_badged_without_selection_or_actions() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks[0].synced_from_harvest = true;
+    let id = page.tasks[0].id;
+    let ui = Harness::loaded(&probe, page);
+    let html = ui.html();
+    assert!(html.contains("Synced from Harvest"), "{html}");
+    assert!(!html.contains(&format!("task-select-{id}")), "{html}");
+    assert!(!html.contains(&format!("task-delete-{id}")), "{html}");
+}
+
+#[tokio::test]
 async fn the_archived_list_restores_at_once() {
     let probe = Probe::default();
     let mut page = catalog(true, false);

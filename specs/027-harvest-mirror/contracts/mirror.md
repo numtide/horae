@@ -125,7 +125,8 @@ only off.
 
 Guarded operations: create, update, archive, restore and delete of clients, projects (including
 tasks, task settings, member budgets and rates on them, and a new catalog task typed in the project
-editor), tasks, a person's rates and name (the profile; the time zone stays the person's own),
+editor), tasks (including the catalog's delete, bulk archive or delete, and adding a task to every
+project, which a single project from Harvest refuses), a person's rates and name (the profile; the time zone stays the person's own),
 adding people from the People page, time entries (including timers, reordering, submit, approve and
 reopen) and invoices (generation, edits and status changes, and voiding an invoice that bills a
 mirrored entry, which would reopen it). A reorder rewrites each entry's `sort_order` and
