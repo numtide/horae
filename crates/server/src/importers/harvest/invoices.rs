@@ -302,8 +302,6 @@ pub(super) async fn voided_versions(
 
 type Existing = Option<(Uuid, InvoiceStatus, DateTime<Utc>)>;
 
-/// The invoice an earlier run imported for this Harvest id, its status in
-/// Horae and the Harvest version it was written from.
 /// The slot of an invoice an earlier run imported.
 fn imported(existing: Existing) -> Option<InvoiceSlot> {
     existing.map(|(id, status, _)| InvoiceSlot::Imported {
@@ -321,6 +319,8 @@ pub(super) async fn imported_slot(
     Ok(imported(existing(conn, org_id, harvest_id).await?))
 }
 
+/// The invoice an earlier run imported for this Harvest id, its status in
+/// Horae and the Harvest version it was written from.
 async fn existing(
     conn: &mut PgConnection,
     org_id: Uuid,

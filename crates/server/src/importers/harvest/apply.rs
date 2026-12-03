@@ -705,37 +705,16 @@ async fn apply_time_entry(
                 ..EntryApplied::new(outcome, None, mapped.entry_id)
             });
         }
+        let import_billed = matches!(
+            current,
+            Some(Current::BilledWithoutInvoice | Current::OnImported(_))
+        );
         // Billing and unbilling move an entry's version in Harvest (T002). An
         // entry Harvest bills that is no longer open here, or was edited
         // here, keeps its fields; the link step bills it or reports the
         // conflict (FR-010). Harvest's version is not recorded as applied,
         // since none of its fields were. When Harvest also changed a field,
         // the row says so, as for an entry Harvest does not bill.
-        let import_billed = matches!(
-            current,
-            Some(Current::BilledWithoutInvoice | Current::OnImported(_))
-        );
-        // Harvest wins for what it billed (spec 027): time the import billed
-        // and nobody edited here takes Harvest's fields and stays billed. Its
-        // rounding is frozen again from the new minutes; an imported
-        // invoice's lines and totals are Harvest's and do not follow it. The
-        // link step keeps or moves its invoice.
-        if row.invoiced && import_billed && mapped.edited == Some(false) {
-            update_time_entry(
-                sp,
-                mapped.horae_id,
-                (project_id, task_id, user_id),
-                row,
-                (minutes, notes),
-                true,
-            )
-            .await?;
-            record_entry(sp, org.org_id, hid, mapped.horae_id, row.harvest_updated_at).await?;
-            return Ok(EntryApplied {
-                current,
-                ..EntryApplied::new(RowOutcome::Updated, None, Some(mapped.horae_id))
-            });
-        }
         if row.invoiced && (mapped.open != Some(true) || mapped.edited != Some(false)) {
             let differs = sqlx::query_scalar!(
                 r#"SELECT project_id <> $2 OR task_id <> $3 OR user_id <> $4 OR spent_date <> $5
@@ -751,6 +730,52 @@ async fn apply_time_entry(
             )
             .fetch_one(&mut **sp)
             .await?;
+            // Harvest wins for what it billed (spec 027): time the import
+            // billed and nobody edited here takes Harvest's fields and stays
+            // billed; an imported invoice's lines and totals are Harvest's
+            // and do not follow it. The write has a savepoint of its own: a
+            // refusal (a submitted period, the daily cap, an edit made
+            // meanwhile) leaves the entry as it was, and the link step still
+            // applies Harvest's billing.
+            if differs && import_billed && mapped.edited == Some(false) {
+                let mut write = sp.begin().await?;
+                let written = update_time_entry(
+                    &mut write,
+                    mapped.horae_id,
+                    (project_id, task_id, user_id),
+                    row,
+                    (minutes, notes),
+                    true,
+                )
+                .await;
+                let outcome = match written {
+                    Ok(()) => {
+                        record_entry(
+                            &mut write,
+                            org.org_id,
+                            hid,
+                            mapped.horae_id,
+                            row.harvest_updated_at,
+                        )
+                        .await?;
+                        write.commit().await?;
+                        RowOutcome::Updated
+                    }
+                    Err(refused) => {
+                        write.rollback().await?;
+                        RowOutcome::Errored {
+                            source_location: row.source_location.clone(),
+                            reason: refused.reason,
+                            person: None,
+                            entry_kind: refused.entry_kind.or(Some(EntryErrorKind::ChangedInHorae)),
+                        }
+                    }
+                };
+                return Ok(EntryApplied {
+                    current,
+                    ..EntryApplied::new(outcome, None, Some(mapped.horae_id))
+                });
+            }
             let outcome = if differs {
                 RowOutcome::Errored {
                     source_location: row.source_location.clone(),
@@ -1001,14 +1026,15 @@ async fn update_time_entry(
     // The caller's checks ran before the lock: a submit or an edit that
     // committed while this waited must still stop the write. Postgres
     // re-evaluates this WHERE on the row version it waited for. Time the
-    // import billed stays billed, its rounding frozen again from the new
-    // minutes.
+    // import billed stays billed; new minutes freeze its rounding again, and
+    // unchanged ones keep what was frozen.
     let written = sqlx::query!(
         "UPDATE time_entries AS te
             SET user_id = $2, project_id = $3, task_id = $4, spent_date = $5,
                 minutes = $6, notes = $7, billable = $8,
                 rounded_minutes = CASE WHEN te.state = 'invoiced'
-                  THEN effective_minutes($6, NULL, o.round_minutes, o.round_dir) END
+                  THEN effective_minutes($6, CASE WHEN te.minutes = $6 THEN te.rounded_minutes END,
+                                         o.round_minutes, o.round_dir) END
           FROM harvest_import_map AS m, organizations AS o
           WHERE te.id = $1
             AND (te.state = 'open' OR ($9 AND te.state = 'invoiced'))
