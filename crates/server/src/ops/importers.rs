@@ -157,9 +157,10 @@ pub async fn history(
     actor: &Actor,
     limit: i64,
     before: Option<Uuid>,
+    kind: Option<&str>,
 ) -> Result<Vec<JobStatus>, OpError> {
     actor.require_administrator()?;
-    jobs::list(&mut **tx, actor.org_id(), limit, before)
+    jobs::list_of(&mut **tx, actor.org_id(), limit, before, kind)
         .await
         .map_err(storage)
 }

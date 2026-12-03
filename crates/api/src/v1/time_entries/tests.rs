@@ -279,6 +279,77 @@ async fn submitted_approved_and_invoiced_entries_are_locked(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn mirrored_entries_are_read_only_while_the_mirror_runs(pool: PgPool) {
+    let team = team(&pool).await;
+    let (secret, _) = token(&pool, &team.member, "script").await;
+    let router = router(&pool, 1000);
+    let entry = time_entry(&pool, &team.member, EntryState::Open).await;
+    sqlx::query!(
+        "INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)
+         VALUES ($1, 'time_entry', 1, $2)",
+        team.admin.org_id,
+        entry
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at)
+         VALUES ($1, $2, 'on', $3, now())",
+        Uuid::now_v7(),
+        team.admin.org_id,
+        team.admin.user_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let uri = format!("/api/v1/time_entries/{entry}");
+    for (operation, request) in [
+        (
+            "updateTimeEntry",
+            json("PATCH", &uri, &secret, &json!({ "minutes": 1 })),
+        ),
+        ("deleteTimeEntry", call("DELETE", &uri, &secret)),
+        (
+            "createTimeEntry",
+            json(
+                "POST",
+                "/api/v1/time_entries",
+                &secret,
+                &new_entry(&team.member, day()),
+            ),
+        ),
+    ] {
+        let (status, headers, body) = send(&router, operation, request).await;
+        assert_eq!(status, StatusCode::CONFLICT, "{operation}: {body}");
+        assert_eq!(headers["content-type"], "application/problem+json");
+        assert_eq!(body["code"], "harvest_mirror_read_only", "{operation}");
+        assert!(
+            body["detail"].as_str().unwrap().contains("Harvest"),
+            "{body}"
+        );
+    }
+    let minutes = sqlx::query_scalar!("SELECT minutes FROM time_entries WHERE id = $1", entry)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(minutes, 60);
+
+    // Turned off, the same entry is Horae's to change.
+    sqlx::query!("UPDATE harvest_mirrors SET state = 'off'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (status, _, body) = send(
+        &router,
+        "updateTimeEntry",
+        json("PATCH", &uri, &secret, &json!({ "minutes": 1 })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn invalid_input_names_its_field(pool: PgPool) {
     let team = team(&pool).await;
     let (secret, _) = token(&pool, &team.member, "script").await;

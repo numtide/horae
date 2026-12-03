@@ -142,6 +142,7 @@ mod tests {
             active_projects: 0,
             total_projects: 0,
             project_currencies: project_currencies.iter().map(|s| (*s).into()).collect(),
+            synced_from_harvest: false,
         }
     }
 

@@ -6,11 +6,13 @@ use horae_core::client::{optional_text, parse_default_rate, validate_profile};
 use horae_core::permissions::catalog::Permission;
 use uuid::Uuid;
 
-use super::{Actor, Done, OpError, Tx};
+use super::{Actor, Done, OpError, Tx, harvest_mirror};
+use crate::importers::harvest::mirror;
 use crate::models::client::{
     ClientBilling, ClientDetailView, ClientDetails, ClientOverview, ClientProfile,
     ClientProfileEdit, ClientRateChange, ClientSummary,
 };
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::{Client, Invoice};
 use crate::plugin::AppEvent;
@@ -95,6 +97,7 @@ pub async fn create(
     default_rate: &str,
 ) -> Result<Done<ClientDetails>, OpError> {
     authorize_write(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Client, None).await?;
     validate(profile)?;
     let rate = parse_rate(default_rate)?;
     if rate.is_some() {
@@ -137,6 +140,7 @@ pub async fn update(
     edit: &ClientProfileEdit,
 ) -> Result<Done<ClientDetails>, OpError> {
     authorize_write(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Client, Some(client_id)).await?;
     let profile = &edit.profile;
     validate(profile)?;
     let replacement = match &edit.rate_change {
@@ -232,6 +236,7 @@ pub async fn set_active(
     active: bool,
 ) -> Result<Done<Client>, OpError> {
     authorize_write(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Client, Some(client_id)).await?;
     let org_id = actor.org_id();
     let before = lock(tx, org_id, client_id).await?;
     // Project writers share-lock this client before making a project active, so
@@ -345,11 +350,16 @@ pub async fn detail_view(
 ) -> Result<ClientDetailView, OpError> {
     let requester = actor.expect_requester(expected, REQUESTER_CHANGED)?;
     let details = details(tx, actor, client_id).await?;
+    let synced_from_harvest =
+        !mirror::mirrored_ids(tx, actor.org_id(), MirrorEntity::Client, &[client_id])
+            .await?
+            .is_empty();
     Ok(ClientDetailView {
         requester,
         can_manage: actor.has(Permission::ClientWriteAll),
         can_read_invoices: super::invoices::authorize_read(actor, super::invoices::READ).is_ok(),
         details,
+        synced_from_harvest,
     })
 }
 
@@ -561,7 +571,11 @@ pub(crate) async fn summaries<'e>(
                   COUNT(p.id) FILTER (WHERE p.active) as "active_projects!",
                   COUNT(p.id) as "total_projects!",
                   COALESCE(ARRAY_AGG(DISTINCT p.currency ORDER BY p.currency)
-                      FILTER (WHERE p.id IS NOT NULL), ARRAY[]::text[]) as "project_currencies!"
+                      FILTER (WHERE p.id IS NOT NULL), ARRAY[]::text[]) as "project_currencies!",
+                  EXISTS (SELECT 1 FROM harvest_import_map hm
+                            JOIN harvest_mirrors mirror ON mirror.org_id = hm.org_id AND mirror.state <> 'off'
+                           WHERE hm.org_id = c.org_id AND hm.harvest_entity_type = 'client'
+                             AND hm.horae_id = c.id) as "synced_from_harvest!"
            FROM clients c
            JOIN users u ON u.org_id = c.org_id AND u.id = $2 AND u.active
            LEFT JOIN projects p ON p.client_id = c.id AND p.org_id = c.org_id
@@ -601,6 +615,7 @@ pub(crate) async fn summaries<'e>(
             active_projects: row.active_projects,
             total_projects: row.total_projects,
             project_currencies: row.project_currencies,
+            synced_from_harvest: row.synced_from_harvest,
         })
         .collect())
 }

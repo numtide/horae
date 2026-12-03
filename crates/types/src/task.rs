@@ -22,6 +22,9 @@ pub struct TaskCatalogEntry {
     pub default_rate_cents: Option<i64>,
     /// Time was tracked on it: it can be archived, never deleted.
     pub has_time: bool,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 /// The whole catalog, active and archived, with what the viewer may do.

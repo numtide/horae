@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_mirrors (id, org_id, state, pause_reason, authority_id, enabled_at)\n         VALUES ($1, $2, $3, $4, $5, now())\n         ON CONFLICT (org_id) DO UPDATE SET state = $3, pause_reason = $4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8f2c3992e132a2ab8f0d69dbaed793d458624b5e912d6c2f2b1838ebce7a86ec"
+}

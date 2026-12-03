@@ -40,6 +40,9 @@ pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
 #[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
+#[allow(dead_code)]
 #[path = "../src/components/table.rs"]
 pub mod table;
 #[allow(dead_code)]
@@ -48,7 +51,7 @@ pub mod toast;
 mod components {
     pub use super::{
         button, confirm_dialog, controls, debounce, export_dialog, filter_bar, form, icons, menu,
-        modal, page_header, screen_state, select_field, table, toast,
+        modal, page_header, screen_state, select_field, synced, table, toast,
     };
 }
 pub use horae_types::{permission_editor, task};
@@ -212,6 +215,7 @@ fn entry(
         active,
         default_rate_cents: rate,
         has_time,
+        synced_from_harvest: false,
     }
 }
 
@@ -311,6 +315,19 @@ async fn delete_is_disabled_with_its_reason_for_a_task_with_time() {
     );
     ui.click(&format!("task-delete-{id}"));
     assert!(!ui.html().contains("Delete this task?"));
+}
+
+#[tokio::test]
+async fn a_synced_task_is_badged_without_selection_or_actions() {
+    let probe = Probe::default();
+    let mut page = catalog(true, false);
+    page.tasks[0].synced_from_harvest = true;
+    let id = page.tasks[0].id;
+    let ui = Harness::loaded(&probe, page);
+    let html = ui.html();
+    assert!(html.contains("Synced from Harvest"), "{html}");
+    assert!(!html.contains(&format!("task-select-{id}")), "{html}");
+    assert!(!html.contains(&format!("task-delete-{id}")), "{html}");
 }
 
 #[tokio::test]
@@ -1012,6 +1029,15 @@ async fn export_starts_at_the_status_on_screen() {
 
 mod server_fns {
     use super::*;
+
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
 
     /// Records the call and answers with the configured failure, or `ok`.
     fn mutation<T>(

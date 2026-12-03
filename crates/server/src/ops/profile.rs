@@ -87,6 +87,19 @@ pub async fn update(
                 .ok_or_else(|| OpError::invalid("timezone", "Choose a time zone from the list"))
         })
         .transpose()?;
+    // The mirror writes a synced person's name; the time zone stays theirs.
+    let current = sqlx::query_scalar!("SELECT name FROM users WHERE id = $1", actor.id())
+        .fetch_one(&mut **tx)
+        .await?;
+    if current != name {
+        super::harvest_mirror::guard(
+            tx,
+            actor,
+            crate::models::harvest_mirror::MirrorEntity::Person,
+            Some(actor.id()),
+        )
+        .await?;
+    }
     crate::timezone::replan_for_person_zone(tx, actor.id(), timezone).await?;
     sqlx::query!(
         "UPDATE users SET name = $3, timezone = $4 WHERE id = $1 AND org_id = $2",

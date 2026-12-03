@@ -29,6 +29,7 @@ fn typing_in_another_cell_survives_a_save_refresh() {
                 remove_row: use_callback(|_: (Uuid, Uuid)| {}),
                 removing_row: use_signal(|| false),
                 add_row: use_callback(|()| {}),
+                mirror_read_only: use_memo(|| false),
                 drafts,
                 draft_rows: use_memo(move || {
                     draft_rows(&drafts.read(), start, &[], &[(Uuid::nil(), Uuid::nil())])
@@ -141,6 +142,7 @@ fn typing_in_a_cell_renders_only_that_cell() {
                 remove_row: use_callback(|_: (Uuid, Uuid)| {}),
                 removing_row: use_signal(|| false),
                 add_row: use_callback(|()| {}),
+                mirror_read_only: use_memo(|| false),
                 drafts,
                 draft_rows: use_memo(move || {
                     draft_rows(&drafts.read(), start, &[], &[(Uuid::nil(), Uuid::nil())])
@@ -259,6 +261,7 @@ fn draft_rows_lists_only_rows_nothing_else_shows_this_week() {
         sort_order: 0,
         state: horae_core::types::EntryState::Open,
         created_at: chrono::Utc::now(),
+        synced_from_harvest: false,
     };
     let rows = draft_rows(&drafts, start, std::slice::from_ref(&entry), &[pending]);
     assert_eq!(rows, vec![hidden]);

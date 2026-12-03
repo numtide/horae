@@ -72,6 +72,7 @@ fn outcome<T>(result: Result<T, ServerFnError>, done: impl FnOnce(T) -> ToastSpe
 #[component]
 pub fn TaskCatalog() -> Element {
     let tr = crate::i18n::use_tr();
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let status = use_signal(|| Status::Active);
     let query = use_signal(String::new);
     let mut selected = use_signal(BTreeSet::<Uuid>::new);
@@ -223,7 +224,9 @@ pub fn TaskCatalog() -> Element {
         section { aria_labelledby: "tasks-title", class: "min-w-0",
             PageHeader { title: tr.tasks_title(), title_id: "tasks-title",
                 actions: rsx! {
-                    if can_edit {
+                    if can_edit && mirror_read_only() {
+                        crate::components::synced::UnavailableNew { label: tr.tasks_new() }
+                    } else if can_edit {
                         Button { id: "tasks-new", label: tr.tasks_new(), onclick: open_new }
                     }
                     if loaded {

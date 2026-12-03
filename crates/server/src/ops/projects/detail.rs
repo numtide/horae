@@ -76,7 +76,16 @@ pub async fn view_on(
     .await?;
     let can_open_client = crate::ops::clients::reads_catalog(actor);
     let budget = super::budgets::headline(tx, actor, project_id, today).await?;
+    let synced_from_harvest = !crate::importers::harvest::mirror::mirrored_ids(
+        tx,
+        actor.org_id(),
+        crate::models::harvest_mirror::MirrorEntity::Project,
+        &[project_id],
+    )
+    .await?
+    .is_empty();
     Ok(ProjectDetailView {
+        synced_from_harvest,
         requester,
         project,
         client_id: context.client_id,

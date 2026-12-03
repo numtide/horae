@@ -274,6 +274,10 @@ pub struct MirrorStatus {
     pub rate_limit_wait_until: Option<DateTime<Utc>>,
     pub clock_skew_secs: Option<i64>,
     pub differences: Vec<MirrorDifference>,
+    /// Whether this server runs the mirror (`HORAE_HARVEST_MIRROR`). Off with
+    /// the mirror on, passes wait and records stay read only.
+    #[serde(default)]
+    pub server_switch: bool,
     /// The last pass found the connected Harvest user not an administrator:
     /// memberships and rates may be incomplete.
     pub limited_access: bool,

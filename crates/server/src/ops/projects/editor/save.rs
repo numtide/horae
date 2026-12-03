@@ -46,6 +46,13 @@ pub async fn save(
     }
     let (org_id, actor_id) = (actor.org_id(), actor.id());
     authorize_write(tx, actor, request.project_id).await?;
+    crate::ops::harvest_mirror::guard(
+        tx,
+        actor,
+        crate::models::harvest_mirror::MirrorEntity::Project,
+        Some(request.project_id),
+    )
+    .await?;
     // `None` binds to no one, which an edit may not do.
     let changed_session =
         || OpError::conflict(SESSION_CHANGED).with_reason(PROJECT_EDITOR_SESSION_CHANGED);

@@ -10,6 +10,7 @@ use crate::components::menu::{Menu, MenuDivider, MenuItem, RowActions};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading, NoAccess};
 use crate::components::session::use_session;
+use crate::components::synced::{SyncedBadge, UnavailableNew, use_mirror_read_only};
 use crate::components::toast::{ToastId, ToastSpec, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::route::Route;
@@ -185,6 +186,7 @@ pub fn ClientList(filter: ClientFilter) -> Element {
         .flatten();
     // `can_manage` reflects `ClientWriteAll`; every write rechecks it.
     let can_manage = overview.is_some_and(|overview| overview.can_manage);
+    let mirror_read_only = use_mirror_read_only();
     // The Harvest importer is for administrators; it rechecks that itself.
     let can_import = can_manage && super::is_administrator(&own.read());
     let denied = overview.is_some_and(|overview| !overview.can_read);
@@ -307,7 +309,9 @@ pub fn ClientList(filter: ClientFilter) -> Element {
         div {
             PageHeader { title: "Clients", title_id: "clients-heading",
                 actions: rsx! {
-                    if can_manage {
+                    if can_manage && mirror_read_only() {
+                        UnavailableNew { label: tr.clients_new() }
+                    } else if can_manage {
                         button {
                             id: "clients-new",
                             class: "btn btn-primary",
@@ -390,7 +394,7 @@ pub fn ClientList(filter: ClientFilter) -> Element {
                             title: "No clients yet",
                             body: "Clients group your projects and billing information.",
                             actions: rsx! {
-                                if can_manage {
+                                if can_manage && !mirror_read_only() {
                                     button { class: "btn btn-primary", onclick: move |_| { reset_form(); show_form.set(true); }, "New client" }
                                 }
                                 if can_import {
@@ -442,13 +446,18 @@ pub fn ClientList(filter: ClientFilter) -> Element {
                                                     } else {
                                                         Badge { variant: "neutral", "Archived" }
                                                     }
+                                                    if summary.synced_from_harvest {
+                                                        SyncedBadge {}
+                                                    }
                                                 }
                                                 if can_manage {
                                                     td { class: "text-right",
+                                                        if !summary.synced_from_harvest {
                                                         ClientActions { id: c.id, name: c.name.clone(), active: c.active,
                                                             restoring: restoring.read().contains(&c.id),
                                                             archive_pending: archive_pending().is_some(),
                                                             on_edit, on_archive, on_restore,
+                                                        }
                                                         }
                                                     }
                                                 }

@@ -22,6 +22,7 @@ use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{
     EmptyState, ErrorState, LOAD_FAILED, LoadError, Loading, NoAccess, is_refusal, load_pinned,
 };
+use crate::components::synced::{SyncedBadge, UnavailableNew, use_mirror_read_only};
 use crate::components::toast::{ToastId, ToastKind, ToastSpec, return_focus, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::project::ProjectOverview;
@@ -300,6 +301,7 @@ struct ListedProject {
     name_key: String,
     client_name: Option<String>,
     client_key: String,
+    synced_from_harvest: bool,
 }
 
 impl ListedProject {
@@ -359,6 +361,7 @@ impl ProjectCatalog {
                     client_key: client_name.as_deref().unwrap_or_default().to_lowercase(),
                     client_name,
                     project,
+                    synced_from_harvest: row.synced_from_harvest,
                 }
             })
             .collect();
@@ -399,7 +402,8 @@ impl ProjectCatalog {
             editable: overview
                 .projects
                 .iter()
-                .filter(|row| row.can_edit)
+                // The mirror owns a synced project: its badge says so.
+                .filter(|row| row.can_edit && !row.synced_from_harvest)
                 .map(|row| row.project.id)
                 .collect(),
             active_count: projects().filter(|p| p.active).count(),
@@ -714,6 +718,7 @@ fn ProjectListContent(
     } = aux;
 
     let tr = crate::i18n::use_tr();
+    let mirror_read_only = use_mirror_read_only();
     let navigator = use_navigator();
     let mut action_error = use_signal(|| None::<String>);
     // The project each row archive toast's Undo restores.
@@ -1082,7 +1087,9 @@ fn ProjectListContent(
             onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
             PageHeader { title: "Projects", title_id: "project-list-heading",
                 actions: rsx! {
-                    if can_create {
+                    if can_create && mirror_read_only() {
+                        UnavailableNew { label: tr.projects_new() }
+                    } else if can_create {
                         Link { to: Route::NewProject {}, class: "btn btn-primary", "New project" }
                     }
                     if can_change_status {
@@ -1221,7 +1228,7 @@ fn ProjectListContent(
                                         "Projects hold the tasks your team tracks against. Ask a manager to create your first project."
                                     },
                                     actions: rsx! {
-                                        if can_create {
+                                        if can_create && !mirror_read_only() {
                                             Link { to: Route::NewProject {}, class: "btn btn-primary", "New project" }
                                         }
                                         if can_import {
@@ -1315,6 +1322,9 @@ fn ProjectListContent(
                                                 span { class: "chip px-2 flex-none whitespace-nowrap", "{p.project_type.label()}" }
                                                 if !p.active {
                                                     span { class: "badge badge-neutral", "Inactive" }
+                                                }
+                                                if row.synced_from_harvest {
+                                                    SyncedBadge {}
                                                 }
                                               }
                                               if let Some(config) = budget_config.filter(|row| row.kind != BudgetKind::None) {
@@ -1713,18 +1723,19 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                                 "{view.project.currency}"
                             }
                             if !view.active { Badge { variant: "neutral", "Archived" } }
+                            if view.synced_from_harvest { SyncedBadge {} }
                         },
                         actions: rsx! {
                             button { id: "project-detail-refresh", r#type: "button", class: "btn btn-ghost",
                                 onclick: move |_| details.restart(), "Refresh details"
                             }
-                            if view.can_edit {
+                            if view.can_edit && !view.synced_from_harvest {
                                 Link { id: "project-detail-edit", class: "btn btn-secondary", to: Route::EditProject { id, return_to: EditReturn::detail(id) },
                                     span { class: "inline-flex", aria_hidden: "true", NavIcon { name: "pencil", class: "size-4" } }
                                     "Edit project"
                                 }
                             }
-                            if view.can_change_status {
+                            if view.can_change_status && !view.synced_from_harvest {
                                 Menu { id: "project-detail-actions", label: "Actions", align_right: true,
                                     trigger_class: "text-sm py-3 px-5", disabled: status_busy(),
                                     MenuItem {
@@ -1869,6 +1880,7 @@ mod list_tests {
                 active: true,
             }),
             can_edit: false,
+            synced_from_harvest: false,
         }
     }
 

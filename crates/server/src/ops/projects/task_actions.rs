@@ -14,9 +14,10 @@ use horae_core::permissions::catalog::Permission;
 use uuid::Uuid;
 
 use super::task_writes;
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::task::{PROJECT_WRITE_REQUIRED, TaskLinksAdded, TaskRemoval};
-use crate::ops::{Actor, Done, OpError, Tx};
+use crate::ops::{Actor, Done, OpError, Tx, harvest_mirror};
 
 const PROJECTS_REQUIRED: &str =
     "Adding a task to every project needs permission to edit all projects.";
@@ -36,6 +37,7 @@ pub async fn delete(
     task_id: Uuid,
 ) -> Result<Done<()>, OpError> {
     task_writes::authorize_write(actor, expected)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Task, Some(task_id)).await?;
     lock_projects(tx, actor.org_id(), task_id).await?;
     let task = task_writes::lock(tx, actor.org_id(), task_id).await?;
     if has_time(tx, actor.org_id(), task_id).await? {
@@ -63,15 +65,20 @@ pub async fn add_to_all_projects(
     if !actor.has(Permission::ProjectWriteAll) {
         return Err(OpError::forbidden(PROJECTS_REQUIRED).with_reason(PROJECT_WRITE_REQUIRED));
     }
+    harvest_mirror::guard(tx, actor, MirrorEntity::Task, Some(task_id)).await?;
     let org_id = actor.org_id();
     // Link writes invalidate each project's editor through its row: take the
     // projects before the task, in id order, as archiving does.
-    sqlx::query_scalar!(
+    let projects = sqlx::query_scalar!(
         "SELECT id FROM projects WHERE org_id=$1 AND active ORDER BY id FOR NO KEY UPDATE",
         org_id,
     )
     .fetch_all(&mut **tx)
     .await?;
+    // A new link changes the project, so one from Harvest refuses them all.
+    for project in projects {
+        harvest_mirror::guard(tx, actor, MirrorEntity::Project, Some(project)).await?;
+    }
     let task = task_writes::lock(tx, org_id, task_id).await?;
     if !task.active {
         return Err(OpError::conflict(ARCHIVED));
@@ -178,6 +185,10 @@ pub async fn archive_or_delete(
     let mut removal = TaskRemoval::default();
     let mut events = Vec::new();
     for (task_id, confirmed_delete) in selection {
+        // Archiving is guarded by `set_active`.
+        if confirmed_delete {
+            harvest_mirror::guard(tx, actor, MirrorEntity::Task, Some(task_id)).await?;
+        }
         lock_projects(tx, org_id, task_id).await?;
         let task = task_writes::lock(tx, org_id, task_id).await?;
         let tracked = has_time(tx, org_id, task_id).await?;

@@ -14,9 +14,10 @@ use horae_core::permissions::rates::RateEdit;
 use uuid::Uuid;
 
 use crate::models::Task;
+use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::task::TaskRateEdit;
-use crate::ops::{Actor, Done, OpError, Tx};
+use crate::ops::{Actor, Done, OpError, Tx, harvest_mirror};
 use crate::plugin::AppEvent;
 use crate::plugin::event::{ActiveTransition, active_transition, task_payload};
 
@@ -54,6 +55,7 @@ pub async fn create(
     actor.expect_requester(Some(expected), REQUESTER_CHANGED)?;
     let name = details.name()?;
     authorize(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Task, None).await?;
     let org_id = actor.org_id();
     let amount = authorize_rate(actor, &details.rate)?;
     let task = sqlx::query_as!(
@@ -89,6 +91,7 @@ pub async fn update(
     actor.expect_requester(Some(expected), REQUESTER_CHANGED)?;
     let name = details.name()?;
     authorize(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Task, Some(task_id)).await?;
     let org_id = actor.org_id();
     let amount = authorize_rate(actor, &details.rate)?;
     let preserve = matches!(details.rate, TaskRateEdit::Preserve {});
@@ -137,6 +140,7 @@ pub async fn set_active(
 ) -> Result<Done<Task>, OpError> {
     actor.expect_requester(Some(expected), REQUESTER_CHANGED)?;
     authorize(actor)?;
+    harvest_mirror::guard(tx, actor, MirrorEntity::Task, Some(task_id)).await?;
     let org_id = actor.org_id();
     if !active {
         // Link updates invalidate editors through their parent project trigger.

@@ -514,6 +514,7 @@ mod server_fns {
             zones: ["Asia/Tokyo", "Europe/Madrid", "UTC"]
                 .map(String::from)
                 .to_vec(),
+            name_synced: false,
         })
     }
 

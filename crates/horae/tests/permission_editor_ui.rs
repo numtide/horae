@@ -57,6 +57,9 @@ pub mod permission_description;
 pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 #[path = "../src/components/table.rs"]
 pub mod table;
 #[path = "../src/components/toast.rs"]
@@ -67,7 +70,7 @@ mod components {
     pub use super::{
         avatar, badge, button, confirm_dialog, controls, debounce, filter_bar, form, icons, menu,
         modal, page_header, period_nav, permission_description, screen_state, select_field,
-        session, table, toast, today,
+        session, synced, table, toast, today,
     };
 }
 pub use horae_types::{
@@ -943,6 +946,7 @@ fn directory_page(probe: &Probe) -> people_model::PeoplePage {
             }),
             can_change_active: probe.manage_people,
             can_read_rates: probe.view_rates,
+            synced_from_harvest: false,
         }],
     }
 }
@@ -2382,6 +2386,15 @@ async fn switching_accounts_or_workspaces_does_not_load_or_erase_the_original_re
 
 mod server_fns {
     use super::*;
+
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
 
     pub async fn load_person_rates(
         _person_id: Uuid,

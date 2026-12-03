@@ -50,7 +50,7 @@ pub(super) async fn check(pool: &PgPool, api: &Api) {
     .unwrap();
     let expected = json!({
         "requester":{"org_id":ids.org_id,"user_id":ids.user_id},
-        "people":[{"id":target,"name":"Test User","email":format!("{target}@test.com"),"active":true,"profile":null,"week":null,"can_change_active":false,"can_read_rates":false}]
+        "people":[{"id":target,"name":"Test User","email":format!("{target}@test.com"),"active":true,"profile":null,"week":null,"can_change_active":false,"can_read_rates":false,"synced_from_harvest":false}]
     });
     assert_eq!(
         api.json("list_people", request.clone(), &cookie).await,

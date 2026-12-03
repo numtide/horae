@@ -147,7 +147,11 @@ pub async fn page(
         r#"SELECT t.id,t.name,t.billable_default,t.is_default,t.active,
                 CASE WHEN $2 THEN t.default_rate_cents END AS default_rate_cents,
                 EXISTS(SELECT 1 FROM time_entries te
-                       WHERE te.task_id=t.id AND te.org_id=t.org_id) AS "has_time!"
+                       WHERE te.task_id=t.id AND te.org_id=t.org_id) AS "has_time!",
+                EXISTS (SELECT 1 FROM harvest_import_map hm
+                          JOIN harvest_mirrors mirror ON mirror.org_id=hm.org_id AND mirror.state<>'off'
+                         WHERE hm.org_id=t.org_id AND hm.harvest_entity_type='task' AND hm.horae_id=t.id)
+                  AS "synced_from_harvest!"
          FROM tasks t
          WHERE t.org_id=$1
          ORDER BY NOT t.is_default,lower(t.name),t.name,t.id"#,

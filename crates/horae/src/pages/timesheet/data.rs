@@ -147,6 +147,7 @@ mod tests {
             sort_order: 0,
             state: horae_core::types::EntryState::Open,
             created_at: chrono::Utc::now(),
+            synced_from_harvest: false,
         }
     }
 

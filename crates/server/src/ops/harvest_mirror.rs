@@ -250,6 +250,24 @@ pub async fn set_interval(
     Ok(Done::new(read(tx, org_id).await?))
 }
 
+/// The read-only guard ([`mirror::guard`]) in the actor's organization, for
+/// the operations that change a record of a mirrored kind.
+pub(crate) async fn guard(
+    tx: &mut Tx,
+    actor: &Actor,
+    entity: MirrorEntity,
+    record: Option<Uuid>,
+) -> Result<(), OpError> {
+    mirror::guard(tx, actor.org_id(), entity, record).await
+}
+
+/// Whether new clients, projects, tasks, people, time entries and invoices
+/// are refused because the mirror is on or paused, for any signed-in person:
+/// the screens explain it next to the actions it disables.
+pub async fn read_only(tx: &mut Tx, actor: &Actor) -> Result<bool, OpError> {
+    Ok(mirror::mirrored(tx, actor.org_id()).await?)
+}
+
 pub async fn status(tx: &mut Tx, actor: &Actor) -> Result<MirrorStatus, OpError> {
     actor.require_administrator()?;
     read(tx, actor.org_id()).await
@@ -289,6 +307,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             rate_limit_wait_until: None,
             clock_skew_secs: None,
             differences: Vec::new(),
+            server_switch: false,
             limited_access: false,
             replay_cap_reached_at: None,
         });
@@ -427,11 +446,15 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         rate_limit_wait_until: account.and_then(horae_harvest::http::limiter::wait_until),
         clock_skew_secs: account.and_then(horae_harvest::http::limiter::clock_skew_secs),
         differences,
+        // The adapters know the server's configuration.
+        server_switch: false,
         limited_access,
         replay_cap_reached_at,
     })
 }
 
+#[cfg(test)]
+mod read_only_tests;
 #[cfg(test)]
 mod tests;
 

@@ -108,6 +108,7 @@ fn amounts(sums: &[CurrencyAmount]) -> String {
 #[component]
 pub(super) fn InvoiceListContent(filter: InvoiceFilter) -> Element {
     let tr = use_tr();
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let storage = use_context::<RecoveryStorage>();
     let navigator = use_navigator();
     let session = crate::components::session::use_session();
@@ -148,7 +149,9 @@ pub(super) fn InvoiceListContent(filter: InvoiceFilter) -> Element {
                             SettingsItem {}
                         }
                     }
-                    if prepares && storage.ready() {
+                    if prepares && mirror_read_only() {
+                        crate::components::synced::UnavailableNew { label: tr.invoices_new() }
+                    } else if prepares && storage.ready() {
                         Link { id: "invoices-new", to: Route::NewInvoice {}, class: "btn btn-primary", {tr.invoices_new()} }
                     }
                 },

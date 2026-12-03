@@ -87,15 +87,15 @@ ______________________________________________________________________
 
 ## Phase 6: PR 6, read only, marking, status page and CLI (US3, US4)
 
-- [ ] T046 [US3] Tests first in `horae-server`: every guarded operation (contracts/mirror.md, Read-only refusal) refuses a mirrored record and a new record of a mirrored kind with `harvest_mirror_read_only`; permissions, tokens and settings stay editable; with the mirror off nothing is refused
-- [ ] T047 [P] [US3] Tests first in `horae-api` and `horae-harvest-api`: the refusal's mapping on `/api/v1` (409 problem) and `/harvest/v2` (422)
-- [ ] T048 [US3] `mirror::guard` (research R-7) and its calls in the operations under `ops/{clients,projects,people,time,invoices}`; `OpError::Conflict` code mapping in the server functions, `/api/v1` and `/harvest/v2`
-- [ ] T049 [US3] `synced_from_harvest` on the read DTOs in `crates/types`; the badge and disabled actions on time entries, timesheet rows, projects, clients, tasks, people and invoices; strings in `horae.ftl`; `dioxus-lint` ratchet
-- [ ] T050 [US4] Tests first: `harvest_mirror_status` figures against seeded jobs; non-administrators refused on every mirror function
-- [ ] T051 [US4] Server functions of contracts/mirror.md in `crates/horae/src/server_fns/importers/mirror.rs`
-- [ ] T052 [US4] Status page in `crates/horae/src/pages/importers/mirror.rs` (contracts/mirror.md, Status page), with the clock skew warning and rate-limit wait; strings in `horae.ftl`
-- [ ] T053 [US4] CLI `horae mirror status|enable|pause|resume|run|interval` and `horae jobs list --kind` (contracts/cli.md) in `crates/horae/src/cli/mirror.rs`, with tests in `crates/horae/tests/cli_imports.rs` style; document the commands and `HORAE_HARVEST_MIRROR` in AGENTS.md
-- [ ] T054 [US4] Browser script for the status page (pause, resume, start a pass) under `crates/horae/tests/browser/`
+- [x] T046 [US3] Tests first in `horae-server`: every guarded operation (contracts/mirror.md, Read-only refusal) refuses a mirrored record and a new record of a mirrored kind with `harvest_mirror_read_only`; permissions, tokens and settings stay editable; with the mirror off nothing is refused
+- [x] T047 [P] [US3] Tests first in `horae-api` and `horae-harvest-api`: the refusal's mapping on `/api/v1` (409 problem) and `/harvest/v2` (422)
+- [x] T048 [US3] `mirror::guard` (research R-7) and its calls in the operations under `ops/{clients,projects,people,time,invoices}`; `OpError::Conflict` code mapping in the server functions, `/api/v1` and `/harvest/v2`
+- [x] T049 [US3] `synced_from_harvest` on the read DTOs in `crates/types`; the badge and disabled actions on time entries, timesheet rows, projects, clients, tasks, people and invoices; strings in `horae.ftl`; `dioxus-lint` ratchet
+- [x] T050 [US4] Tests first: `harvest_mirror_status` figures against seeded jobs; non-administrators refused on every mirror function
+- [x] T051 [US4] Server functions of contracts/mirror.md in `crates/horae/src/server_fns/importers/mirror.rs`
+- [x] T052 [US4] Status page in `crates/horae/src/pages/importers/mirror.rs` (contracts/mirror.md, Status page; built as a panel of the Harvest importer page, `pages/importers/harvest/mirror.rs`), with the clock skew warning and rate-limit wait; strings in `horae.ftl`
+- [x] T053 [US4] CLI `horae mirror status|enable|pause|resume|run|interval` and `horae jobs list --kind` (contracts/cli.md) in `crates/horae/src/cli/imports/mirror.rs`, with tests in `crates/horae/tests/cli_imports.rs` style; document the commands and `HORAE_HARVEST_MIRROR` in AGENTS.md
+- [x] T054 [US4] Browser script for the status page (pause, resume, start a pass) under `crates/horae/tests/browser/`
 
 **Checkpoint**: US2, US3, US4 and US6 acceptance scenarios pass.
 

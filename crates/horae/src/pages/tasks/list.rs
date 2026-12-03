@@ -3,6 +3,7 @@ use crate::components::controls::Checkbox;
 use crate::components::filter_bar::{FilterBar, SearchField};
 use crate::components::menu::{Menu, MenuItem};
 use crate::components::screen_state::{EmptyState, LoadError};
+use crate::components::synced::SyncedBadge;
 use crate::components::table::{BulkBar, DataTable, TableMessage, TableSkeleton};
 
 /// The catalog under the page header: the filters, the list for the chosen
@@ -227,7 +228,11 @@ fn TaskGroup(
             tr.tasks_group_other_hint(),
         )
     };
-    let ids: Vec<Uuid> = rows.iter().map(|task| task.id).collect();
+    let ids: Vec<Uuid> = rows
+        .iter()
+        .filter(|task| !task.synced_from_harvest)
+        .map(|task| task.id)
+        .collect();
     let chosen = ids.iter().filter(|id| selected.read().contains(id)).count();
     let all = chosen == ids.len();
     let toggle_all = use_callback(move |_: MouseEvent| {
@@ -292,10 +297,11 @@ fn TaskRow(
             picked.insert(id);
         }
     });
+    let synced = task.synced_from_harvest;
     rsx! {
         tr { class: if checked { "selected" },
             td {
-                if flags.can_edit {
+                if flags.can_edit && !synced {
                     div { class: "flex items-center gap-3",
                         Checkbox { id: "task-select-{id}", checked, compact: true, label: String::new(),
                             labelledby: format!("task-name-{id}"), onclick: toggle }
@@ -304,13 +310,20 @@ fn TaskRow(
                 } else {
                     "{task.name}"
                 }
+                if synced {
+                    span { class: "ml-2", SyncedBadge {} }
+                }
             }
             td { if task.billable_default { {tr.tasks_yes()} } else { {tr.tasks_no()} } }
             if flags.can_read_rates {
                 td { class: "text-mono text-sm whitespace-nowrap", {rate_label(tr, task.default_rate_cents)} }
             }
             if flags.can_edit {
-                td { class: "text-right", actions::TaskActions { task: task.clone(), can_add_to_projects: flags.can_add_to_projects, on_row } }
+                td { class: "text-right",
+                    if !synced {
+                        actions::TaskActions { task: task.clone(), can_add_to_projects: flags.can_add_to_projects, on_row }
+                    }
+                }
             }
         }
     }
@@ -339,14 +352,20 @@ fn ArchivedTable(
                 tbody {
                     for task in rows {
                         tr { key: "{task.id}",
-                            td { "{task.name}" }
+                            td { "{task.name}"
+                                if task.synced_from_harvest {
+                                    span { class: "ml-2", SyncedBadge {} }
+                                }
+                            }
                             td { if task.billable_default { {tr.tasks_yes()} } else { {tr.tasks_no()} } }
                             if flags.can_read_rates {
                                 td { class: "text-mono text-sm whitespace-nowrap", {rate_label(tr, task.default_rate_cents)} }
                             }
                             if flags.can_edit {
                                 td { class: "text-right",
-                                    RestoreButton { task: task.clone(), restoring, on_restore }
+                                    if !task.synced_from_harvest {
+                                        RestoreButton { task: task.clone(), restoring, on_restore }
+                                    }
                                 }
                             }
                         }

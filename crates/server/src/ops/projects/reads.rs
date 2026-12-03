@@ -93,7 +93,11 @@ async fn project_rows(
                 p.active, p.created_at as "created_at: chrono::DateTime<chrono::Utc>",
                 CASE WHEN $4 THEN c.name END AS client_name,
                 CASE WHEN $4 THEN c.active END AS client_active,
-                ($4 AND ($11 OR ($12 AND management.id IS NOT NULL))) AS "can_edit!"
+                ($4 AND ($11 OR ($12 AND management.id IS NOT NULL))) AS "can_edit!",
+                EXISTS (SELECT 1 FROM harvest_import_map hm
+                          JOIN harvest_mirrors mirror ON mirror.org_id = hm.org_id AND mirror.state <> 'off'
+                         WHERE hm.org_id = p.org_id AND hm.harvest_entity_type = 'project'
+                           AND hm.horae_id = p.id) AS "synced_from_harvest!"
          FROM projects p
          JOIN clients c ON c.id = p.client_id AND c.org_id = p.org_id
          LEFT JOIN project_management_assignments management ON management.org_id = p.org_id
@@ -136,6 +140,7 @@ async fn project_rows(
                 _ => None,
             },
             can_edit: row.can_edit,
+            synced_from_harvest: row.synced_from_harvest,
             project: Project {
                 id: row.id,
                 org_id: row.org_id,

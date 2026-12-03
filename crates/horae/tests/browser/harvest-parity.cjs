@@ -73,6 +73,10 @@ const job = status => ({
       schedule = { enabled: body.enabled, local_time: body.local_time, next_due_at: null };
       return reply(schedule);
     }
+    // The mirror's reads reach the server, whose mirror is off, so its panel stays hidden.
+    if (pathname === '/api/harvest/mirror/read-only' || pathname === '/api/import/harvest/mirror/status') {
+      return route.continue();
+    }
     errors.push(`Unrecognized importer request was blocked: ${pathname}`);
     return route.abort('failed');
   });

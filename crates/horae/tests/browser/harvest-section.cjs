@@ -88,6 +88,10 @@ const user = email => ({ id: '019956ed-0000-7000-8000-0000000000a0', email, name
         unavailable: [],
       });
     }
+    // The mirror's reads reach the server, whose mirror is off, so its panel stays hidden.
+    if (pathname === '/api/harvest/mirror/read-only' || pathname === '/api/import/harvest/mirror/status') {
+      return route.continue();
+    }
     errors.push(`Unrecognized importer request was blocked: ${pathname}`);
     return route.abort('failed');
   });
