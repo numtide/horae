@@ -1,7 +1,7 @@
 //! Read only while mirrored (FR-020, research R-7): the shared operations
-//! call [`guard`] before they change a record of a mirrored kind, so no
-//! surface can skip it. The pass writes through the importer, which never
-//! calls it.
+//! ask `ops::upstream::gate` before they change a record of a mirrored kind,
+//! so no surface can skip it, and Harvest's answer ([`super::upstream`]) is
+//! this guard. The pass writes through the importer, which never asks.
 
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -12,7 +12,8 @@ use crate::ops::OpError;
 /// The refusal's stable reason, which the adapters map (contracts/mirror.md).
 pub const READ_ONLY: &str = "harvest_mirror_read_only";
 
-const MESSAGE: &str = "Synced from Harvest: edit this in Harvest while the mirror is on.";
+pub(super) const MESSAGE: &str =
+    "Synced from Harvest: edit this in Harvest while the mirror is on.";
 
 /// Refuses while the organization's mirror is on or paused (only turning it
 /// off hands the records back, FR-023): `record` names an existing record,
@@ -26,7 +27,21 @@ pub async fn guard(
     entity: MirrorEntity,
     record: Option<Uuid>,
 ) -> Result<(), OpError> {
-    let refused = sqlx::query_scalar!(
+    if refuses(conn, org_id, entity, record).await? {
+        Err(refusal())
+    } else {
+        Ok(())
+    }
+}
+
+/// Whether [`guard`] refuses `record`: the question without the error.
+pub(super) async fn refuses(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    entity: MirrorEntity,
+    record: Option<Uuid>,
+) -> Result<bool, OpError> {
+    Ok(sqlx::query_scalar!(
         r#"SELECT EXISTS(SELECT 1 FROM harvest_mirrors WHERE org_id = $1 AND state <> 'off')
               AND NOT COALESCE(current_setting('horae.replay', true) = txid_current()::text, false)
               AND ($3::uuid IS NULL OR EXISTS(
@@ -38,8 +53,7 @@ pub async fn guard(
         record,
     )
     .fetch_one(conn)
-    .await?;
-    if refused { Err(refusal()) } else { Ok(()) }
+    .await?)
 }
 
 /// Marks the open transaction as a replay of the shadow operations, which

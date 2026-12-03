@@ -32,7 +32,7 @@ pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
     let mut read = crate::ops::begin_read(&state.db, caller)
         .await
         .map_err(op_error)?;
-    let result = crate::ops::harvest_mirror::read_only(&mut read.tx, &read.actor).await;
+    let result = crate::ops::upstream::refuses_new(&mut read.tx, &read.actor).await;
     read.finish(result).await.map_err(op_error)
 }
 

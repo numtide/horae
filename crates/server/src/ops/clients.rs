@@ -6,13 +6,12 @@ use horae_core::client::{optional_text, parse_default_rate, validate_profile};
 use horae_core::permissions::catalog::Permission;
 use uuid::Uuid;
 
-use super::{Actor, Done, OpError, Tx, harvest_mirror};
-use crate::importers::harvest::mirror;
+use super::upstream::{self, Entity};
+use super::{Actor, Done, OpError, Tx};
 use crate::models::client::{
     ClientBilling, ClientDetailView, ClientDetails, ClientOverview, ClientProfile,
     ClientProfileEdit, ClientRateChange, ClientSummary,
 };
-use crate::models::harvest_mirror::MirrorEntity;
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::{Client, Invoice};
 use crate::plugin::AppEvent;
@@ -97,7 +96,9 @@ pub async fn create(
     default_rate: &str,
 ) -> Result<Done<ClientDetails>, OpError> {
     authorize_write(actor)?;
-    harvest_mirror::guard(tx, actor, MirrorEntity::Client, None).await?;
+    upstream::gate(tx, actor, Entity::Client, None)
+        .await?
+        .require()?;
     validate(profile)?;
     let rate = parse_rate(default_rate)?;
     if rate.is_some() {
@@ -140,7 +141,9 @@ pub async fn update(
     edit: &ClientProfileEdit,
 ) -> Result<Done<ClientDetails>, OpError> {
     authorize_write(actor)?;
-    harvest_mirror::guard(tx, actor, MirrorEntity::Client, Some(client_id)).await?;
+    upstream::gate(tx, actor, Entity::Client, Some(client_id))
+        .await?
+        .require()?;
     let profile = &edit.profile;
     validate(profile)?;
     let replacement = match &edit.rate_change {
@@ -236,7 +239,9 @@ pub async fn set_active(
     active: bool,
 ) -> Result<Done<Client>, OpError> {
     authorize_write(actor)?;
-    harvest_mirror::guard(tx, actor, MirrorEntity::Client, Some(client_id)).await?;
+    upstream::gate(tx, actor, Entity::Client, Some(client_id))
+        .await?
+        .require()?;
     let org_id = actor.org_id();
     let before = lock(tx, org_id, client_id).await?;
     // Project writers share-lock this client before making a project active, so
@@ -350,10 +355,9 @@ pub async fn detail_view(
 ) -> Result<ClientDetailView, OpError> {
     let requester = actor.expect_requester(expected, REQUESTER_CHANGED)?;
     let details = details(tx, actor, client_id).await?;
-    let synced_from_harvest =
-        !mirror::mirrored_ids(tx, actor.org_id(), MirrorEntity::Client, &[client_id])
-            .await?
-            .is_empty();
+    let synced_from_harvest = upstream::gate(tx, actor, Entity::Client, Some(client_id))
+        .await?
+        .is_read_only();
     Ok(ClientDetailView {
         requester,
         can_manage: actor.has(Permission::ClientWriteAll),

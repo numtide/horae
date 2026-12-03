@@ -160,6 +160,10 @@ pub async fn add_person(pool: &PgPool, ids: &SeedIds, profile: BuiltInProfile) -
 /// columns every schema version has, so tests that migrate from an older
 /// schema can use it too.
 pub async fn seed_tenant(pool: &PgPool) -> SeedIds {
+    // As the binary does at startup, so the operations meet the mirror's guard.
+    crate::ops::upstream::register(std::sync::Arc::new(
+        crate::importers::harvest::mirror::HarvestMirror,
+    ));
     let org_id = Uuid::now_v7();
     sqlx::query!(
         "INSERT INTO organizations (id, name) VALUES ($1, 'Test Org')",

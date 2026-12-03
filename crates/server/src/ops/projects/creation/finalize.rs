@@ -29,13 +29,9 @@ pub async fn finalize(
     email_available: bool,
 ) -> Result<Done<Uuid>, OpError> {
     let private = require_creator(actor)?;
-    crate::ops::harvest_mirror::guard(
-        tx,
-        actor,
-        crate::models::harvest_mirror::MirrorEntity::Project,
-        None,
-    )
-    .await?;
+    crate::ops::upstream::gate(tx, actor, crate::ops::upstream::Entity::Project, None)
+        .await?
+        .require()?;
     let (org_id, actor_id) = (actor.org_id(), actor.id());
     let draft = sqlx::query!(
         "SELECT revision, completed_project_id, discarded_at FROM project_drafts

@@ -46,13 +46,14 @@ pub async fn save(
     }
     let (org_id, actor_id) = (actor.org_id(), actor.id());
     authorize_write(tx, actor, request.project_id).await?;
-    crate::ops::harvest_mirror::guard(
+    crate::ops::upstream::gate(
         tx,
         actor,
-        crate::models::harvest_mirror::MirrorEntity::Project,
+        crate::ops::upstream::Entity::Project,
         Some(request.project_id),
     )
-    .await?;
+    .await?
+    .require()?;
     // `None` binds to no one, which an edit may not do.
     let changed_session =
         || OpError::conflict(SESSION_CHANGED).with_reason(PROJECT_EDITOR_SESSION_CHANGED);
@@ -359,7 +360,7 @@ pub async fn save(
         save_tags(tx, org_id, request.project_id, &parsed.tags).await?;
         team_events = super::associations::save(
             tx,
-            org_id,
+            actor,
             &before,
             form,
             may_write_costs,

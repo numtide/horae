@@ -377,13 +377,9 @@ pub async fn set_status(
     target: InvoiceStatus,
 ) -> Result<Done<Invoice>, OpError> {
     authorize_write(actor)?;
-    super::harvest_mirror::guard(
-        tx,
-        actor,
-        crate::models::harvest_mirror::MirrorEntity::Invoice,
-        Some(id),
-    )
-    .await?;
+    super::upstream::gate(tx, actor, super::upstream::Entity::Invoice, Some(id))
+        .await?
+        .require()?;
     let org_id = actor.org_id();
     balances::lock_invoices(tx, org_id).await?;
 
@@ -436,13 +432,9 @@ pub async fn set_status(
             .fetch_all(&mut **tx)
             .await?;
         for entry in billed {
-            super::harvest_mirror::guard(
-                tx,
-                actor,
-                crate::models::harvest_mirror::MirrorEntity::TimeEntry,
-                Some(entry),
-            )
-            .await?;
+            super::upstream::gate(tx, actor, super::upstream::Entity::TimeEntry, Some(entry))
+                .await?
+                .require()?;
         }
         sqlx::query!(
             r#"UPDATE time_entries

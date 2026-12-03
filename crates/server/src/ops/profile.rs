@@ -92,13 +92,9 @@ pub async fn update(
         .fetch_one(&mut **tx)
         .await?;
     if current != name {
-        super::harvest_mirror::guard(
-            tx,
-            actor,
-            crate::models::harvest_mirror::MirrorEntity::Person,
-            Some(actor.id()),
-        )
-        .await?;
+        super::upstream::gate(tx, actor, super::upstream::Entity::Person, Some(actor.id()))
+            .await?
+            .require()?;
     }
     crate::timezone::replan_for_person_zone(tx, actor.id(), timezone).await?;
     sqlx::query!(
