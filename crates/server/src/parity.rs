@@ -403,8 +403,6 @@ pub(crate) struct Line {
     pub uninvoiced: bool,
     /// The entry's line amount, as the reports and the uninvoiced view sum it.
     pub cents: i64,
-    /// On a project Harvest bills a fixed fee for.
-    pub fixed_fee: bool,
 }
 
 /// Harvest ids and Horae ids, both ways, from the import's provenance.
@@ -469,9 +467,9 @@ pub(crate) struct Scope {
     /// before and after the change: only those aggregates are stale.
     pub touched: Touched,
     /// Harvest projects with a fixed fee. The reports are read without
-    /// fixed fees, so Harvest leaves their time out of its amounts, and the
-    /// importer does not carry the fee, so Horae prices the time hourly:
-    /// their share of an amount is compared apart.
+    /// fixed fees, so Harvest counts their time's hours but no amount, and
+    /// leaves it out of the uninvoiced report, as Horae does for a
+    /// fixed-fee project.
     pub fixed_fee: BTreeSet<i64>,
     pub approvals: bool,
     /// The account's invoices feature: off, there are no invoices or invoice

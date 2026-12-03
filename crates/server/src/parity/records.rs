@@ -327,6 +327,8 @@ async fn projects(
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
+        // A non-billable project is never fixed fee in Horae.
+        let fixed_fee = billing::project_type(project) == "fixed_fee";
         // How Harvest bills the project, as the importer carries it (#499).
         let billing = ProjectBilling::of(
             project.bill_by.as_deref(),
@@ -359,6 +361,24 @@ async fn projects(
                 project.is_billable.to_string(),
                 (row.project_type != "non_billable").to_string(),
             ),
+            (
+                "fixed_fee",
+                fixed_fee.to_string(),
+                (row.project_type == "fixed_fee").to_string(),
+            ),
+            (
+                "fee",
+                money(
+                    fixed_fee
+                        .then(|| project.fee.as_ref().and_then(cents))
+                        .flatten(),
+                ),
+                money(
+                    (row.project_type == "fixed_fee")
+                        .then_some(row.fee_amount_cents)
+                        .flatten(),
+                ),
+            ),
         ];
         if let Some(billing) = billing {
             fields.push((
@@ -375,27 +395,6 @@ async fn projects(
             .then(|| project.budget.as_ref().and_then(minutes))
             .flatten();
         let not_imported = [
-            (
-                diff_fields([(
-                    "fixed_fee",
-                    project.is_fixed_fee.to_string(),
-                    (row.project_type == "fixed_fee").to_string(),
-                )]),
-                true,
-            ),
-            (
-                diff_fields([(
-                    "fee",
-                    money(
-                        project
-                            .is_fixed_fee
-                            .then(|| project.fee.as_ref().and_then(cents))
-                            .flatten(),
-                    ),
-                    money(row.fee_amount_cents),
-                )]),
-                true,
-            ),
             (
                 diff_fields([
                     (
@@ -991,7 +990,9 @@ async fn time_entries(
                 opt(row.harvest_invoice_id),
             ));
         }
-        if entry.billable {
+        // A fixed-fee project bills its fee, not its time: Harvest keeps an
+        // hourly rate on the entry that nothing prices, Horae none.
+        if entry.billable && !scope.fixed_fee.contains(&entry.project.id) {
             let bill_by = bill_by.get(&entry.project.id).copied().flatten();
             let horae = horae_rate(row.rate_cents, harvest_rate.is_none(), bill_by);
             fields.push(("rate", money(harvest_rate), horae));
@@ -1047,7 +1048,6 @@ async fn time_entries(
             billable: row.report_billable,
             uninvoiced: row.uninvoiced,
             cents: row.cents,
-            fixed_fee: project.is_some_and(|project| scope.fixed_fee.contains(&project)),
         });
     }
     // An entry Harvest no longer lists is extra in Horae: without the mirror

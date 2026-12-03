@@ -309,18 +309,6 @@ impl EntrySums {
         }
     }
 
-    /// These sums without `part`'s amounts at all, for a share Harvest's
-    /// amount leaves out.
-    pub fn without_amounts(&self, part: &EntrySums) -> EntrySums {
-        EntrySums {
-            exact_amount: self.exact_amount - part.exact_amount,
-            amount_per_entry: self.amount_per_entry - part.amount_per_entry,
-            amount_of_lines: self.amount_of_lines - part.amount_of_lines,
-            invalid: self.invalid || part.invalid,
-            ..*self
-        }
-    }
-
     /// A billable entry's amount at `rate_cents` an hour, in `currency`.
     pub fn add_amount(&mut self, hours: &str, rate_cents: i64, currency: &str) {
         let Some(scaled) = scaled_hours(hours) else {

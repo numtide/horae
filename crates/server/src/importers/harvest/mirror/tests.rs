@@ -1646,6 +1646,51 @@ async fn a_project_harvest_stops_billing_becomes_non_billable(pool: PgPool) {
     assert_eq!(billing(&pool, &org).await.3, 0);
 }
 
+/// A project Harvest turns fixed fee becomes one with Harvest's fee, prices
+/// its time at nothing, follows a new fee, and goes back to hourly when
+/// Harvest drops the fee.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_project_follows_harvest_fixed_fee(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let fee = || async {
+        let row = sqlx::query!(
+            r#"SELECT p.project_type::text AS "project_type!", ps.fee_mode, ps.fee_amount_cents
+                 FROM projects p JOIN project_settings ps ON ps.project_id = p.id
+                WHERE p.org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (row.project_type, row.fee_mode, row.fee_amount_cents)
+    };
+    let put = |fixed: bool, fee: i64| {
+        harvest.lock().unwrap().put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"bill_by":"Tasks","is_fixed_fee":fixed,"fee":fee,"updated_at":at(Utc::now())}));
+    };
+    put(true, 1000);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(
+        fee().await,
+        ("fixed_fee".into(), Some("single".into()), Some(100_000))
+    );
+    assert_eq!(billing(&pool, &org).await.3, 0);
+
+    put(true, 1200);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(fee().await.2, Some(120_000));
+
+    put(false, 1200);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(fee().await.0, "time_and_materials");
+    assert_eq!(billing(&pool, &org).await.3, 15_000);
+}
+
 /// On a project billed by person, an assignment that uses the default rates
 /// carries the person's rate, and follows it when only the person changes.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

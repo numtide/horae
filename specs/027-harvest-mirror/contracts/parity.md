@@ -26,7 +26,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | --- | --- | --- | --- | --- |
 | records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; on a person the import created, also timezone (Harvest's Rails zone name as the IANA zone the importer stores), default rate and cost rate (D-024); an account it matched keeps its own, so there those three are listed as not imported |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
-| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, billable (against the `non_billable` type), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: fixed fee, fee, budget kind, budget hours |
+| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, billable (against the `non_billable` type), fixed fee (a billable project with `is_fixed_fee`, against the `fixed_fee` type) and fee (Horae's only on a `fixed_fee` project), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: budget kind, budget hours |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
 | records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; project manager (active and flagged, against a designation) where the import created both the project and the person; not imported yet: budget, and the project manager elsewhere |
@@ -99,11 +99,16 @@ rate is a difference on the membership, on its entries and on their totals.
 
 ### Fixed-fee projects
 
-The reports are read with `include_fixed_fee=false`, so Harvest's amounts leave out the time of
-projects with `is_fixed_fee`. The importer does not carry the fee yet, so Horae prices that time
-hourly. In an aggregate that includes such entries, their share is taken out of Horae's side (its
-lines) and of the expected sums, and the rest is compared under the normal rules: the aggregate is
-`not_imported` only when the rest agrees. Hours are compared as usual.
+The importer carries `is_fixed_fee` and `fee` (`billing::apply_fee`): a fixed-fee project is a
+Horae `fixed_fee` project with a single fee of Harvest's amount, and Horae prices its time at
+nothing, as Harvest's reports read with `include_fixed_fee=false` do. The time reports count the
+time's hours and billable hours and no amount; the uninvoiced report leaves the time out, hours and
+all, as Horae's uninvoiced view does. The expected sums follow that definition, so these projects
+need no rule of their own: a project the import did not make fixed fee prices its time hourly, and
+every total it is in is `different`.
+
+The fee itself is not compared in the totals layer: Harvest's reports leave it out, and Horae's
+uninvoiced view lists fees due apart from time (`fees`), which the uninvoiced layer does not read.
 
 ## Classes and rules
 
@@ -130,8 +135,8 @@ lines) and of the expected sums, and the rest is compared under the normal rules
   - `not_imported`: a record that differs only in fields the importer does not carry yet. Counted
     per record, stored as one finding per entity and field with the number of records, and listed
     in the run's `not_imported` summary with whether the field can change an amount. Amounts it
-    changes still show in the totals layer, where this rule applies only to the share of
-    fixed-fee projects (above) and to entries with negative hours. The importer refuses those
+    changes still show in the totals layer, where this rule applies only to entries with
+    negative hours. The importer refuses those
     entries, so each is counted here under the field `negative_hours` instead of
     `missing_in_horae`, and in an aggregate they are counted on Harvest's side only: one they
     explain is `not_imported`;

@@ -197,16 +197,19 @@ impl World {
         cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap()).unwrap()
     }
 
+    /// Whether the entry is on a fixed-fee project.
+    fn fixed_fee(&self, entry: &Value) -> bool {
+        let project = &entry["project"]["id"];
+        self.projects
+            .iter()
+            .any(|p| &p["id"] == project && p["is_fixed_fee"] == json!(true))
+    }
+
     /// The rate a report prices an entry at: without `include_fixed_fee`,
     /// none on a fixed-fee project, whose time keeps its hours but leaves
     /// the amounts.
     fn report_rate(&self, entry: &Value, include_fixed_fee: bool) -> i64 {
-        let project = &entry["project"]["id"];
-        let fixed_fee = self
-            .projects
-            .iter()
-            .any(|p| &p["id"] == project && p["is_fixed_fee"] == json!(true));
-        if fixed_fee && !include_fixed_fee {
+        if self.fixed_fee(entry) && !include_fixed_fee {
             0
         } else {
             Self::rate_cents(entry)
@@ -275,7 +278,12 @@ impl World {
     fn uninvoiced(&self, from: NaiveDate, to: NaiveDate, include_fixed_fee: bool) -> Vec<Value> {
         let mut projects: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
         for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
-            if entry["billable"] != json!(true) || entry["is_billed"] == json!(true) {
+            // Without fixed fees, a fixed-fee project's time is left out,
+            // hours and all.
+            if entry["billable"] != json!(true)
+                || entry["is_billed"] == json!(true)
+                || (!include_fixed_fee && self.fixed_fee(entry))
+            {
                 continue;
             }
             let hours = Self::hundredths(entry);
@@ -987,46 +995,56 @@ async fn a_wrong_person_rate_is_a_difference(pool: PgPool) {
     }
 }
 
-/// A fixed-fee project's time leaves Harvest's report amounts (they are read
-/// without `include_fixed_fee`) while Horae prices it hourly: every total
-/// it changes is `not_imported`, nothing is left unexplained.
-#[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn fixed_fee_time_harvest_leaves_out_is_not_imported(pool: PgPool) {
-    let harness = Harness::import(pool, World::new()).await;
-    let (_, before) = harness.run(ParityMonths::Nightly).await;
-    {
-        let mut world = harness.world();
-        let project = world.projects.iter_mut().find(|p| p["id"] == 8).unwrap();
-        project["is_fixed_fee"] = json!(true);
-        project["fee"] = num("500");
-    }
-    let (_, after) = harness.run(ParityMonths::Nightly).await;
+fn fixed_fee(world: &mut World, project: i64, fee: &str) {
+    let project = world
+        .projects
+        .iter_mut()
+        .find(|p| p["id"] == project)
+        .unwrap();
+    project["is_fixed_fee"] = json!(true);
+    project["fee"] = num(fee);
+}
 
-    let open = |findings: &[ParityFinding]| {
-        findings
-            .iter()
-            .filter(|f| f.class != "known")
-            .map(|f| (f.entity.clone(), f.aggregate_key.clone()))
-            .collect::<Vec<_>>()
-    };
-    assert_eq!(
-        open(&after),
-        open(&before),
-        "{:#?}",
-        after
-            .iter()
-            .filter(|f| f.class != "known")
-            .collect::<Vec<_>>()
-    );
+/// A fixed-fee project imports with its fee, and Horae's reports and
+/// uninvoiced view then count its time as Harvest's do without fixed fees:
+/// its hours, no amount, and none of it uninvoiced. Nothing differs.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_imported_fixed_fee_project_agrees_with_harvest(pool: PgPool) {
+    let mut world = World::new();
+    fixed_fee(&mut world, 8, "500");
+    let harness = Harness::import(pool, world).await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded");
+    assert!(findings.is_empty(), "{findings:#?}");
+}
+
+/// A project Harvest turned fixed fee after the import still prices its
+/// time hourly in Horae: the project, its report amounts and the client's
+/// uninvoiced time differ, and no rule explains them.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_fee_the_import_has_not_taken_is_a_difference(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    fixed_fee(&mut harness.world(), 8, "500");
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+
+    let project = find(&findings, "project", |f| f.harvest_id == Some(8));
+    assert_eq!(class(project), ("different", None));
+    assert_eq!(field(project, "fixed_fee"), ("true", "false"));
+    assert_eq!(field(project, "fee"), ("500.00", ""));
     let month = today().format("%Y-%m").to_string();
-    let project = find(&after, "report_project", |f| {
+    let report = find(&findings, "report_project", |f| {
         f.aggregate_key
             .as_ref()
             .is_some_and(|k| k["project"] == 8 && k["month"] == month)
     });
-    assert_eq!(class(project), ("known", Some("not_imported")));
-    assert_eq!(field(project, "billable_amount"), ("0.00", "100.00"));
-    assert_eq!(project.bound.as_ref().unwrap()["fixed_fee_entries"], 1);
+    assert_eq!(class(report), ("different", None));
+    assert_eq!(field(report, "billable_amount"), ("0.00", "100.00"));
+    let uninvoiced = find(&findings, "uninvoiced", |f| {
+        f.aggregate_key
+            .as_ref()
+            .is_some_and(|k| k.get("currency").is_none())
+    });
+    assert_eq!(class(uninvoiced), ("different", None));
 }
 
 /// With the mirror on, Horae's data stands for the last pass, not the
