@@ -76,14 +76,14 @@ pub async fn view_on(
     .await?;
     let can_open_client = crate::ops::clients::reads_catalog(actor);
     let budget = super::budgets::headline(tx, actor, project_id, today).await?;
-    let synced_from_harvest = !crate::importers::harvest::mirror::mirrored_ids(
+    let synced_from_harvest = crate::ops::upstream::gate(
         tx,
-        actor.org_id(),
-        crate::models::harvest_mirror::MirrorEntity::Project,
-        &[project_id],
+        actor,
+        crate::ops::upstream::Entity::Project,
+        Some(project_id),
     )
     .await?
-    .is_empty();
+    .is_read_only();
     Ok(ProjectDetailView {
         synced_from_harvest,
         requester,

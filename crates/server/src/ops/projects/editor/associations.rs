@@ -13,13 +13,14 @@ use std::collections::HashSet;
 /// to or removed from the team, to dispatch once the edit commits.
 pub async fn save(
     tx: &mut Tx,
-    org_id: Uuid,
+    actor: &Actor,
     before: &EditableProject,
     form: &ProjectForm,
     may_write_costs: bool,
     may_write_tasks: bool,
     unchanged: &[ProtectedProjectField],
 ) -> Result<Vec<AppEvent>, OpError> {
+    let org_id = actor.org_id();
     let org_currency = sqlx::query_scalar!(
         "SELECT default_currency FROM organizations WHERE id=$1",
         org_id
@@ -55,7 +56,7 @@ pub async fn save(
             save_member_budget(tx, org_id, before.id, member, form.budget_mode).await?;
         }
     }
-    save_tasks(tx, org_id, before, form, may_write_tasks, unchanged).await?;
+    save_tasks(tx, actor, before, form, may_write_tasks, unchanged).await?;
     // Remove access links before assignments; retained links must never depend
     // on cascading deletion of a still-used teammate.
     for member in &before.form.team {
@@ -263,12 +264,13 @@ async fn save_member_budget(
 
 async fn save_tasks(
     tx: &mut Tx,
-    org_id: Uuid,
+    actor: &Actor,
     before: &EditableProject,
     form: &ProjectForm,
     may_write_tasks: bool,
     unchanged: &[ProtectedProjectField],
 ) -> Result<(), OpError> {
+    let org_id = actor.org_id();
     let mut selected = HashSet::new();
     for task in &form.tasks {
         let task_id = match &task.source {
@@ -291,13 +293,9 @@ async fn save_tasks(
                         ));
                     }
                     // A new catalog task, which the mirror refuses like any other.
-                    crate::importers::harvest::mirror::guard(
-                        tx,
-                        org_id,
-                        crate::models::harvest_mirror::MirrorEntity::Task,
-                        None,
-                    )
-                    .await?;
+                    crate::ops::upstream::gate(tx, actor, crate::ops::upstream::Entity::Task, None)
+                        .await?
+                        .require()?;
                     let id = Uuid::now_v7();
                     sqlx::query!(
                         "INSERT INTO tasks (id,org_id,name,billable_default) VALUES ($1,$2,$3,$4)",

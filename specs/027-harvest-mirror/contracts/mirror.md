@@ -131,7 +131,8 @@ edit this in Harvest while the mirror is on." Mapped as:
   stays `about:blank`, as for every other problem);
 - `/harvest/v2`: 422 with `{"message": …}`, Harvest's error shape.
 
-The guard (`importers::harvest::mirror::guard`, called through `ops::harvest_mirror::guard`)
+The guard (`importers::harvest::mirror::guard`, which the operations reach through
+`ops::upstream::gate` and Harvest's registered `HarvestMirror`)
 refuses while the mirror is on or paused: only turning it off hands the records back (FR-023). An
 existing record is refused when it has Harvest provenance (`harvest_import_map`); a new record of a
 mirrored kind is always refused. A replay of the shadow operations is let through: it marks its

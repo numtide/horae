@@ -125,6 +125,13 @@ pub async fn repeatable_read_pool(pool: &PgPool) -> PgPool {
     rr
 }
 
+/// The upstream a test build answers with when nothing registered one, as
+/// the binary registers it at startup: the operations meet the mirror's guard
+/// whichever test runs first.
+pub fn upstream() -> std::sync::Arc<dyn crate::ops::upstream::Upstream> {
+    std::sync::Arc::new(crate::importers::harvest::mirror::HarvestMirror)
+}
+
 /// Seed the minimal tenant, giving the user `profile`'s permission state, and
 /// return its ids.
 pub async fn seed(pool: &PgPool, profile: BuiltInProfile) -> SeedIds {

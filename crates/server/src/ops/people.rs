@@ -233,13 +233,9 @@ pub async fn add(
             }
             // A sign-in's provisioning (System) and the operator's CLI still
             // add people: they are how someone reaches Horae at all.
-            super::harvest_mirror::guard(
-                tx,
-                actor,
-                crate::models::harvest_mirror::MirrorEntity::Person,
-                None,
-            )
-            .await?;
+            super::upstream::gate(tx, actor, super::upstream::Entity::Person, None)
+                .await?
+                .require()?;
         }
         Channel::Token { .. } | Channel::OAuth { .. } => {
             return Err(OpError::forbidden(TOKEN_ADDS_NO_ONE));

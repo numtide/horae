@@ -54,6 +54,11 @@ fn main() -> anyhow::Result<()> {
         std::process::exit(i32::from(code));
     }
     let cfg = AppConfig::from_env()?;
+    // Harvest owns what its mirror brought in while the mirror is on; the
+    // operations ask through `ops::upstream`.
+    ops::upstream::register(std::sync::Arc::new(
+        importers::harvest::mirror::HarvestMirror,
+    ));
 
     match command {
         Commands::Import { .. }

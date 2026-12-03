@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::user::{PersonRate, PersonRates};
+use crate::ops::upstream::{self, Entity};
 use crate::ops::{Actor, Done, OpError, Tx};
 
 const ACCESS_REQUIRED: &str = "Current rate access is required";
@@ -40,16 +41,11 @@ pub async fn load(
 ) -> Result<PersonRates, OpError> {
     same_requester(actor, expected)?;
     let mut access = access(tx, actor, person_id).await?;
-    // Harvest owns a mirrored person's rates: shown, not editable.
-    let mirrored = !crate::importers::harvest::mirror::mirrored_ids(
-        tx,
-        actor.org_id(),
-        crate::models::harvest_mirror::MirrorEntity::Person,
-        &[person_id],
-    )
-    .await?
-    .is_empty();
-    if mirrored {
+    // Another system owns this person's rates: shown, not editable.
+    if upstream::gate(tx, actor, Entity::Person, Some(person_id))
+        .await?
+        .is_read_only()
+    {
         access.write_billable = false;
         access.write_cost = false;
     }
@@ -69,13 +65,9 @@ pub async fn update(
 ) -> Result<Done<PersonRates>, OpError> {
     same_requester(actor, expected)?;
     let access = access(tx, actor, person_id).await?;
-    crate::ops::harvest_mirror::guard(
-        tx,
-        actor,
-        crate::models::harvest_mirror::MirrorEntity::Person,
-        Some(person_id),
-    )
-    .await?;
+    upstream::gate(tx, actor, Entity::Person, Some(person_id))
+        .await?
+        .require()?;
     let denied = |_| OpError::forbidden(EDIT_REQUIRED);
     let billable = billable.authorize(access.write_billable).map_err(denied)?;
     let cost = cost.authorize(access.write_cost).map_err(denied)?;

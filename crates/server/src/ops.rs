@@ -47,6 +47,7 @@ pub mod projects;
 pub mod reports;
 pub mod time;
 pub mod time_reads;
+pub mod upstream;
 
 pub use actor::{Actor, Channel, OrganizationSettings};
 pub use error::{ACCOUNT_NOT_ACTIVE, LOST_RACE, OpError};

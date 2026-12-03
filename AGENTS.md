@@ -75,8 +75,10 @@ The Harvest mirror (spec 027) has its own remote commands, with the same
 session file, JSON envelope and exit codes: `mirror status|enable [--interval MINUTES]|pause|resume|run [--full] [--wait]|interval MINUTES`, and `jobs list --kind harvest_mirror_pass` lists its passes. A server runs passes only with
 `HORAE_HARVEST_MIRROR=1`. While the mirror is on or paused, what came from
 Harvest and new clients, projects, tasks, people, time entries and invoices are
-read only on every surface (`importers::harvest::mirror::guard`, called by the
-operations); turning it off hands them back.
+read only on every surface; turning it off hands them back. The operations ask
+`ops::upstream::gate`, which names no integration; the binary registers
+Harvest's answer (`importers::harvest::mirror::HarvestMirror`, the guard) at
+startup, and with nothing registered every gate allows.
 
 These are for one-off tasks; `process-compose up` covers the normal run loop. Open
 http://localhost:8080/auth/login and "Sign in as Admin" (needs `DEV_LOGIN=1`, which the stack sets).
