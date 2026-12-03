@@ -922,11 +922,13 @@ harvest-mirror-difference-member = Project member
 harvest-mirror-difference-manager = Project manager
 harvest-mirror-difference-email = Email
 harvest-mirror-difference-active = Active
+harvest-mirror-difference-billing = Project billing
 # A kind of difference and how many people or projects have it.
 harvest-mirror-difference-group = { $kind } ({ $count })
 harvest-mirror-switch-off = Passes don't run on this server, so nothing is read from Harvest. What came from Harvest stays read only until you turn the mirror off. To start passes, ask whoever runs this server to turn the Harvest mirror on for it.
 harvest-mirror-difference-row ={ $person }: Harvest has { $harvest }, Horae has { $horae }
 harvest-mirror-difference-project-row = { $person } on { $project }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-difference-billing-row = { $project }: Harvest has { $harvest }, Horae has { $horae }
 harvest-mirror-pause = Pause
 harvest-mirror-pause-title = Pause the mirror?
 harvest-mirror-pause-hint = No pass runs until you resume it. Records stay read only while it is paused.

@@ -242,7 +242,7 @@ fn Facts(mirror: MirrorStatus) -> Element {
                 let outcome = presentation::state_label(&pass.status);
                 rsx! {
                     p { class: "text-sm m-0", "data-testid": "mirror-last-pass",
-                        {tr.harvest_mirror_last_pass_summary(started, took, outcome)}
+                        {tr.harvest_mirror_last_pass_summary(took, started, outcome)}
                     }
                     if let Some(report) = pass.report {
                         div { class: "table-wrap",
@@ -293,7 +293,7 @@ fn Facts(mirror: MirrorStatus) -> Element {
         if mirror.differences.is_empty() {
             p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_differences_none()} }
         } else {
-            for kind in [DifferenceKind::Member, DifferenceKind::Manager, DifferenceKind::Email, DifferenceKind::Active] {
+            for kind in [DifferenceKind::Member, DifferenceKind::Manager, DifferenceKind::Email, DifferenceKind::Active, DifferenceKind::Billing] {
                 Differences { key: "{kind:?}", kind, rows: mirror.differences.iter().filter(|row| row.kind == kind).cloned().collect::<Vec<_>>() }
             }
         }
@@ -312,24 +312,29 @@ fn Differences(kind: DifferenceKind, rows: Vec<MirrorDifference>) -> Element {
         DifferenceKind::Manager => tr.harvest_mirror_difference_manager(),
         DifferenceKind::Email => tr.harvest_mirror_difference_email(),
         DifferenceKind::Active => tr.harvest_mirror_difference_active(),
+        DifferenceKind::Billing => tr.harvest_mirror_difference_billing(),
     };
-    let title = tr.harvest_mirror_difference_group(kind_label, rows.len() as i64);
+    let title = tr.harvest_mirror_difference_group(rows.len() as i64, kind_label);
     let lines: Vec<(String, String)> = rows
         .into_iter()
         .map(|row| {
-            let key = format!("{}-{:?}", row.person_id, row.project_id);
-            let line = match row.project_name {
-                Some(project) => tr.harvest_mirror_difference_project_row(
-                    row.person_name,
+            let key = format!("{:?}-{:?}", row.person_id, row.project_id);
+            let line = match (row.person_name, row.project_name) {
+                // A billing difference names no person.
+                (None, Some(project)) => tr.harvest_mirror_difference_billing_row(
+                    row.harvest_value,
+                    row.horae_value,
                     project,
+                ),
+                (person, Some(project)) => tr.harvest_mirror_difference_project_row(
                     row.harvest_value,
                     row.horae_value,
+                    person,
+                    project,
                 ),
-                None => tr.harvest_mirror_difference_row(
-                    row.person_name,
-                    row.harvest_value,
-                    row.horae_value,
-                ),
+                (person, None) => {
+                    tr.harvest_mirror_difference_row(row.harvest_value, row.horae_value, person)
+                }
             };
             (key, line)
         })

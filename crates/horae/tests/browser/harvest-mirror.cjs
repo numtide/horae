@@ -37,9 +37,14 @@ const mirrorOn = () => sql(`BEGIN;
     SELECT '${org}', 'time_entry', 990000 + row_number() OVER (ORDER BY id), id ${dayEntries};
   INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at)
     VALUES (gen_random_uuid(), '${org}', 'on', '${admin}', now());
+  INSERT INTO harvest_mirror_differences (org_id, kind, harvest_id, project_id, harvest_value, horae_value)
+    SELECT '${org}', 'billing', 990001, id, 'Hourly', 'Fixed fee' FROM projects
+     WHERE org_id = '${org}' ORDER BY name LIMIT 1;
   COMMIT;`);
+const billedProject = sql(`SELECT name FROM projects WHERE org_id = '${org}' ORDER BY name LIMIT 1`);
 const cleanUp = () => sql(`BEGIN;
   DELETE FROM harvest_import_map WHERE org_id = '${org}' AND harvest_import_id BETWEEN 990001 AND 990999;
+  DELETE FROM harvest_mirror_differences WHERE org_id = '${org}' AND harvest_id = 990001;
   DELETE FROM harvest_mirrors WHERE org_id = '${org}';
   DELETE FROM horae_job_schedules WHERE org_id = '${org}' AND name = 'harvest_mirror_pass';
   DELETE FROM horae_jobs WHERE org_id = '${org}' AND kind = 'harvest_mirror_pass';
@@ -97,6 +102,9 @@ const cleanUp = () => sql(`BEGIN;
     await expect(panel.getByTestId('mirror-state')).toHaveText('On, not running');
     await expect(panel).toContainText("Passes don't run on this server");
     await expect(panel).not.toContainText('HORAE_');
+    // A billing difference names the project and no person.
+    await expect(panel).toContainText('Project billing (1)');
+    await expect(panel).toContainText(`${billedProject}: Harvest has Hourly, Horae has Fixed fee`);
     await expect(panel.getByTestId('mirror-run')).toHaveCount(0);
     await expect(panel.getByTestId('mirror-run-full')).toHaveCount(0);
     await panel.scrollIntoViewIfNeeded();
