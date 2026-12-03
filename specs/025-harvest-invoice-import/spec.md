@@ -319,7 +319,9 @@ state of their entries.
   to Harvest's. An imported issued invoice that Harvest no longer lists MUST be left as it is and
   reported. An imported draft that Harvest no longer lists MUST be removed, its time reopened, and
   its number reported. Every run and mirror pass MUST list every Harvest invoice id to tell which
-  ones are gone. An imported invoice that Harvest turns back into a draft MUST become a draft and keep its time; an
+  ones are gone. When the connected Harvest user is not an administrator, Harvest lists only the
+  invoices that user can see, so the run MUST remove no draft and free no number (FR-015), and
+  MUST report that it did not check for deleted drafts. An imported invoice that Harvest turns back into a draft MUST become a draft and keep its time; an
   imported draft that Harvest issues MUST be updated to its new state, never imported again.
   Invoices made in Horae MUST never be changed by an import.
 - **FR-015**: An imported invoice MUST keep Harvest's number. A Harvest number that a Horae-made

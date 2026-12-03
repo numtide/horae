@@ -136,7 +136,8 @@ removed and its time reopened (`drafts_removed` on the import and pass reports).
 trusted to move the entries' versions when a draft goes. The "not listed" checks (the count, and
 freeing a number a deleted invoice held) use the whole listing, not one page. Harvest has no
 ids-only listing, so this costs one full read of `/invoices` per pass, a page per 2,000
-invoices.
+invoices. With `limited_access` the listing holds only what that user can see, so the pass removes
+no draft, frees no number, and sets `drafts_unchecked` on its report.
 
 *Update 2026-12-01:* the import now brings how each project bills
 (`importers/harvest/billing.rs`, shared with the mirror). `bill_by` becomes the project's rate mode
