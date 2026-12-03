@@ -83,8 +83,9 @@ pub struct Snapshot {
 /// has nothing to compare before that). With the mirror off, the last
 /// committed API import. With it on or paused, imports are refused and the
 /// mirror keeps Horae current, so once a pass has completed `at` is the
-/// oldest stored watermark of the entities parity compares: Harvest records
-/// changed after it may not be applied yet.
+/// oldest stored watermark of the entities parity compares, or the import's
+/// start if that is later: Harvest records changed after it may not be
+/// applied yet.
 pub async fn snapshot(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -105,7 +106,9 @@ pub async fn snapshot(
     .fetch_one(&mut *conn)
     .await?;
     Ok(Some(Snapshot {
-        at: mirrored.unwrap_or(import.at),
+        // Never before the import: a mirror turned on again keeps the
+        // marks of its earlier session until its next pass.
+        at: mirrored.map_or(import.at, |marks| marks.max(import.at)),
         ..import
     }))
 }

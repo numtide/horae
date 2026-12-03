@@ -916,7 +916,6 @@ mod tests {
         let lines = Lines {
             cents: 150_000,
             fixed_fee: 100_000,
-            ..Lines::default()
         };
         assert_eq!(
             explain(50_000, 150_000, lines, &expected),

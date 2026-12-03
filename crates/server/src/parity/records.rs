@@ -676,6 +676,11 @@ async fn user_assignments(
         .iter()
         .map(|user| (user.id, user.default_hourly_rate.as_ref()))
         .collect();
+    let assigned: HashSet<(i64, i64)> = harvest
+        .user_assignments
+        .iter()
+        .map(|assignment| (assignment.project.id, assignment.user.id))
+        .collect();
     for assignment in &harvest.user_assignments {
         let ids = Ids {
             harvest_id: Some(assignment.id),
@@ -740,6 +745,28 @@ async fn user_assignments(
             not_imported,
             facts,
         );
+    }
+    // The importer makes memberships from user assignments only, so one
+    // between a Harvest project and person with no assignment is extra.
+    for (project_id, user_id) in members.keys() {
+        let (Some(project), Some(person)) = (
+            provenance.harvest(*project_id),
+            provenance.harvest(*user_id),
+        ) else {
+            continue;
+        };
+        if !assigned.contains(&(project, person)) {
+            unpaired(
+                out,
+                "user_assignment",
+                Ids {
+                    key: Some(serde_json::json!({ "project": project, "person": person })),
+                    ..Ids::default()
+                },
+                Outcome::ExtraInHorae,
+                false,
+            );
+        }
     }
     Ok(())
 }

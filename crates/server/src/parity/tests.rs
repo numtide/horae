@@ -1017,29 +1017,7 @@ async fn under_the_mirror_the_pass_watermarks_are_the_snapshot(pool: PgPool) {
         now + Duration::seconds(60),
         now + Duration::seconds(120),
     );
-    let marks: serde_json::Map<String, Value> = MIRRORED_ENTITIES
-        .iter()
-        .map(|entity| ((*entity).to_owned(), json!(pass.to_rfc3339())))
-        .collect();
-    sqlx::query!(
-        "UPDATE harvest_credentials SET synced_watermark = $2 WHERE org_id = $1",
-        harness.org,
-        Value::Object(marks),
-    )
-    .execute(&harness.pool)
-    .await
-    .unwrap();
-    sqlx::query!(
-        "INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at, last_success_at)
-         VALUES ($1, $2, 'on', $2, $3, $4)",
-        Uuid::now_v7(),
-        harness.org,
-        now as chrono::DateTime<Utc>,
-        pass as chrono::DateTime<Utc>,
-    )
-    .execute(&harness.pool)
-    .await
-    .unwrap();
+    mirror_on(&harness, pass).await;
     {
         let mut world = harness.world();
         for (id, at) in [(11, between), (12, after)] {
@@ -1060,6 +1038,84 @@ async fn under_the_mirror_the_pass_watermarks_are_the_snapshot(pool: PgPool) {
     assert_eq!(field(applied, "notes"), ("changed in Harvest", "entry 11"));
     let late = find(&findings, "time_entry", |f| f.harvest_id == Some(12));
     assert_eq!(class(late), ("known", Some("in_flight")));
+}
+
+/// Turns the mirror on with every compared step's watermark, and its last
+/// pass, at `pass`.
+async fn mirror_on(harness: &Harness, pass: chrono::DateTime<Utc>) {
+    let marks: serde_json::Map<String, Value> = MIRRORED_ENTITIES
+        .iter()
+        .map(|entity| ((*entity).to_owned(), json!(pass.to_rfc3339())))
+        .collect();
+    sqlx::query!(
+        "UPDATE harvest_credentials SET synced_watermark = $2 WHERE org_id = $1",
+        harness.org,
+        Value::Object(marks),
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO harvest_mirrors (id, org_id, state, authority_id, enabled_at, last_success_at)
+         VALUES ($1, $2, 'on', $2, $3, $3)",
+        Uuid::now_v7(),
+        harness.org,
+        pass as chrono::DateTime<Utc>,
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+}
+
+/// A mirror turned off, imported over and turned on again keeps its old
+/// marks until its next pass. The snapshot stays at the import, so a wrong
+/// value on a record the import applied is still a difference.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_reenabled_mirror_s_old_marks_do_not_hide_the_import(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let now = Utc::now();
+    mirror_on(&harness, now - Duration::days(1)).await;
+    harness
+        .world()
+        .entries
+        .iter_mut()
+        .find(|e| e["id"] == 11)
+        .unwrap()["updated_at"] = json!((now - Duration::hours(1)).to_rfc3339());
+    let entry = harness.horae_entry(11).await;
+    sqlx::query!(
+        "UPDATE time_entries SET notes = 'wrong in Horae' WHERE id = $1",
+        entry
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert!(
+        summary
+            .snapshot_at
+            .is_some_and(|at| at > now - Duration::days(1))
+    );
+    let record = find(&findings, "time_entry", |f| f.harvest_id == Some(11));
+    assert_eq!(class(record), ("different", None));
+    assert_eq!(field(record, "notes"), ("entry 11", "wrong in Horae"));
+}
+
+/// A Horae membership between a Harvest project and person that Harvest has
+/// no assignment for is extra.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_membership_harvest_does_not_assign_is_extra(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    harness
+        .world()
+        .user_assignments
+        .retain(|assignment| assignment["id"] != 40);
+
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let extra = find(&findings, "user_assignment", |f| {
+        f.aggregate_key == Some(json!({"project": 2, "person": 4}))
+    });
+    assert_eq!(class(extra), ("extra_in_horae", None));
 }
 
 /// A replay as a mirror pass stores it (research R-12).

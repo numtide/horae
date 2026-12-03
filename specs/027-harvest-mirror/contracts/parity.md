@@ -11,7 +11,9 @@ stores it so a reader sees how old the data is. With the mirror on or paused (PR
 refused, so the pass watermarks play the same part: once a pass has succeeded, `snapshot_at` is
 the oldest stored watermark of the entities parity compares (people, clients, projects, tasks,
 both assignments, invoices, time entries), read again under the import lock when Horae is read,
-since a pass may have moved it while Harvest was read. Parity itself is never refused while
+since a pass may have moved it while Harvest was read. It is never earlier than the import's
+start: a mirror turned off, imported over and turned on again keeps its old marks until its next
+pass. Parity itself is never refused while
 mirrored: the nightly check is how the shadow mode is watched. Only the mirror's own status fields depend on PR 4 and PR 6.
 
 The run takes the import session lock while it reads Horae, so no import or pass writes Harvest
@@ -27,7 +29,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: billable, fixed fee, fee, budget kind, budget hours |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
-| records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); not imported yet: project manager, budget |
+| records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; not imported yet: project manager, budget |
 | records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; approval (not imported yet) only when the account uses approvals |
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
