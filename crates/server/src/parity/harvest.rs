@@ -42,6 +42,10 @@ pub(super) struct Reports {
     pub weeks: Vec<(NaiveDate, Vec<ApiTimeReportRow>)>,
     /// The uninvoiced report of each window.
     pub uninvoiced: Vec<((NaiveDate, NaiveDate), Vec<ApiUninvoicedRow>)>,
+    /// The uninvoiced report of the last window with fixed fees: each
+    /// fixed-fee project's row holds what is left of its fee. Every window
+    /// repeats it, so one is read.
+    pub fees: Vec<ApiUninvoicedRow>,
 }
 
 /// What the blocking reads need: the client, the credentials and a flag the
@@ -116,14 +120,15 @@ impl Reader {
         weeks: &[(NaiveDate, NaiveDate)],
         windows: &[(NaiveDate, NaiveDate)],
     ) -> anyhow::Result<Reports> {
-        let range = |from: NaiveDate, to: NaiveDate| {
+        let with_fees = |from: NaiveDate, to: NaiveDate, fees: bool| {
             vec![
                 ("from", from.format("%Y%m%d").to_string()),
                 ("to", to.format("%Y%m%d").to_string()),
-                // Fixed fees are compared in the invoice layer (research R-8).
-                ("include_fixed_fee", "false".to_owned()),
+                ("include_fixed_fee", fees.to_string()),
             ]
         };
+        // Time is compared without fixed fees, the fees on their own.
+        let range = |from, to| with_fees(from, to, false);
         let mut month_reports = Vec::with_capacity(months.len());
         for &month in months {
             let filters = range(month, month_end(month));
@@ -146,10 +151,15 @@ impl Reader {
                 self.list("reports/uninvoiced", &range(from, to))?,
             ));
         }
+        let fees = match windows.last() {
+            Some(&(from, to)) => self.list("reports/uninvoiced", &with_fees(from, to, true))?,
+            None => Vec::new(),
+        };
         Ok(Reports {
             months: month_reports,
             weeks: week_reports,
             uninvoiced,
+            fees,
         })
     }
 }

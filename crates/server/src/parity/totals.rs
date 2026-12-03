@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use chrono::NaiveDate;
 use horae_core::importers::harvest::convert::hours_to_minutes;
+use horae_core::importers::harvest::types::EntityType;
 use horae_core::money::amount_step;
 use horae_core::parity::{
     EntrySums, Facts, FieldDiff, Layer, Outcome, REPORT_DECIMALS, amount_explained, decimals,
@@ -24,6 +25,7 @@ use horae_core::parity::{
 };
 use horae_harvest::v2::{ApiTimeEntry, ApiTimeReportRow};
 use serde_json::json;
+use uuid::Uuid;
 
 use super::harvest::{Records, Reports};
 use super::{
@@ -31,6 +33,7 @@ use super::{
 };
 use crate::models::ReportRow;
 use crate::models::harvest_parity::ExcludedExpenses;
+use crate::models::invoice::InvoiceSource;
 use crate::ops::reports::ReportFilters;
 use crate::ops::{Actor, Tx};
 
@@ -574,6 +577,112 @@ pub(super) async fn compare(
     )
     .await?;
     uninvoiced(tx, actor, scope, reports, provenance, &entries, lines, out).await?;
+    fees(tx, actor, scope, reports, provenance, out).await?;
+    Ok(())
+}
+
+/// What is left to invoice of each fixed-fee project's fee: the project's row
+/// of Harvest's uninvoiced report with fixed fees, less its expenses, against
+/// the balance of its single fee in Horae's invoice preview, which the
+/// uninvoiced view lists too. A fee Horae shows as due that Harvest has
+/// invoiced is a difference here.
+async fn fees(
+    tx: &mut Tx,
+    actor: &Actor,
+    scope: &Scope,
+    reports: &Reports,
+    provenance: &Provenance,
+    out: &mut Comparison,
+) -> anyhow::Result<()> {
+    // By Harvest project and currency, with the project's client.
+    let mut harvest: BTreeMap<(i64, String), (String, i64)> = BTreeMap::new();
+    for row in reports
+        .fees
+        .iter()
+        .filter(|row| scope.fixed_fee.contains(&row.project_id))
+    {
+        let expense = row
+            .uninvoiced_expenses
+            .as_ref()
+            .and_then(cents)
+            .unwrap_or_default();
+        let fee = harvest
+            .entry((row.project_id, currency_of(row.currency.as_deref())))
+            .or_insert_with(|| (row.client_id.to_string(), 0));
+        fee.1 += cents(&row.uninvoiced_amount).unwrap_or_default() - expense;
+    }
+    let projects: Vec<Uuid> = scope
+        .fixed_fee
+        .iter()
+        .filter_map(|&id| provenance.horae(EntityType::Project, id))
+        .collect();
+    let clients = sqlx::query_scalar!(
+        r#"SELECT DISTINCT client_id AS "client_id!" FROM projects
+            WHERE org_id = $1 AND id = ANY($2)"#,
+        actor.org_id(),
+        &projects,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut horae: BTreeMap<(i64, String), (String, i64)> = BTreeMap::new();
+    for client in clients {
+        // A single fee is offered on any date once due; the period only
+        // bounds time and monthly fees.
+        let today = (scope.today, scope.today);
+        let preview =
+            crate::ops::invoices::preview::prepare(tx, actor, client, today, None, None, None)
+                .await?;
+        for line in &preview.lines {
+            let (
+                Some(balance),
+                InvoiceSource::Fee {
+                    project_id,
+                    period_key,
+                },
+            ) = (line.fee_balance, &line.source)
+            else {
+                continue;
+            };
+            let Some(id) = provenance.harvest(*project_id) else {
+                continue;
+            };
+            if period_key == "single" && scope.fixed_fee.contains(&id) {
+                let fee = horae
+                    .entry((id, line.currency.trim().to_uppercase()))
+                    .or_insert_with(|| (provenance.reference(Some(client)), 0));
+                fee.1 += balance.remaining_cents.max(0);
+            }
+        }
+    }
+    let keys: BTreeSet<_> = harvest.keys().chain(horae.keys()).cloned().collect();
+    for key in keys {
+        let theirs = harvest.get(&key);
+        let ours = horae.get(&key);
+        let outcome = match (theirs, ours) {
+            (Some((_, theirs)), Some((_, ours))) if theirs == ours => Outcome::Equal,
+            (Some((_, 0)), None) | (None, Some((_, 0))) => continue,
+            (Some(_), None) => Outcome::MissingInHorae,
+            (None, Some(_)) => Outcome::ExtraInHorae,
+            (Some((_, theirs)), Some((_, ours))) => Outcome::Different(vec![FieldDiff::new(
+                "fee_balance",
+                money_text(*theirs),
+                money_text(*ours),
+            )]),
+            (None, None) => continue,
+        };
+        let client = theirs.or(ours).map(|(client, _)| client.as_str());
+        let stale = client.is_some_and(|client| scope.touched.ever("client", client));
+        out.add(
+            Layer::Totals,
+            "uninvoiced_fee",
+            Ids {
+                key: Some(json!({ "project": key.0, "currency": key.1 })),
+                ..Ids::default()
+            },
+            outcome,
+            facts(&[], stale),
+        );
+    }
     Ok(())
 }
 

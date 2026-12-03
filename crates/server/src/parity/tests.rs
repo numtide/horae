@@ -291,7 +291,32 @@ impl World {
                 .entry(entry["project"]["id"].as_i64().unwrap())
                 .or_default();
             group.0 += hours;
-            group.1 += self.report_rate(entry, include_fixed_fee) * hours;
+            if !self.fixed_fee(entry) {
+                group.1 += self.report_rate(entry, include_fixed_fee) * hours;
+            }
+        }
+        // With fixed fees, a fixed-fee project's amount is what is left of
+        // its fee: the fee less the lines that name it on issued invoices.
+        if include_fixed_fee {
+            for project in self
+                .projects
+                .iter()
+                .filter(|p| p["is_fixed_fee"] == json!(true))
+            {
+                let id = project["id"].as_i64().unwrap();
+                let fee = cents(&serde_json::from_value(project["fee"].clone()).unwrap()).unwrap();
+                let invoiced: i64 = self
+                    .invoices
+                    .iter()
+                    .filter(|invoice| invoice["state"] != json!("draft"))
+                    .flat_map(|invoice| invoice["line_items"].as_array().unwrap())
+                    .filter(|line| line["project"]["id"] == id)
+                    .map(|line| {
+                        cents(&serde_json::from_value(line["amount"].clone()).unwrap()).unwrap()
+                    })
+                    .sum();
+                projects.entry(id).or_default().1 += (fee - invoiced).max(0) * 100;
+            }
         }
         projects
             .into_iter()
@@ -1007,15 +1032,46 @@ fn fixed_fee(world: &mut World, project: i64, fee: &str) {
 
 /// A fixed-fee project imports with its fee, and Horae's reports and
 /// uninvoiced view then count its time as Harvest's do without fixed fees:
-/// its hours, no amount, and none of it uninvoiced. Nothing differs.
+/// its hours, no amount, and none of it uninvoiced. What is left of the fee
+/// after Harvest's invoices agrees too. Nothing differs.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn an_imported_fixed_fee_project_agrees_with_harvest(pool: PgPool) {
     let mut world = World::new();
     fixed_fee(&mut world, 8, "500");
+    world
+        .invoices
+        .push(invoice(902, "1003", "paid", &[("200.00", Some(8))]));
     let harness = Harness::import(pool, world).await;
     let (summary, findings) = harness.run(ParityMonths::Nightly).await;
     assert_eq!(summary.status, "succeeded");
     assert!(findings.is_empty(), "{findings:#?}");
+    assert!(summary.counts["totals"].equal > 0);
+}
+
+/// A fee Horae shows as due that Harvest has invoiced differs: here the
+/// Harvest invoice that billed part of it is void in Horae.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_fee_wrongly_due_in_horae_is_a_difference(pool: PgPool) {
+    let mut world = World::new();
+    fixed_fee(&mut world, 8, "500");
+    world
+        .invoices
+        .push(invoice(902, "1003", "paid", &[("200.00", Some(8))]));
+    let harness = Harness::import(pool, world).await;
+    sqlx::query!(
+        "UPDATE invoices SET status = 'void' WHERE id = (
+           SELECT invoice_id FROM harvest_invoices WHERE org_id = $1 AND harvest_invoice_id = 902)",
+        harness.org,
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let fee = find(&findings, "uninvoiced_fee", |f| {
+        f.aggregate_key.as_ref().is_some_and(|k| k["project"] == 8)
+    });
+    assert_eq!(class(fee), ("different", None));
+    assert_eq!(field(fee, "fee_balance"), ("300.00", "500.00"));
 }
 
 /// A project Harvest turned fixed fee after the import still prices its
@@ -1045,6 +1101,10 @@ async fn a_fee_the_import_has_not_taken_is_a_difference(pool: PgPool) {
             .is_some_and(|k| k.get("currency").is_none())
     });
     assert_eq!(class(uninvoiced), ("different", None));
+    let fee = find(&findings, "uninvoiced_fee", |f| {
+        f.aggregate_key.as_ref().is_some_and(|k| k["project"] == 8)
+    });
+    assert_eq!(class(fee), ("missing_in_horae", None));
 }
 
 /// With the mirror on, Horae's data stands for the last pass, not the

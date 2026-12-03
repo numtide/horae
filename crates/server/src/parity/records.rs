@@ -394,19 +394,17 @@ async fn projects(
         let budget_hours = (budget_kind(project.budget_by.as_deref()) == "hours")
             .then(|| project.budget.as_ref().and_then(minutes))
             .flatten();
-        let not_imported = [
-            (
-                diff_fields([
-                    (
-                        "budget_by",
-                        budget_kind(project.budget_by.as_deref()),
-                        row.budget_kind.clone(),
-                    ),
-                    ("budget", opt(budget_hours), opt(row.budget_minutes)),
-                ]),
-                false,
-            ),
-        ]
+        let not_imported = [(
+            diff_fields([
+                (
+                    "budget_by",
+                    budget_kind(project.budget_by.as_deref()),
+                    row.budget_kind.clone(),
+                ),
+                ("budget", opt(budget_hours), opt(row.budget_minutes)),
+            ]),
+            false,
+        )]
         .into_iter()
         .flat_map(|(fields, changes_amount)| {
             fields.into_iter().map(move |field| (field, changes_amount))

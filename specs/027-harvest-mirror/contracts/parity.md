@@ -34,6 +34,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
 | totals | uninvoiced | `/v2/reports/uninvoiced` in 365-day windows from the first entry to today, `include_fixed_fee=false` | the uninvoiced view behind Invoices (`ops::invoices::uninvoiced::list`) | uninvoiced minutes per client, uninvoiced amount per client and currency |
+| totals | uninvoiced_fee | `/v2/reports/uninvoiced` over the last window, `include_fixed_fee=true`, the rows of fixed-fee projects | the single fee's balance in the invoice preview (`ops::invoices::preview::prepare`) | fee left to invoice per project and currency |
 | totals | rounding_setting | `rounded_hours` against `hours` on the entries | `organizations.round_minutes`, `round_dir` | the rule, when the two differ |
 | invoices | invoice | `/v2/invoices`, only when the account's `invoice_feature` is on | `invoices` with `source = 'harvest'` | number, client, state, issue and due dates, subtotal, discount, taxes, total, due amount, line count, linked entries |
 
@@ -107,8 +108,13 @@ all, as Horae's uninvoiced view does. The expected sums follow that definition, 
 need no rule of their own: a project the import did not make fixed fee prices its time hourly, and
 every total it is in is `different`.
 
-The fee itself is not compared in the totals layer: Harvest's reports leave it out, and Horae's
-uninvoiced view lists fees due apart from time (`fees`), which the uninvoiced layer does not read.
+The fee is compared on its own (`uninvoiced_fee`, per project and currency): the project's row of
+Harvest's uninvoiced report over the last window read with `include_fixed_fee=true` (every window
+repeats it), less its expenses, against the balance of the project's single fee in Horae's invoice
+preview for the client, which the uninvoiced view lists too: the fee less Horae's invoices and the
+lines of issued imported Harvest invoices that name the project (harvest-parity D-025). A fee Horae
+shows as due that Harvest has invoiced is `different`; a fee on a project the import left hourly is
+`missing_in_horae`. Both zero is not an aggregate.
 
 ## Classes and rules
 

@@ -119,6 +119,117 @@ async fn a_reimport_follows_harvest_fee_and_mode(pool: PgPool) {
     assert_eq!(fee(&pool, org, 20).await.0, "time_and_materials");
 }
 
+/// A Harvest invoice of `amount` with one line on project 20.
+fn fee_invoice(id: i64, amount: &str) -> serde_json::Value {
+    let amount: serde_json::Value = serde_json::from_str(amount).unwrap();
+    json!({"id": id, "client": {"id": 1}, "number": id.to_string(), "purchase_order": "",
+           "amount": amount, "due_amount": 0, "tax": null, "tax_amount": 0, "tax2": null,
+           "tax2_amount": 0, "discount": null, "discount_amount": 0, "subject": "Fee",
+           "notes": null, "currency": "EUR", "state": "paid",
+           "period_start": null, "period_end": null, "issue_date": "2026-01-15",
+           "due_date": "2026-02-15", "paid_date": "2026-01-20", "updated_at": day(3),
+           "line_items": [{"id": id * 10, "kind": "Service", "description": "Fixed fee",
+                           "quantity": 1, "unit_price": amount, "amount": amount,
+                           "taxed": false, "taxed2": false, "project": {"id": 20}}]})
+}
+
+/// The fee the Uninvoiced view lists as due, and the fee line an invoice
+/// preview offers: whether it is selected and its remaining balance.
+async fn fee_due(pool: &PgPool, org: Uuid) -> (Vec<i64>, Option<(bool, i64)>) {
+    let mut read = begin_read(pool, Caller::session(org, org)).await.unwrap();
+    let clients = crate::ops::invoices::uninvoiced::list(&mut read.tx, &read.actor).await;
+    let clients = read.finish(clients).await.unwrap();
+    let due = clients
+        .iter()
+        .flat_map(|client| client.fees.iter().map(|fee| fee.cents))
+        .collect();
+
+    let client = clients
+        .first()
+        .map(|client| client.client_id)
+        .unwrap_or_default();
+    let mut read = begin_read(pool, Caller::session(org, org)).await.unwrap();
+    let period = (
+        chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(),
+        read.actor.organization().unwrap().today(),
+    );
+    let preview = crate::ops::invoices::preview::prepare(
+        &mut read.tx,
+        &read.actor,
+        client,
+        period,
+        None,
+        None,
+        None,
+    )
+    .await;
+    let preview = read.finish(preview).await.unwrap();
+    let line = preview.lines.iter().find_map(|line| {
+        line.fee_balance
+            .map(|balance| (line.selected, balance.remaining_cents))
+    });
+    (due, line)
+}
+
+async fn set_status(pool: &PgPool, org: Uuid, harvest_id: i64, status: &str) {
+    sqlx::query!(
+        "UPDATE invoices SET status = $3::text::invoice_status
+          WHERE id = (SELECT invoice_id FROM harvest_invoices
+                       WHERE org_id = $1 AND harvest_invoice_id = $2)",
+        org,
+        harvest_id,
+        status,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// A fee Harvest invoiced in part is due for the rest; a void or draft
+/// invoice bills none of it until it is issued.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_fee_harvest_invoiced_in_part_is_due_for_the_rest(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = fee_data();
+    data.invoices = serde_json::from_value(json!([fee_invoice(900, "800.00")])).unwrap();
+    let report = import(&pool, org, &data).await;
+    assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
+    assert_eq!(
+        fee_due(&pool, org).await,
+        (vec![120_000], Some((true, 120_000)))
+    );
+
+    set_status(&pool, org, 900, "void").await;
+    assert_eq!(
+        fee_due(&pool, org).await,
+        (vec![200_000], Some((true, 200_000)))
+    );
+
+    set_status(&pool, org, 900, "draft").await;
+    assert_eq!(
+        fee_due(&pool, org).await,
+        (vec![200_000], Some((true, 200_000)))
+    );
+    set_status(&pool, org, 900, "sent").await;
+    assert_eq!(
+        fee_due(&pool, org).await,
+        (vec![120_000], Some((true, 120_000)))
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_fee_harvest_invoiced_in_full_is_not_due(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = fee_data();
+    data.invoices = serde_json::from_value(json!([
+        fee_invoice(900, "1500.00"),
+        fee_invoice(901, "500.00")
+    ]))
+    .unwrap();
+    import(&pool, org, &data).await;
+    assert_eq!(fee_due(&pool, org).await, (vec![], Some((false, 0))));
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_fee_horae_cannot_keep_leaves_the_project_hourly(pool: PgPool) {
     let org = setup(&pool).await;

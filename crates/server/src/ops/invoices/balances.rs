@@ -43,7 +43,9 @@ pub(super) async fn read_lines(
             FROM invoice_line_items other JOIN invoices i ON i.id = other.invoice_id
             WHERE other.fee_occurrence_id = f.id AND i.org_id = $1
               AND i.status <> 'void' AND i.id <> $2
-          ), 0)::bigint AS "other_invoiced_cents!"
+          ), 0)::bigint
+            + CASE WHEN f.period_key = 'single' THEN harvest_invoiced_cents(f.project_id) ELSE 0 END
+            AS "other_invoiced_cents!"
         FROM invoice_line_items l JOIN invoices own ON own.id = l.invoice_id
         LEFT JOIN project_fee_occurrences f ON f.id = l.fee_occurrence_id AND f.org_id = $1
         WHERE own.org_id = $1 AND l.invoice_id = $2

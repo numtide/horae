@@ -302,7 +302,12 @@ async fn follow_project_type(
         };
         match fee(project.fee.as_ref(), currency.trim()) {
             Ok(cents) => Some(cents),
-            Err(reason) => return Ok(Some(Skipped { field: "fee", reason })),
+            Err(reason) => {
+                return Ok(Some(Skipped {
+                    field: "fee",
+                    reason,
+                }));
+            }
         }
     } else {
         None

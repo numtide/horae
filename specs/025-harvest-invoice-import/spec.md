@@ -274,7 +274,10 @@ state of their entries.
 - **FR-008**: Each Harvest line item MUST become one imported line holding its kind, description,
   quantity, unit price, amount, whether each tax applied, and its project when Harvest names one.
   Imported lines MUST NOT reference a time entry or a fee occurrence, MUST NOT count toward a
-  project's agreed fee balance, and MAY have a negative amount.
+  project's agreed fee balance, and MAY have a negative amount. One exception (harvest-parity
+  D-025): the lines of an issued (not draft, not void) imported invoice that name a project count
+  toward that project's single fee, in the project's currency, so a fee Harvest invoiced is not due
+  again.
 
 **Linking time**
 
