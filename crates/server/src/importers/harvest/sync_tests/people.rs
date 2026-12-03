@@ -307,6 +307,77 @@ async fn a_change_in_horae_stays_until_harvest_changes(pool: PgPool) {
     assert!(active(&pool, org, "new@example.com").await);
 }
 
+async fn timezone(pool: &PgPool, org: Uuid, email: &str) -> Option<String> {
+    sqlx::query_scalar!(
+        "SELECT timezone FROM users WHERE org_id = $1 AND email = $2",
+        org,
+        email
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A created person takes Harvest's zone, as an IANA name, and follows it
+/// only when Harvest changes it; a matched account keeps its own.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_harvest_timezone_changes(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    let import = |data: HarvestData, run: u32| {
+        let pool = pool.clone();
+        async move {
+            apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(run))
+                .await
+                .unwrap()
+        }
+    };
+    data.users[0].timezone = Some("Berlin".into());
+    data.users[1].timezone = Some("Mountain Time (US & Canada)".into());
+    import(data.clone(), 4).await;
+    assert_eq!(timezone(&pool, org, "known@example.com").await, None);
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("America/Denver")
+    );
+    // Set in Horae: stays while Harvest's does not change.
+    sqlx::query!(
+        "UPDATE users SET timezone = 'Europe/Madrid' WHERE org_id = $1 AND email = $2",
+        org,
+        "new@example.com"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    import(data.clone(), 5).await;
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("Europe/Madrid")
+    );
+    // Changed in Harvest: lands.
+    data.users[1].timezone = Some("London".into());
+    import(data.clone(), 6).await;
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("Europe/London")
+    );
+    // A name Horae has no zone for is reported and changes nothing.
+    data.users[1].timezone = Some("Atlantis".into());
+    let report = import(data.clone(), 7).await;
+    assert!(
+        report
+            .row_errors
+            .iter()
+            .any(|error| error.source_location.ends_with("timezone")),
+        "{:?}",
+        report.row_errors
+    );
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("Europe/London")
+    );
+}
+
 /// A created person who became the organization's last active administrator
 /// is not archived by Harvest; a matched member is not archived either.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

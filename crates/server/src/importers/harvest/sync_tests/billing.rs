@@ -476,6 +476,67 @@ async fn an_inactive_assignment_keeps_a_person_with_time_on_a_people_project(poo
     assert_eq!(spent(&pool, org).await[&22], (240, Some(28_000)));
 }
 
+async fn project_type(pool: &PgPool, org: Uuid, harvest_id: i64) -> String {
+    let project = project_id(pool, org, harvest_id).await;
+    sqlx::query_scalar!(
+        r#"SELECT project_type::text AS "project_type!" FROM projects WHERE id = $1"#,
+        project,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn set_project_type(pool: &PgPool, org: Uuid, harvest_id: i64, project_type: &str) {
+    let project = project_id(pool, org, harvest_id).await;
+    sqlx::query!(
+        "UPDATE projects SET project_type = $2::text::project_type WHERE id = $1",
+        project,
+        project_type,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_project_harvest_does_not_bill_is_non_billable_until_harvest_changes_it(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = billing_data();
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 24).await, "non_billable");
+    assert_eq!(project_type(&pool, org, 20).await, "time_and_materials");
+    // Its entries stay out of billable amounts, as in Harvest.
+    assert_eq!(reported(&pool, org).await[&24], Some(0));
+
+    // A type set in Horae stays while Harvest's does not change.
+    set_project_type(&pool, org, 20, "non_billable").await;
+    set_project_type(&pool, org, 21, "non_billable").await;
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 20).await, "non_billable");
+
+    // A change in Harvest lands, either way.
+    data.projects[0].is_billable = false;
+    data.projects[1].is_billable = true;
+    data.projects[4].is_billable = true;
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 20).await, "non_billable");
+    // Harvest's 21 is billable as before: Horae's type stays.
+    assert_eq!(project_type(&pool, org, 21).await, "non_billable");
+    assert_eq!(project_type(&pool, org, 24).await, "time_and_materials");
+    data.projects[0].is_billable = true;
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(7))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 20).await, "time_and_materials");
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_horae_project_matched_by_code_keeps_its_billing(pool: PgPool) {
     let org = setup(&pool).await;

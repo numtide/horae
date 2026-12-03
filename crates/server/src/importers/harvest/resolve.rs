@@ -986,6 +986,56 @@ pub async fn follow_harvest_active(
     Ok(moved == Some(true))
 }
 
+/// A person the import or the mirror created takes Harvest's zone when it
+/// differs from the last one a run read, so a zone set in Horae stays until
+/// Harvest changes it. An account they matched keeps its own (spec 019
+/// FR-003). A zone name Horae does not know is left out and returned as the
+/// reason. Returns whether the account changed.
+pub async fn follow_harvest_timezone(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    timezone: Option<&str>,
+) -> sqlx::Result<(bool, Option<String>)> {
+    let Some(timezone) = timezone.map(str::trim).filter(|zone| !zone.is_empty()) else {
+        return Ok((false, None));
+    };
+    let Some(zone) = super::zones::iana(timezone) else {
+        return Ok((
+            false,
+            Some(format!(
+                "Harvest's time zone {timezone:?} has no IANA zone Horae knows"
+            )),
+        ));
+    };
+    if !super::provenance::harvest_changed(
+        &mut *conn,
+        org_id,
+        EntityType::Person,
+        user_id,
+        "timezone",
+        &timezone.into(),
+    )
+    .await?
+    {
+        return Ok((false, None));
+    }
+    let moved = sqlx::query!(
+        "UPDATE users u SET timezone = $3
+           FROM harvest_import_map m
+          WHERE u.id = $2 AND u.org_id = $1 AND u.timezone IS DISTINCT FROM $3
+            AND m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+            AND m.horae_id = u.id AND m.created_at = u.created_at",
+        org_id,
+        user_id,
+        zone.name(),
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok((moved > 0, None))
+}
+
 /// Applies a due change under the account's lock. Returns whether the
 /// account moved, or `None` when the archive is refused: the person runs
 /// the import or the mirror, or is the last administrator.

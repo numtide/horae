@@ -41,7 +41,9 @@ As built in PR 4:
 - Access beyond that never follows Harvest: a user assignment's project manager flag and a person's
   email and active flag are counted as unsupported and recorded in `harvest_mirror_differences`
   (data-model.md), which `status` lists as `differences` for an administrator to settle by hand.
-  People's names follow Harvest.
+  People's names follow Harvest. A created person's time zone, and a created project's type
+  (`non_billable` when Harvest does not bill it), follow Harvest when Harvest changes them (004
+  contract, "Time zones" and "Type").
 
 Shadow operations (PR 11, research R-12): the time entry step replays each entry of a page that it
 is about to apply, before the page's import transaction begins, through

@@ -614,6 +614,28 @@ async fn a_created_person_follows_harvest_active_and_an_email_change_is_recorded
     assert_eq!(differences().await, ["email"]);
 }
 
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_a_timezone_change_in_harvest(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let zone = || async {
+        sqlx::query_scalar!(
+            "SELECT timezone FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(zone().await, None);
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"timezone":"Paris","updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(zone().await.as_deref(), Some("Europe/Paris"));
+    assert_eq!(counts(&report, MirrorEntity::Person).updated, 1);
+}
+
 /// The person the mirror acts as is never archived by it, even when the
 /// mirror created them and Harvest archives them.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -947,6 +969,28 @@ async fn a_project_bills_as_harvest_bills_it(pool: PgPool) {
         billing(&pool, &org).await,
         (Some("project".into()), Some(15_000), Some(12_000), 22_500)
     );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_project_harvest_stops_billing_becomes_non_billable(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let project_type = || async {
+        sqlx::query_scalar!(
+            r#"SELECT project_type::text AS "project_type!" FROM projects WHERE org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(project_type().await, "time_and_materials");
+    harvest.lock().unwrap().put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"is_billable":false,"bill_by":"Tasks","updated_at":at(Utc::now())}));
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(project_type().await, "non_billable");
+    // Its time leaves the billable amounts.
+    assert_eq!(billing(&pool, &org).await.3, 0);
 }
 
 /// On a project billed by person, an assignment that uses the default rates

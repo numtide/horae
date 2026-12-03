@@ -236,6 +236,7 @@ async fn resolve_person(
     org: OrgDefaults<'_>,
     shared: &HashSet<String>,
     user: &ApiUser,
+    skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     let name = user.full_name();
     let email = user.email.as_deref().map(keys::trim_ws).unwrap_or_default();
@@ -265,6 +266,13 @@ async fn resolve_person(
     let (key, horae_id, outcome, notice) =
         resolve::resolve_person(conn, org.org_id, &fields).await?;
     resolve::follow_harvest_active(conn, org.org_id, horae_id, user.is_active).await?;
+    let (_, left_out) =
+        resolve::follow_harvest_timezone(conn, org.org_id, horae_id, user.timezone.as_deref())
+            .await?;
+    skipped.extend(left_out.map(|reason| Skipped {
+        field: "timezone",
+        reason,
+    }));
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -423,7 +431,9 @@ async fn resolve_parent(
     skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     Ok(Applied::Parents(match parent {
-        Parent::Person(user) => return resolve_person(conn, org, &catalog.shared, user).await,
+        Parent::Person(user) => {
+            return resolve_person(conn, org, &catalog.shared, user, skipped).await;
+        }
         Parent::TaskAssignment(assignment) => {
             return resolve_task_assignment(conn, cache, org, assignment, skipped).await;
         }

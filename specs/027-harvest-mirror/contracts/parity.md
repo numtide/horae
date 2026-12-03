@@ -24,9 +24,9 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 
 | Layer | Entity | Harvest source | Horae source | Fields |
 | --- | --- | --- | --- | --- |
-| records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; not imported yet: timezone, default rate, cost rate |
+| records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active, timezone (Harvest's Rails zone name as the IANA zone the importer stores); not imported yet: default rate, cost rate |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
-| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: billable, fixed fee, fee, budget kind, budget hours |
+| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, billable (against the `non_billable` type), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: fixed fee, fee, budget kind, budget hours |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
 | records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; not imported yet: project manager, budget |

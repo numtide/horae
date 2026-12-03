@@ -24,6 +24,7 @@ pub mod provenance;
 pub mod report;
 pub mod resolve;
 mod streaming;
+pub(crate) mod zones;
 
 #[cfg(test)]
 mod engine_tests;

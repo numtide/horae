@@ -30,7 +30,7 @@ Data base host: Harvest's API v2 data host (`api.harvestapp.com/v2`).
 | 1 | `GET /clients` | `clients` |
 | 2 | `GET /projects` | `projects` (references `client`) |
 | 3 | `GET /tasks` and `GET /task_assignments` | `tasks` + `project_tasks`: on a project the import created, each assignment, active or not, sets the link's `billable` and `rate_cents` (`hourly_rate`); a new link is active when the assignment and the task are |
-| 4 | `GET /users` | match or create each person (FR-010, superseded by spec 019); rates stay off accounts (019 FR-011) |
+| 4 | `GET /users` | match or create each person (FR-010, superseded by spec 019); rates stay off accounts (019 FR-011); a created person takes `timezone` (below) |
 | 5 | `GET /user_assignments` | `assignments` with `rate_cents`: the assignment's `hourly_rate` when `use_default_rates` is false; else, on a project billed by person, the person's `default_hourly_rate`; else none. Active assignments only, except on a project billed by person (below); an inactive assignment removes nothing |
 | 6 | `GET /time_entries` | `time_entries` (references user/client/project/task by id) |
 
@@ -55,8 +55,15 @@ reports, an hours budget counts non-billable time, Net 30), owned by the organiz
 administrator. A project with settings keeps all of them except the rate mode. The CSV source has
 no billing method, so its projects keep the legacy precedence.
 
-A Horae project the import matched by code or name, rather than created, keeps its own rate mode,
-project rate, task rates and currency. A project counts as created by the import when its
+**Type.** A project Harvest does not bill (`is_billable` false) is `non_billable`; a billable one is
+`time_and_materials`. Unlike the rate mode, the type follows Harvest only when Harvest's changes from
+the last one a run read (kept in `harvest_import_map.harvest_seen`, as D-022 does for people's
+active flag), so a type an administrator sets in Horae stays until Harvest changes the project. The
+first run after this shipped reads every project, so each created project takes Harvest's type
+once.
+
+A Horae project the import matched by code or name, rather than created, keeps its own type, rate
+mode, project rate, task rates and currency. A project counts as created by the import when its
 provenance was recorded in the transaction that inserted it.
 
 **People.** People's default and cost rates stay off their accounts (spec 019 FR-011). On a project
@@ -87,6 +94,14 @@ for example `project 20 hourly_rate` or `user_assignment 31 default_hourly_rate`
 default rate that the assignment would carry). The record and its entries import, and the column
 keeps what it had (none on a new record). Currencies with three decimals (KWD, BHD, JOD, OMR, TND)
 have no rates finer than hundredths in Horae; a production account has none.
+
+**Time zones.** Harvest names a person's zone as Ruby on Rails does ("Berlin", "Mountain Time (US &
+Canada)"); Horae stores the IANA zone (`Europe/Berlin`, `America/Denver`), looked up in a short
+table of the Rails names that are not their zone's city and otherwise by city
+(`importers::harvest::zones`). A person the import or the mirror created takes it when Harvest's
+value changes from the last one a run read, so a zone set in Horae stays until Harvest changes it;
+an account they matched keeps its own (019 FR-003). A name with no known zone is reported as
+`person N timezone` and changes nothing.
 
 Each object carries a stable numeric `id` (→ provenance) and an `updated_at` (→ incremental watermark).
 

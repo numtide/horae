@@ -14,6 +14,7 @@ use uuid::Uuid;
 use super::harvest::Records;
 use super::{Comparison, Ids, Line, Provenance, Scope, cents, minutes, money_text};
 use crate::importers::harvest::billing::{self, ProjectBilling, RateWrite};
+use crate::importers::harvest::zones;
 use crate::ops::Tx;
 
 /// Text for an optional value; absent is empty.
@@ -154,13 +155,16 @@ async fn people(
                 row.email.trim().to_lowercase(),
             ),
             ("active", user.is_active.to_string(), row.active.to_string()),
-        ]);
-        let not_imported = diff_fields([
             (
                 "timezone",
-                opt(user.timezone.as_ref()),
+                // As the importer stores it: the IANA name.
+                opt(user.timezone.as_deref().map(|name| {
+                    zones::iana(name).map_or_else(|| name.to_owned(), |zone| zone.name().to_owned())
+                })),
                 opt(row.timezone.as_ref()),
             ),
+        ]);
+        let not_imported = diff_fields([
             (
                 "default_hourly_rate",
                 money(user.default_hourly_rate.as_ref().and_then(cents)),
@@ -335,6 +339,11 @@ async fn projects(
                 project.is_active.to_string(),
                 row.active.to_string(),
             ),
+            (
+                "billable",
+                project.is_billable.to_string(),
+                (row.project_type != "non_billable").to_string(),
+            ),
         ];
         if let Some(billing) = billing {
             fields.push((
@@ -351,14 +360,6 @@ async fn projects(
             .then(|| project.budget.as_ref().and_then(minutes))
             .flatten();
         let not_imported = [
-            (
-                diff_fields([(
-                    "billable",
-                    project.is_billable.to_string(),
-                    (row.project_type != "non_billable").to_string(),
-                )]),
-                true,
-            ),
             (
                 diff_fields([(
                     "fixed_fee",
