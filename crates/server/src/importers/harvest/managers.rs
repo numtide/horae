@@ -25,6 +25,8 @@
 //! designations and grants change who may see what, and the import's
 //! transaction holds the gate shared for its whole length.
 
+use std::collections::{BTreeMap, btree_map::Entry};
+
 use horae_core::permissions::catalog::Permission;
 use sqlx::{Connection, PgConnection};
 use uuid::Uuid;
@@ -34,6 +36,8 @@ use crate::ops::permissions::{PermissionStorageError, PersonPermissions, load_pe
 /// What a Harvest project manager is given: their projects, and their
 /// projects' time to see and approve. Each grant comes before its
 /// prerequisite, so removing them in order never leaves a grant without one.
+/// The catalog has no project-only time grant, so the time grants also cover
+/// people an administrator made the person manager of (accepted, D-023).
 const GRANTS: [Permission; 4] = [
     Permission::ProjectWriteManaged,
     Permission::ProjectReadManaged,
@@ -161,7 +165,11 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
         .execute(&mut *tx)
         .await?;
     }
-    let mut designated = Vec::new();
+    // The permissions of each person a pending flag designates, read before the
+    // designation is made, so a person whose permissions do not read gets no
+    // designation without its grants; their flags wait for the next run.
+    let mut designated: BTreeMap<Uuid, Option<PersonPermissions>> = BTreeMap::new();
+    let mut unapplied = Vec::new();
     let pending = sqlx::query!(
         "SELECT h.harvest_assignment_id, h.project_id, h.user_id, h.manager, h.designation_id,
                 u.active
@@ -177,6 +185,12 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
             continue;
         }
         let designation = if flag.manager {
+            if let Entry::Vacant(entry) = designated.entry(flag.user_id) {
+                entry.insert(load(&mut tx, org_id, flag.user_id, &mut unapplied).await?);
+            }
+            if designated[&flag.user_id].is_none() {
+                continue;
+            }
             let id = Uuid::now_v7();
             // A designation already there, Harvest's or an administrator's, stays as it is.
             let added = sqlx::query_scalar!(
@@ -200,7 +214,6 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
                 )
                 .await?;
             }
-            designated.push(flag.user_id);
             added.or(flag.designation_id)
         } else {
             changed |= remove(
@@ -223,10 +236,7 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
         .execute(&mut *tx)
         .await?;
     }
-    designated.sort_unstable();
-    designated.dedup();
-    let mut unapplied = Vec::new();
-    changed |= grant(&mut tx, org_id, &designated, &mut unapplied).await?;
+    changed |= grant(&mut tx, org_id, designated).await?;
     changed |= revoke(&mut tx, org_id, &mut unapplied).await?;
     if changed {
         sqlx::query!(
@@ -276,25 +286,15 @@ async fn remove(
 /// Gives the [`GRANTS`] to each person a flag Harvest just set designates,
 /// if they lack them, and records what it added. Only a change in Harvest
 /// gives them, so a grant an administrator later takes away stays away. A
-/// person whose permissions do not read is left out and their flags stay
-/// pending, so the next run tries again.
+/// person whose permissions did not read (`None`) was not designated.
 async fn grant(
     conn: &mut PgConnection,
     org_id: Uuid,
-    people: &[Uuid],
-    unapplied: &mut Vec<Unapplied>,
+    people: BTreeMap<Uuid, Option<PersonPermissions>>,
 ) -> anyhow::Result<bool> {
     let mut changed = false;
-    for &user_id in people {
-        let Some(mut permissions) = load(conn, org_id, user_id, unapplied).await? else {
-            sqlx::query!(
-                "UPDATE harvest_project_managers SET applied = false
-                  WHERE org_id = $1 AND user_id = $2 AND manager",
-                org_id,
-                user_id,
-            )
-            .execute(&mut *conn)
-            .await?;
+    for (user_id, permissions) in people {
+        let Some(mut permissions) = permissions else {
             continue;
         };
         let added: Vec<Permission> = GRANTS

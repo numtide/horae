@@ -875,11 +875,14 @@ async fn an_unreadable_permission_state_is_reported_not_fatal(pool: PgPool) {
         "{:?}",
         report.errors
     );
+    // No designation without the grants that go with it.
+    assert_eq!(designations(&pool, &org).await, 0);
     set_version(version).await;
     assert_eq!(managed_grants(&pool, &org, person).await, NONE);
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
     assert_eq!(managed_grants(&pool, &org, person).await, ALL);
 }
 

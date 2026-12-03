@@ -130,6 +130,12 @@ change is applied after the run commits under the access gate, and each designat
 change is audited (`harvest.*` in `audit_log`). Only an active person is designated: a flag on an
 inactive one waits, and a person who stops being active (in Harvest or in Horae) loses the
 designations and grants Harvest gave at the next run, and gets them back once active again.
+Reactivation resumes the management as a new flag would, so it gives the grants again even if an
+administrator removed them while the person was inactive. The catalog has no project-only time
+grant: `TimeReadManaged` and `TimeApproveManaged` also cover the time of people the person
+manages (`person_management_assignments`). Those relationships exist only when an administrator
+creates them, and the user accepted the wider reach (2026-12-03); when Harvest's last management
+ends and the time grants go, such relationships stay but no longer give access to that time.
 When Harvest takes the flag away, the designation it made goes; an administrator's designation
 stays. Harvest deletes the assignment when a person is taken off a project, and no later run reads
 it, so a run that reads every assignment (every import, and a full mirror pass; never under
