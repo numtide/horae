@@ -339,32 +339,242 @@ async fn entry_invoice(pool: &PgPool, org: &Org) -> (String, Option<String>) {
     (row.state, row.number)
 }
 
-/// An incremental pass reads only the invoices changed since its mark, so an
-/// entry that changed on an older invoice must keep its link.
-#[sqlx::test(migrator = "crate::db::MIGRATOR")]
-#[ignore = "fails on master too: the pass's cache has no slot for an unchanged invoice, so the entry is unlinked"]
-async fn an_entry_changed_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
-    let (org, harvest, server) = mirrored(&pool).await;
+/// Entry 10 billed on invoice 1001, both last changed an hour ago and
+/// mirrored: an incremental pass reads neither again until Harvest moves it.
+async fn billed_on_an_old_invoice(pool: &PgPool) -> (Org, Shared, Server) {
+    let (org, harvest, server) = mirrored(pool).await;
     let old = at(Utc::now() - Duration::hours(1));
     {
         let mut harvest = harvest.lock().unwrap();
         harvest.put("invoices", json!({"id":50,"client":{"id":1},"number":"1001","amount":150.0,"due_amount":150.0,
             "currency":"USD","state":"open","issue_date":"2026-11-03","updated_at":old,
             "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
-        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff","billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":old}));
+        harvest.put("time_entries", billed_entry("kickoff", &old));
     }
-    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    pass(pool, &org, &server, PassScope::Full).await.unwrap();
     assert_eq!(
-        entry_invoice(&pool, &org).await,
+        entry_invoice(pool, &org).await,
         ("invoiced".into(), Some("1001".into()))
     );
-    let now = at(Utc::now());
-    harvest.lock().unwrap().put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff call","billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":now}));
+    (org, harvest, server)
+}
+
+fn billed_entry(notes: &str, updated_at: &str) -> Value {
+    json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":notes,"billable":true,"is_billed":true,
+        "invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},
+        "billable_rate":100,"updated_at":updated_at})
+}
+
+/// Entry 10 as Horae holds it: notes, minutes, frozen rounding, state and
+/// invoice number.
+async fn stored_entry(
+    pool: &PgPool,
+    org: &Org,
+) -> (Option<String>, i32, Option<i32>, String, Option<String>) {
+    let row = sqlx::query!(
+        r#"SELECT te.notes, te.minutes, te.rounded_minutes, te.state::text AS "state!",
+                  i.number AS "number?"
+             FROM time_entries te LEFT JOIN invoices i ON i.id = te.invoice_id
+            WHERE te.org_id = $1"#,
+        org.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (
+        row.notes,
+        row.minutes,
+        row.rounded_minutes,
+        row.state,
+        row.number,
+    )
+}
+
+/// Invoice 1001's total and subtotal, and its line amounts.
+async fn invoice_amounts(pool: &PgPool, org: &Org) -> (i64, i64, Vec<i64>) {
+    let invoice = sqlx::query!(
+        r#"SELECT id, total_cents, subtotal_cents AS "subtotal_cents!" FROM invoices
+            WHERE org_id = $1 AND number = '1001'"#,
+        org.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let lines = sqlx::query_scalar!(
+        "SELECT amount_cents FROM harvest_invoice_lines WHERE invoice_id = $1 ORDER BY position",
+        invoice.id
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    (invoice.total_cents, invoice.subtotal_cents, lines)
+}
+
+/// Harvest's edit of entry 10: new notes and 1.6 hours (96 minutes).
+fn edit_entry(harvest: &Shared, invoice: i64) {
+    let mut entry = billed_entry("kickoff call", &at(Utc::now()));
+    entry["hours"] = json!(1.6);
+    entry["invoice"] = json!({ "id": invoice });
+    harvest.lock().unwrap().put("time_entries", entry);
+}
+
+/// Harvest wins for what it billed (spec 027): the import's billed time takes
+/// Harvest's fields, keeps its invoice and freezes its rounding again, while
+/// the imported invoice keeps Harvest's amounts.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_edit_to_time_on_an_imported_invoice_is_applied(pool: PgPool) {
+    let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;
+    sqlx::query!(
+        "UPDATE organizations SET round_minutes = 15, round_dir = 'up' WHERE id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let before = invoice_amounts(&pool, &org).await;
+    edit_entry(&harvest, 50);
     let report = pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(counts(&report, MirrorEntity::TimeEntry).updated, 1);
+    assert_eq!(
+        stored_entry(&pool, &org).await,
+        (
+            Some("kickoff call".into()),
+            96,
+            Some(105),
+            "invoiced".into(),
+            Some("1001".into())
+        )
+    );
+    assert_eq!(invoice_amounts(&pool, &org).await, before);
+    // Applied, so the next pass finds nothing to do.
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+}
+
+/// Billed on an invoice Horae never imported: billed with no invoice, and
+/// Harvest's edit applies the same way.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_edit_to_time_billed_without_an_invoice_is_applied(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let mut entry = billed_entry("kickoff", &at(Utc::now() - Duration::hours(1)));
+    entry["invoice"] = json!({"id": 99});
+    harvest.lock().unwrap().put("time_entries", entry);
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    edit_entry(&harvest, 99);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        stored_entry(&pool, &org).await,
+        (
+            Some("kickoff call".into()),
+            96,
+            Some(96),
+            "invoiced".into(),
+            None
+        )
+    );
+}
+
+/// What Horae did to billed time stands: Harvest's edit is refused and
+/// reported, and the entry keeps its fields.
+async fn assert_edit_refused(pool: &PgPool, org: &Org, harvest: &Shared, server: &Server) {
+    edit_entry(harvest, 50);
+    let report = pass(pool, org, server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.location == "time_entry 10"),
+        "{:?}",
+        report.errors
+    );
+    let (notes, minutes, ..) = stored_entry(pool, org).await;
+    assert_eq!((notes.as_deref(), minutes), (Some("kickoff"), 90));
+}
+
+/// Keeps the import's record of the entry's version, so only the state
+/// written here reads as Horae's.
+async fn as_imported(pool: &PgPool, org: &Org) {
+    sqlx::query!(
+        "UPDATE harvest_import_map m SET horae_updated_at = te.updated_at
+           FROM time_entries te
+          WHERE m.org_id = $1 AND m.harvest_entity_type = 'time_entry' AND te.id = m.horae_id",
+        org.id
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_edit_to_billed_time_edited_in_horae_is_refused(pool: PgPool) {
+    let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;
+    sqlx::query!(
+        "UPDATE time_entries SET billable = false WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_edit_refused(&pool, &org, &harvest, &server).await;
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_edit_to_time_on_a_horae_invoice_is_refused(pool: PgPool) {
+    let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;
+    sqlx::query!(
+        "UPDATE invoices SET source = 'horae' WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_edit_refused(&pool, &org, &harvest, &server).await;
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_edit_to_time_submitted_in_horae_is_refused(pool: PgPool) {
+    let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;
+    sqlx::query!(
+        "UPDATE time_entries SET state = 'submitted', invoice_id = NULL WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    as_imported(&pool, &org).await;
+    assert_edit_refused(&pool, &org, &harvest, &server).await;
+}
+
+/// Harvest moves a billed entry's version without changing its fields (a
+/// re-rate, for one). The pass does not re-read the invoice, and the entry
+/// keeps its link.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_entry_moved_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
+    let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;
+    let now = at(Utc::now());
+    harvest
+        .lock()
+        .unwrap()
+        .put("time_entries", billed_entry("kickoff", &now));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let invoices = counts(&report, MirrorEntity::Invoice);
+    assert_eq!(
+        (invoices.created, invoices.updated, invoices.skipped),
+        (0, 0, 0)
+    );
     assert_eq!(
         entry_invoice(&pool, &org).await,
         ("invoiced".into(), Some("1001".into()))
