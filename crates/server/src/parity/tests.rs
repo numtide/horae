@@ -627,6 +627,10 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
         rounded["amount"] = num("100.01");
         rounded["due_amount"] = num("100.01");
         world.expenses.push((2, 2500));
+        // A draft Horae lacks is a plain difference, not `unsupported`.
+        world
+            .invoices
+            .push(invoice(902, "1003", "draft", &[("10.00", None)]));
         let budgeted = world.projects.iter_mut().find(|p| p["id"] == 2).unwrap();
         budgeted["budget_by"] = json!("project");
         budgeted["budget"] = num("10");
@@ -637,6 +641,8 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
 
     let missing = find(&findings, "time_entry", |f| f.harvest_id == Some(16));
     assert_eq!(class(missing), ("missing_in_horae", None));
+    let draft = find(&findings, "invoice", |f| f.harvest_id == Some(902));
+    assert_eq!(class(draft), ("missing_in_horae", None));
     // An entry created in Horae is counted, not listed.
     assert!(!findings.iter().any(|f| f.horae_id == Some(extra)));
     let created = find(&findings, "time_entry", |f| {

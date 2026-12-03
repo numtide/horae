@@ -83,8 +83,9 @@ Harvest's line items do not say which time entries they cover; only the entry po
   and invoiceable again, in Horae. Import drafts? → A: Yes, as Horae drafts with Harvest's lines and
   amounts as Harvest has them (a draft's lines may be edited by hand and need not match its time).
   Their time is linked and invoiced like time on an issued invoice. Issued later in Harvest, the same
-  Horae invoice is updated; deleted in Harvest, its time reopens through the entries, as for a
-  deleted issued invoice. An imported issued invoice that Harvest turns back into a draft becomes a
+  Horae invoice is updated; once Harvest no longer lists it, it is removed and its time reopened,
+  whether or not Harvest moved its entries' versions (a draft billed nothing, so nothing of it is
+  kept). An imported issued invoice that Harvest turns back into a draft becomes a
   draft and keeps its time (replaces Q14). An imported draft can be voided in Horae, not sent.
 
 ## User Scenarios & Testing *(mandatory)*
@@ -236,8 +237,11 @@ state of their entries.
   not move, so an incremental read would miss them.
 - An imported invoice that Harvest turns back into a draft: updated to a draft, its time kept;
   issued again, updated to its new state (Q15).
-- A draft deleted in Harvest: Harvest unbills its time, which moves each entry's `updated_at`, so the
-  next run reopens it (FR-012); the draft itself is left and reported as no longer listed (FR-014).
+- A draft deleted in Harvest: the next run or mirror pass, which lists every Harvest invoice id over
+  all pages, finds it missing, removes it, reopens its time (a submitted entry keeps its state and
+  loses the link) and lists its number in the report. This does not wait for Harvest to move the
+  entries' `updated_at`. An issued invoice Harvest no longer lists is left as it is and reported
+  (FR-014).
 - A voided imported invoice that Harvest changes comes back with its time linked by a full read.
   That full read stays due until a run finishes without errors, so a job that stops after the
   invoice phase leaves it to the next one.
@@ -312,8 +316,10 @@ state of their entries.
   the same Horae invoice instead of creating another. An unchanged invoice MUST be counted as skipped
   and MUST NOT be rewritten.
 - **FR-014**: A later run MUST update an imported invoice's state, amounts due, dates, texts and lines
-  to Harvest's. An imported invoice that Harvest no longer lists MUST be left as it is and reported.
-  An imported invoice that Harvest turns back into a draft MUST become a draft and keep its time; an
+  to Harvest's. An imported issued invoice that Harvest no longer lists MUST be left as it is and
+  reported. An imported draft that Harvest no longer lists MUST be removed, its time reopened, and
+  its number reported. Every run and mirror pass MUST list every Harvest invoice id to tell which
+  ones are gone. An imported invoice that Harvest turns back into a draft MUST become a draft and keep its time; an
   imported draft that Harvest issues MUST be updated to its new state, never imported again.
   Invoices made in Horae MUST never be changed by an import.
 - **FR-015**: An imported invoice MUST keep Harvest's number. A Harvest number that a Horae-made

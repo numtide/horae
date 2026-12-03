@@ -28,6 +28,8 @@ new keys.
 ```
 
 - `invoices` counts each Harvest invoice once, drafts included (Q15).
+- `drafts_removed` (list of numbers, next to `summary`) names the imported drafts Harvest no longer
+  lists, which the run removed; their reopened entries count in `links.unlinked`.
 - `links.linked` counts entries newly linked or relinked; an entry already linked to the same invoice
   counts in neither.
 - `invoice_scan` is `"full"` when the run read invoices and entries in full because invoices had never

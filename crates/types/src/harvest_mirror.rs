@@ -156,6 +156,10 @@ pub struct MirrorPassReport {
     /// The Harvest account has its invoices feature off: the pass read none.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub invoices_off: bool,
+    /// Numbers of imported drafts Harvest no longer lists, removed by the
+    /// pass with their time reopened.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts_removed: Vec<String>,
     /// The time entries the pass replayed through Horae's operations.
     #[serde(default)]
     pub operations: ReplayCounts,
@@ -199,6 +203,7 @@ impl MirrorPassReport {
             idle: None,
             limited_access: false,
             invoices_off: false,
+            drafts_removed: Vec::new(),
             operations: ReplayCounts::default(),
         }
     }

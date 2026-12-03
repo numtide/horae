@@ -226,7 +226,10 @@ pub(super) async fn apply_batch(
         + data.user_assignments.len();
     if range.end >= catalog {
         let invoices = range.start.saturating_sub(catalog)..range.end - catalog;
-        super::invoices::apply_batch(tx, cache, org.org_id, data, report, invoices).await?;
+        // An import reads every invoice, so its catalog is the listing.
+        let listed = data.invoices.iter().map(|invoice| invoice.id).collect();
+        super::invoices::apply_batch(tx, cache, org.org_id, (data, &listed), report, invoices)
+            .await?;
     }
     Ok(())
 }

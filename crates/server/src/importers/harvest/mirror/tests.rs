@@ -27,6 +27,8 @@ struct Harvest {
     totals: HashMap<String, u64>,
     /// The `Date` header of every response.
     date: Option<String>,
+    /// Records per page, following `links.next`; one page when unset.
+    page_size: Option<usize>,
 }
 
 type Shared = Arc<Mutex<Harvest>>;
@@ -82,8 +84,32 @@ fn answer(harvest: &Shared, url: &openidconnect::url::Url) -> Response {
         })
         .cloned()
         .collect();
+    let (records, next) = match harvest.page_size {
+        Some(size) => {
+            let number: usize = url
+                .query_pairs()
+                .find(|(key, _)| key == "page")
+                .map_or(1, |(_, value)| value.parse().unwrap());
+            let next = (records.len() > number * size).then(|| {
+                let kept: Vec<_> = url
+                    .query_pairs()
+                    .filter(|(key, _)| key != "page")
+                    .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                    .collect();
+                let mut next = url.clone();
+                next.query_pairs_mut()
+                    .clear()
+                    .extend_pairs(kept)
+                    .append_pair("page", &(number + 1).to_string());
+                next.to_string()
+            });
+            let page = records.into_iter().skip((number - 1) * size).take(size);
+            (page.collect::<Vec<_>>(), next)
+        }
+        None => (records, None),
+    };
     let total = harvest.totals.get(&collection).copied();
-    let mut page = json!({ collection: records, "links": {"next": null} });
+    let mut page = json!({ collection: records, "links": {"next": next} });
     if let Some(total) = total {
         page["total_entries"] = total.into();
     }
@@ -369,6 +395,55 @@ async fn an_entry_changed_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
         entry_invoice(&pool, &org).await,
         ("invoiced".into(), Some("1001".into()))
     );
+}
+
+/// A pass lists every invoice over all of Harvest's pages. A draft Harvest
+/// deleted is removed and its time reopened, though its entry's version did
+/// not move; a draft on a later page stays.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_removes_a_deleted_draft_from_a_listing_over_pages(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    let draft = |id: i64, number: &str| {
+        json!({"id":id,"client":{"id":1},"number":number,"amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":id * 10,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]})
+    };
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.page_size = Some(1);
+        harvest.put("invoices", draft(50, "1001"));
+        harvest.put("invoices", draft(51, "1002"));
+        harvest.put("invoices", draft(52, "1003"));
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"billable":true,"is_billed":true,"invoice":{"id":51},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":old}));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1002".into()))
+    );
+
+    harvest
+        .lock()
+        .unwrap()
+        .records
+        .get_mut("invoices")
+        .unwrap()
+        .retain(|invoice| invoice["id"] != 51);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.drafts_removed, ["1002"]);
+    assert_eq!(entry_invoice(&pool, &org).await, ("open".into(), None));
+    let numbers = sqlx::query_scalar!(
+        "SELECT number FROM invoices WHERE org_id = $1 ORDER BY number",
+        org.id
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(numbers, ["1001", "1003"]);
 }
 
 /// A Harvest draft comes in as a read-only draft that bills its time, and

@@ -982,11 +982,11 @@ async fn a_draft_bills_its_time_and_is_sent_once_harvest_issues_it(pool: PgPool)
     assert_eq!(billing(&pool, org).await, [on_draft]);
 }
 
-/// A draft deleted in Harvest unbills its time there, which moves each
-/// entry's version (T002): the next run reopens the time, as for a deleted
-/// issued invoice, and counts the draft as no longer listed.
+/// A draft deleted in Harvest is removed as soon as Harvest no longer lists
+/// it, and its time reopens, even when the run reads none of its entries
+/// (Harvest may not move their versions).
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn a_deleted_draft_reopens_its_time(pool: PgPool) {
+async fn a_deleted_draft_is_removed_and_reopens_its_time(pool: PgPool) {
     let org = setup(&pool).await;
     let source = draft_data();
     apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
@@ -995,20 +995,56 @@ async fn a_deleted_draft_reopens_its_time(pool: PgPool) {
 
     let mut deleted = source.clone();
     deleted.invoices.clear();
-    deleted.time_entries[0].is_billed = false;
-    deleted.time_entries[0].invoice = None;
-    deleted.time_entries[0].updated_at = Some(day(5));
+    deleted.time_entries.clear();
     let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &deleted, day(6))
         .await
         .unwrap();
+    assert_eq!(report.drafts_removed, ["1001"]);
     assert_eq!(report.summary.links.unlinked, 1);
-    assert_eq!(report.invoices_no_longer_listed, 1);
+    assert_eq!(report.invoices_no_longer_listed, 0);
     assert_eq!(
         billing(&pool, org).await,
         [(10, EntryState::Open, None, None)]
     );
     assert!(provenance_current(&pool, org, 10).await);
+    assert_eq!(
+        sqlx::query_scalar!("SELECT count(*) FROM invoices WHERE org_id = $1", org)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        Some(0)
+    );
     assert_eq!(uninvoiced_minutes(&pool, org).await, 75);
+}
+
+/// An issued invoice Harvest no longer lists is left as it is, its time
+/// still billed, and reported (FR-014).
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_issued_invoice_no_longer_listed_is_kept_and_reported(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut source = draft_data();
+    source.invoices[0].state = "open".into();
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
+        .await
+        .unwrap();
+
+    let mut missing = source.clone();
+    missing.invoices.clear();
+    missing.time_entries.clear();
+    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &missing, day(6))
+        .await
+        .unwrap();
+    assert!(report.drafts_removed.is_empty());
+    assert_eq!(report.invoices_no_longer_listed, 1);
+    assert_eq!(report.summary.links, LinkCounts::default());
+    assert_eq!(
+        invoice_status(&pool, org, "1001").await,
+        InvoiceStatus::Sent
+    );
+    assert_eq!(
+        billing(&pool, org).await,
+        [(10, EntryState::Invoiced, Some("1001".to_owned()), Some(75))]
+    );
 }
 
 /// An imported invoice Harvest turns back into a draft stays the same

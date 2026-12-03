@@ -527,6 +527,10 @@ pub struct ImportReport {
     /// there are never more than the invoices the run lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invoices_removed: Vec<String>,
+    /// Numbers of imported drafts Harvest no longer lists, removed with their
+    /// time reopened: a deleted draft billed nothing (Q15).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts_removed: Vec<String>,
     /// API runs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_scan: Option<EntryScan>,
@@ -576,6 +580,8 @@ struct ImportReportWire {
     #[serde(default)]
     invoices_removed: Vec<String>,
     #[serde(default)]
+    drafts_removed: Vec<String>,
+    #[serde(default)]
     invoice_scan: Option<EntryScan>,
     #[serde(default)]
     limited_access: bool,
@@ -613,6 +619,7 @@ impl TryFrom<ImportReportWire> for ImportReport {
             omitted_link_conflicts: wire.omitted_link_conflicts,
             invoices_no_longer_listed: wire.invoices_no_longer_listed,
             invoices_removed: wire.invoices_removed,
+            drafts_removed: wire.drafts_removed,
             invoice_scan: wire.invoice_scan,
             limited_access: wire.limited_access,
             invoices_off: wire.invoices_off,
@@ -640,6 +647,7 @@ impl ImportReport {
             omitted_link_conflicts: 0,
             invoices_no_longer_listed: 0,
             invoices_removed: Vec::new(),
+            drafts_removed: Vec::new(),
             invoice_scan: None,
             limited_access: false,
             invoices_off: false,
