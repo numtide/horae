@@ -433,6 +433,9 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     await expect(dialog).toContainText('excess EUR 0.10');
     await dialog.getByRole('button', { name: 'Confirm excess and save', exact: true }).click();
     await expect(saved).toBeVisible();
+    // Close it so the next "Draft saved" can only come from the next save.
+    await saved.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(saved).toHaveCount(0);
     assert.equal(Number(sql(`SELECT net_before_tax_cents FROM invoice_line_items WHERE invoice_id='${result.invoice.id}'`)), 12510);
     assert.equal(Number(sql(`SELECT amount_cents FROM project_fee_occurrences WHERE project_id='${project.id}'`)), 12500);
     assert.equal(Number(sql('SELECT count(*) FROM invoices')), invoicesBefore + 1);
