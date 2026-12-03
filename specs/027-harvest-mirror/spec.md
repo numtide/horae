@@ -104,6 +104,7 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
   the four before, and the week's approval when the account uses approvals.
 - Projects billed by person (`bill_by = People`) are one known `unsupported` finding per project per
   run, with their amounts; amount differences on aggregates that include them are known too.
+  (Superseded by #499, see FR-031.)
 - Fields the importer does not carry yet are compared and classified `not_imported`, one finding per
   field, with a per-field summary on the run saying how many records each affects and whether it can
   change an amount. Amounts never hide behind this rule: they also show in the totals layer.
@@ -111,6 +112,35 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
   minutes) plus half the report's last digit; such a difference is `rounding`, with the bound's
   inputs kept in the finding. An entry's minutes match its hours within half a minute.
 - Harvest's draft invoices, which the importer leaves out, are known `unsupported`.
+
+Review of PR 7, same day: an independent review planted seven differences that came out clean. The
+maintainer approved these corrections, which supersede the bullets above where they differ:
+
+- Stale is per aggregate, not per day: only the aggregates a changed record belongs to (before and
+  after the change), and for the uninvoiced layer only the client it touches. A changed person,
+  client or task makes nothing stale; a project changed after the snapshot makes its entries'
+  clients stale. A record deleted in Harvest makes nothing stale.
+- A finding is confirmed against the latest earlier run that compared its scope (the month or week
+  of a totals finding), so months compared in rotation can be confirmed. The fingerprint leaves the
+  differing fields and their values out, so a difference whose value moves, or that another field
+  joins, still confirms. A night that did not compare the finding (in flight or stale) neither
+  confirms it nor resets it.
+- The rounding rule checks each side against the aggregate's own Harvest entries, exactly: Horae
+  must hold what its conversion and pricing give for those entries (and the sum of its own lines),
+  and Harvest's report must print the entries' exact sum to within half its last digit, plus
+  for hours what converting each entry to whole minutes moved it (Harvest's report can sum a
+  finer time than the listing's hours). A whole
+  missing or extra entry is never rounding. Horae is held to that even when both sides print the
+  same figure, since an entry only Horae has can close the gap between the two.
+- Projects billed by person: their share is taken out of an aggregate's amount on both sides, and
+  the aggregate is `unsupported` only when the rest agrees. (Superseded once #499 imported people's
+  rates: these projects are now compared like any other.)
+- A report amount one side withholds is a difference. Records that differ only in fields the
+  importer does not carry are counted, with one finding per field. Horae records without
+  provenance are counted per entity (`created_in_horae`), not listed one by one.
+- The panel shows in flight and stale as not compared yet, apart from the explained ones. A run
+  whose job ended without it reads as failed. Harvest is read without the import's lock, and report
+  pages are paced on a clock shared by all runs.
 
 ### Session 2026-12-01 (shadow operations)
 
@@ -250,7 +280,7 @@ Every night, and whenever an administrator asks, Horae compares itself with Harv
 each record, the report totals by month, and each invoice. The result is stored with its counts per
 class and a downloadable CSV of every difference. Differences that a known rule explains, such as
 invoice rounding, are classified apart. A difference that appears in two consecutive runs and no rule
-explains raises an alert.
+explains raises an alert (two consecutive runs that compared it, FR-032).
 
 **Why this priority**: it is the evidence the company needs before switching, and the reason to run
 the mirror at all.
@@ -450,8 +480,9 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
 - A record Harvest reports with a value Horae refuses (an invalid currency, an unknown time zone):
   the record is an error in the pass report, the rest of the pass continues, and the record's entity
   watermark stops just before it, so the next pass tries it again.
-- Parity's report layer needs more requests than the Reports API allows in one run: the job paces
-  itself under the limit and, for long histories, spreads older months over several nights
+- Parity's report layer needs more requests than the Reports API allows in one run: its requests go
+  through the account's limiter, shared with the mirror and the importer (research R-1), and, for
+  long histories, spreads older months over several nights
   (FR-035).
 - Two server instances: only one runs the scheduler at a time; workers on both may claim jobs, and a
   concurrency key still allows one pass per organization.
@@ -603,16 +634,18 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   import has completed. It compares against a snapshot time: with the mirror off, the start of the
   last committed import, which the run records so its age shows; with the mirror on, the last
   finished pass's watermarks. A record changed or created in Harvest after the snapshot MUST be
-  counted as in flight and not compared, and an aggregate over a period such a record touches MUST
-  be counted as stale.
+  counted as in flight and not compared, and an aggregate that record belongs to, before or after
+  the change, MUST be counted as stale. No other aggregate of the same period may be.
 - **FR-028**: Layer 1, records: for people, clients, projects, tasks, assignments, time entries and
   invoices, the job MUST list each entity from Harvest and from Horae, normalize both with the
   importer's conversions, pair them by Harvest id, and classify each pair as equal, missing in Horae,
   extra in Horae or different. A different pair MUST name each differing field with both values.
   Time entries compare date, person, project, task, minutes, billable, rate, notes, invoiced state
   and invoice, and their approval when the account uses approvals. Fields the importer does not
-  carry yet are compared too, one known `not_imported` finding per field, and each run lists them
-  with the records they affect and whether they can change an amount.
+  carry yet are compared too: a record that differs only in them is known (`not_imported`), each
+  such field is stored once per run with the records it affects, and the run lists them with
+  whether they can change an amount. Horae records without Harvest provenance are counted per
+  entity (`created_in_horae`).
 - **FR-029**: Layer 2, totals: for each month in range, the job MUST compare Harvest's time reports
   by client, project, task and person with the same aggregations computed by the operations behind
   Horae's reports (hours, billable hours and billable amount per currency); hours and billable hours
@@ -627,17 +660,27 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   entries.
 - **FR-031**: Differences that a known rule explains MUST be classified as known divergences with the
   rule's name, not as failures:
-  - rounding: an invoice or report amount whose difference from Harvest is at most the number of
-    lines (or entries) times half a minor unit, and whose Horae value equals the sum of Horae's
-    rounded lines (spec 026, FR-023); report hours that differ by at most half a minute per entry
-    plus half the report's last digit;
-  - unsupported: what Horae does not model (projects billed by person, Harvest's draft invoices);
-  - not imported: a field the importer does not carry yet (FR-028);
+  - rounding: an invoice amount whose difference from Harvest is at most the number of lines times
+    half a minor unit, and whose Horae value equals the sum of Horae's rounded lines (spec 026,
+    FR-023); a report amount or hours total whose Horae value is exactly what Horae's conversion
+    and pricing give for the aggregate's own Harvest entries (and, for amounts, the sum of its own
+    lines), and whose Harvest value is those entries' exact sum to within half the report's last
+    digit (for hours, plus what converting each entry to whole minutes moved it);
+  - unsupported: what Horae does not model (Harvest's draft invoices). Projects billed by person
+    are compared like any other since the import carries people's rates (#499);
+  - not imported: a field the importer does not carry yet (FR-028); in a report amount the
+    share of fixed-fee projects, when the rest of the aggregate agrees; and Harvest entries with
+    negative hours, which the importer refuses, with the totals they explain;
+  - created in Horae: a Horae record without Harvest provenance (FR-028);
   - deletion pending: a record gone from Harvest since the last reconciliation (mirror only);
   - in flight: a record changed after the snapshot (FR-027);
-  - stale: an aggregate over a period an in-flight or deleted record touches (FR-027).
+  - stale: an aggregate an in-flight record belongs to (FR-027).
+    A report amount one side withholds MUST be a difference, not a skipped comparison.
 - **FR-032**: A difference MUST count as unexplained only when the same finding (same layer, entity,
-  ids, class and values) appears in two consecutive runs. A first sighting MUST be shown as pending.
+  ids or aggregate and class, whatever its differing fields and their values) appears in two
+  consecutive runs that compared it: for a month or week compared in rotation, the latest earlier
+  run that compared that month or week, passing over runs where it was in flight or stale. A first
+  sighting MUST be shown as pending.
 - **FR-033**: Each run MUST be stored with its date, the watermarks it compared, its counts per class
   and per layer, and a detail of every finding that is not equal, downloadable as CSV. Runs and their
   counts MUST be kept for at least a year; their detail for at least 90 days.

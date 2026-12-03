@@ -3,10 +3,9 @@
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
 
 use chrono::NaiveDate;
-use horae_core::parity::{month_end, report_wait};
+use horae_core::parity::month_end;
 use horae_harvest::http::ApiHttp;
 use horae_harvest::v2::{
     ApiClient, ApiCompany, ApiInvoice, ApiProject, ApiTask, ApiTaskAssignment, ApiTimeEntry,
@@ -52,8 +51,6 @@ pub(super) struct Reader {
     pub access: String,
     pub account: String,
     pub stopped: Arc<AtomicBool>,
-    /// When each report request was sent, to keep under the Reports API limit.
-    report_clock: (Instant, Vec<Duration>),
 }
 
 impl Reader {
@@ -63,10 +60,12 @@ impl Reader {
             access,
             account,
             stopped,
-            report_clock: (Instant::now(), Vec::new()),
         }
     }
 
+    /// Every page of a collection. The client's per-account limiter, shared
+    /// with the importer and the mirror, paces the pages; those under
+    /// `reports/` count against the Reports API limit.
     fn list<T: serde::de::DeserializeOwned>(
         &mut self,
         collection: &str,
@@ -111,24 +110,6 @@ impl Reader {
         })
     }
 
-    /// One report request, waiting first if the window is full.
-    fn report<T: serde::de::DeserializeOwned>(
-        &mut self,
-        collection: &str,
-        filters: &[(&str, String)],
-    ) -> anyhow::Result<Vec<T>> {
-        let (origin, sent) = &self.report_clock;
-        let wait = report_wait(sent, origin.elapsed());
-        let until = Instant::now() + wait;
-        while Instant::now() < until {
-            anyhow::ensure!(!self.stopped.load(Ordering::Relaxed), "parity run stopped");
-            std::thread::sleep((until - Instant::now()).min(Duration::from_millis(200)));
-        }
-        let now = self.report_clock.0.elapsed();
-        self.report_clock.1.push(now);
-        self.list(collection, filters)
-    }
-
     pub fn reports(
         &mut self,
         months: &[NaiveDate],
@@ -148,24 +129,21 @@ impl Reader {
             let filters = range(month, month_end(month));
             month_reports.push(MonthReports {
                 month,
-                clients: self.report("reports/time/clients", &filters)?,
-                projects: self.report("reports/time/projects", &filters)?,
-                tasks: self.report("reports/time/tasks", &filters)?,
-                team: self.report("reports/time/team", &filters)?,
+                clients: self.list("reports/time/clients", &filters)?,
+                projects: self.list("reports/time/projects", &filters)?,
+                tasks: self.list("reports/time/tasks", &filters)?,
+                team: self.list("reports/time/team", &filters)?,
             });
         }
         let mut week_reports = Vec::with_capacity(weeks.len());
         for &(first, last) in weeks {
-            week_reports.push((
-                first,
-                self.report("reports/time/team", &range(first, last))?,
-            ));
+            week_reports.push((first, self.list("reports/time/team", &range(first, last))?));
         }
         let mut uninvoiced = Vec::with_capacity(windows.len());
         for &(from, to) in windows {
             uninvoiced.push((
                 (from, to),
-                self.report("reports/uninvoiced", &range(from, to))?,
+                self.list("reports/uninvoiced", &range(from, to))?,
             ));
         }
         Ok(Reports {

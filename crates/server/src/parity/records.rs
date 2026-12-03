@@ -4,15 +4,16 @@
 //! (`not_imported`), so the gaps stay visible without hiding a real
 //! difference.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use horae_core::importers::harvest::types::EntityType;
-use horae_core::parity::{Facts, FieldDiff, Outcome, diff_fields};
+use horae_core::parity::{Facts, FieldDiff, Layer, Outcome, diff_fields};
 use uuid::Uuid;
 
 use super::harvest::Records;
-use super::{Comparison, Ids, Provenance, Scope, cents, minutes, money_text};
+use super::{Comparison, Ids, Line, Provenance, Scope, cents, minutes, money_text};
+use crate::importers::harvest::billing::{self, ProjectBilling, RateWrite};
 use crate::ops::Tx;
 
 /// Text for an optional value; absent is empty.
@@ -28,16 +29,29 @@ fn money(value: Option<i64>) -> String {
     value.map(money_text).unwrap_or_default()
 }
 
-/// Compares every record; returns the days of entries deleted in Harvest
-/// since the snapshot, which make their aggregates stale.
+/// Horae's rate as compared with Harvest's. A project Harvest bills by
+/// project or by nothing is Horae's project mode, where the importer
+/// stores a rate Harvest leaves out as 0: that 0 is Harvest's missing rate.
+fn horae_rate(horae: Option<i64>, harvest_missing: bool, bill_by: Option<&str>) -> String {
+    let project_mode = !matches!(bill_by, Some("Tasks" | "People"));
+    if project_mode && harvest_missing && horae == Some(0) {
+        String::new()
+    } else {
+        money(horae)
+    }
+}
+
+/// Compares every record; returns Horae's entries as the totals layer sums
+/// them, and adds to `scope.touched` where Horae still holds entries that
+/// changed in Harvest after the snapshot.
 pub(super) async fn compare(
     tx: &mut Tx,
     org_id: Uuid,
-    scope: &Scope,
+    scope: &mut Scope,
     harvest: &Records,
     provenance: &Provenance,
     out: &mut Comparison,
-) -> anyhow::Result<BTreeSet<NaiveDate>> {
+) -> anyhow::Result<Vec<Line>> {
     people(tx, org_id, scope, harvest, provenance, out).await?;
     clients(tx, org_id, scope, harvest, provenance, out).await?;
     projects(tx, org_id, scope, harvest, provenance, out).await?;
@@ -68,7 +82,9 @@ fn unpaired(
     );
 }
 
-/// Horae records of a kind that no Harvest record paired with.
+/// Horae records of a kind that no Harvest record paired with. One that
+/// came from Harvest is gone there (`extra_in_horae`); one created in Horae
+/// is counted per entity, since Harvest never had it.
 fn extras(
     out: &mut Comparison,
     entity: &'static str,
@@ -77,14 +93,19 @@ fn extras(
     provenance: &Provenance,
 ) {
     for id in horae {
-        if !paired.contains(&id) {
+        if paired.contains(&id) {
+            continue;
+        }
+        if provenance.harvest(id).is_none() {
+            out.created_in_horae(horae_core::parity::Layer::Records, entity);
+        } else {
             unpaired(
                 out,
                 entity,
                 Ids {
                     harvest_id: provenance.harvest(id),
                     horae_id: Some(id),
-                    key: None,
+                    ..Ids::default()
                 },
                 Outcome::ExtraInHorae,
                 false,
@@ -262,7 +283,8 @@ async fn projects(
     let rows = sqlx::query!(
         r#"SELECT p.id, p.client_id, p.name, p.code, p.active,
                   p.project_type::text AS "project_type!", p.budget_kind::text AS "budget_kind!",
-                  p.budget_minutes, ps.fee_amount_cents
+                  p.budget_minutes, ps.fee_amount_cents, ps.rate_mode AS "rate_mode?",
+                  p.rate_cents
              FROM projects p LEFT JOIN project_settings ps ON ps.project_id = p.id
             WHERE p.org_id = $1"#,
         org_id
@@ -286,7 +308,13 @@ async fn projects(
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
-        let fields = diff_fields([
+        // How Harvest bills the project, as the importer carries it (#499).
+        let billing = ProjectBilling::of(
+            project.bill_by.as_deref(),
+            project.hourly_rate.as_ref(),
+            &mut Vec::new(),
+        );
+        let mut fields = vec![
             (
                 "client",
                 project.client.id.to_string(),
@@ -307,7 +335,18 @@ async fn projects(
                 project.is_active.to_string(),
                 row.active.to_string(),
             ),
-        ]);
+        ];
+        if let Some(billing) = billing {
+            fields.push((
+                "rate_mode",
+                billing.rate_mode.to_owned(),
+                row.rate_mode.clone().unwrap_or_default(),
+            ));
+            if let RateWrite::Set(rate) = billing.rate {
+                fields.push(("rate", money(rate), money(row.rate_cents)));
+            }
+        }
+        let fields = diff_fields(fields);
         let budget_hours = (budget_kind(project.budget_by.as_deref()) == "hours")
             .then(|| project.budget.as_ref().and_then(minutes))
             .flatten();
@@ -441,8 +480,8 @@ async fn tasks(
 
 /// The rate Harvest bills a task on a project at, by the project's
 /// `bill_by`: the project's rate, the task assignment's, none for a
-/// project billed by nothing. `None` for billing by person, which Horae
-/// cannot represent (counted apart).
+/// project billed by nothing. `None` for billing by person, where the rate
+/// is the person's (compared on the user assignment and the entries).
 fn harvest_task_rate(
     bill_by: Option<&str>,
     project_rate: Option<&serde_json::Number>,
@@ -531,7 +570,8 @@ async fn task_assignments(
         let mut fields = vec![
             (
                 "billable",
-                opt(assignment.billable),
+                // Read as the mirror reads it.
+                assignment.billable.unwrap_or(false).to_string(),
                 row.billable.to_string(),
             ),
             (
@@ -546,7 +586,8 @@ async fn task_assignments(
             project.and_then(|project| project.hourly_rate.as_ref()),
             assignment.hourly_rate.as_ref(),
         ) {
-            fields.push(("rate", rate, money(row.rate_cents)));
+            let horae = horae_rate(row.rate_cents, rate.is_empty(), bill_by);
+            fields.push(("rate", rate, horae));
         }
         let ids = Ids {
             horae_id: None,
@@ -613,6 +654,33 @@ async fn user_assignments(
     .into_iter()
     .map(|row| ((row.project_id, row.user_id), row.budget_minutes))
     .collect();
+    let members: HashMap<(Uuid, Uuid), Option<i64>> = sqlx::query!(
+        "SELECT a.project_id, a.user_id, a.rate_cents
+           FROM assignments a JOIN projects p ON p.id = a.project_id
+          WHERE p.org_id = $1",
+        org_id
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .map(|row| ((row.project_id, row.user_id), row.rate_cents))
+    .collect();
+    let by_person: HashSet<i64> = harvest
+        .projects
+        .iter()
+        .filter(|project| project.bill_by.as_deref() == Some("People"))
+        .map(|project| project.id)
+        .collect();
+    let default_rates: HashMap<i64, Option<&serde_json::Number>> = harvest
+        .users
+        .iter()
+        .map(|user| (user.id, user.default_hourly_rate.as_ref()))
+        .collect();
+    let assigned: HashSet<(i64, i64)> = harvest
+        .user_assignments
+        .iter()
+        .map(|assignment| (assignment.project.id, assignment.user.id))
+        .collect();
     for assignment in &harvest.user_assignments {
         let ids = Ids {
             harvest_id: Some(assignment.id),
@@ -624,8 +692,6 @@ async fn user_assignments(
         };
         let facts = Facts {
             in_flight: scope.changed_after_snapshot(assignment.updated_at),
-            // A person's rate on a project billed by person is counted once
-            // per run with the project (`billing_mode`).
             ..Facts::default()
         };
         let key = provenance
@@ -635,9 +701,28 @@ async fn user_assignments(
             // The project or the person is itself missing, and reported.
             continue;
         };
-        // Horae has no general project membership: what it models of an
-        // assignment is a manager and a budget, and the importer carries
-        // neither yet.
+        // An active assignment is a membership at the person's rate on the
+        // project, as the importer carries it (#499): the assignment's own
+        // rate, or with default rates the person's on a project billed by
+        // person. An inactive one is a membership only where the person has
+        // time there, so it is not compared.
+        let mut fields = Vec::new();
+        if assignment.is_active {
+            let member = members.get(&key);
+            fields.push(("member", "true".to_owned(), member.is_some().to_string()));
+            let rate = if !assignment.use_default_rates {
+                Some(assignment.hourly_rate.as_ref())
+            } else if by_person.contains(&assignment.project.id) {
+                Some(default_rates.get(&assignment.user.id).copied().flatten())
+            } else {
+                None
+            };
+            // A rate the importer cannot keep exactly is reported by it.
+            if let (Some(Ok(rate)), Some(member)) = (rate.map(billing::rate), member) {
+                fields.push(("rate", money(rate), money(*member)));
+            }
+        }
+        // A manager and a budget: the importer carries neither yet.
         let not_imported = diff_fields([
             (
                 "project_manager",
@@ -653,7 +738,35 @@ async fn user_assignments(
         .into_iter()
         .map(|field| (field, false))
         .collect();
-        out.add_record("user_assignment", ids, Vec::new(), not_imported, facts);
+        out.add_record(
+            "user_assignment",
+            ids,
+            diff_fields(fields),
+            not_imported,
+            facts,
+        );
+    }
+    // The importer makes memberships from user assignments only, so one
+    // between a Harvest project and person with no assignment is extra.
+    for (project_id, user_id) in members.keys() {
+        let (Some(project), Some(person)) = (
+            provenance.harvest(*project_id),
+            provenance.harvest(*user_id),
+        ) else {
+            continue;
+        };
+        if !assigned.contains(&(project, person)) {
+            unpaired(
+                out,
+                "user_assignment",
+                Ids {
+                    key: Some(serde_json::json!({ "project": project, "person": person })),
+                    ..Ids::default()
+                },
+                Outcome::ExtraInHorae,
+                false,
+            );
+        }
     }
     Ok(())
 }
@@ -673,50 +786,90 @@ struct HoraeEntry {
     user_id: Uuid,
     project_id: Uuid,
     task_id: Uuid,
+    client_id: Uuid,
     minutes: i32,
     billable: bool,
     notes: Option<String>,
     state: String,
     harvest_invoice_id: Option<i64>,
     rate_cents: Option<i64>,
+    report_billable: bool,
+    uninvoiced: bool,
+    currency: String,
+    cents: i64,
 }
 
-/// Returns the days of Horae entries Harvest no longer lists.
+impl HoraeEntry {
+    fn groups(&self, provenance: &Provenance) -> [String; 4] {
+        [self.client_id, self.project_id, self.task_id, self.user_id]
+            .map(|id| provenance.reference(Some(id)))
+    }
+}
+
 async fn time_entries(
     tx: &mut Tx,
     org_id: Uuid,
-    scope: &Scope,
+    scope: &mut Scope,
     harvest: &Records,
     provenance: &Provenance,
     out: &mut Comparison,
-) -> anyhow::Result<BTreeSet<NaiveDate>> {
-    // The rate each entry bills at, resolved as the reports resolve it.
+) -> anyhow::Result<Vec<Line>> {
+    // Each entry as `ops::reports::time` and the uninvoiced view count it:
+    // its rate resolved as they resolve it, its minutes after the
+    // organization's rounding, whether each counts it, and its line amount.
+    // The totals layer sums these to check that Horae's reports equal the sum
+    // of their own lines (FR-031).
     let rows = sqlx::query_as!(
         HoraeEntry,
-        r#"SELECT te.id, te.spent_date AS "spent_date: NaiveDate", te.user_id, te.project_id, te.task_id, te.minutes,
-                  te.billable, te.notes, te.state::text AS "state!",
+        r#"SELECT te.id, te.spent_date AS "spent_date: NaiveDate", te.user_id, te.project_id,
+                  te.task_id, p.client_id, te.minutes, te.billable, te.notes,
+                  te.state::text AS "state!",
                   hi.harvest_invoice_id AS "harvest_invoice_id?",
-                  CASE WHEN ps.project_id IS NULL OR p.project_type = 'time_and_materials'
-                    THEN resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
-                      CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
-                      CASE WHEN p.currency = c.currency THEN c.default_rate_cents END) END AS rate_cents
+                  r.rate_cents,
+                  (te.billable AND (te.state = 'invoiced' OR (p.project_type <> 'non_billable'
+                    AND COALESCE(pt.billable, t.billable_default)))) AS "report_billable!",
+                  (te.billable AND NOT te.is_running AND te.invoice_id IS NULL
+                    AND te.state IN ('open', 'approved') AND te.spent_date <= $2 AND c.active
+                    AND p.project_type <> 'non_billable'
+                    AND (ps.project_id IS NULL OR p.project_type = 'time_and_materials')
+                    AND COALESCE(pt.billable, t.billable_default)) AS "uninvoiced!",
+                  r.currency AS "currency!",
+                  COALESCE(line.amount_cents,
+                    line_amount_cents(COALESCE(r.rate_cents, 0), r.minutes, r.currency))::bigint AS "cents!"
              FROM time_entries te
              JOIN projects p ON p.id = te.project_id
              JOIN clients c ON c.id = p.client_id
+             JOIN tasks t ON t.id = te.task_id
              JOIN users u ON u.id = te.user_id
              JOIN organizations o ON o.id = te.org_id
              LEFT JOIN project_settings ps ON ps.project_id = p.id
              LEFT JOIN project_tasks pt ON pt.project_id = te.project_id AND pt.task_id = te.task_id
              LEFT JOIN assignments a ON a.project_id = te.project_id AND a.user_id = te.user_id
              LEFT JOIN harvest_invoices hi ON hi.invoice_id = te.invoice_id
+             LEFT JOIN invoices invoice ON invoice.id = te.invoice_id
+             LEFT JOIN invoice_line_items line ON line.invoice_id = te.invoice_id AND line.time_entry_id = te.id
+             CROSS JOIN LATERAL (SELECT
+                  CASE WHEN ps.project_id IS NULL OR p.project_type = 'time_and_materials'
+                    THEN resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
+                      CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
+                      CASE WHEN p.currency = c.currency THEN c.default_rate_cents END) END AS rate_cents,
+                  effective_minutes(te.minutes, te.rounded_minutes, o.round_minutes, o.round_dir) AS minutes,
+                  COALESCE(invoice.currency,
+                    CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END) AS currency) r
             WHERE te.org_id = $1"#,
-        org_id
+        org_id,
+        scope.today as NaiveDate,
     )
     .fetch_all(&mut **tx)
     .await?;
     let horae: HashMap<Uuid, HoraeEntry> = rows.into_iter().map(|row| (row.id, row)).collect();
     let mut paired = HashSet::new();
-    let by_person: &BTreeSet<i64> = &scope.by_person;
+    let bill_by: HashMap<i64, Option<&str>> = harvest
+        .projects
+        .iter()
+        .map(|project| (project.id, project.bill_by.as_deref()))
+        .collect();
+    let mut touched = Vec::new();
     for entry in &harvest.entries {
         // A running timer, or an entry changed or created after the
         // snapshot, is not compared.
@@ -731,11 +884,22 @@ async fn time_entries(
             .horae(EntityType::TimeEntry, entry.id)
             .and_then(|id| horae.get(&id))
         else {
-            unpaired(out, "time_entry", ids, Outcome::MissingInHorae, in_flight);
+            if super::negative_hours(entry) {
+                // The importer refuses negative hours: known, summed per run.
+                let hours = crate::importers::harvest::decimal(&entry.hours);
+                let field = FieldDiff::new("negative_hours", hours, "");
+                out.add_not_imported(Layer::Records, "time_entry", &[(field, true)]);
+            } else {
+                unpaired(out, "time_entry", ids, Outcome::MissingInHorae, in_flight);
+            }
             continue;
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
+        if in_flight {
+            // Where Horae still holds it, before Harvest's change.
+            touched.push(row.id);
+        }
         // Within half a minute is the importer's conversion, not a difference.
         let hours = crate::importers::harvest::decimal(&entry.hours);
         let harvest_minutes =
@@ -791,9 +955,10 @@ async fn time_entries(
                 opt(row.harvest_invoice_id),
             ),
         ];
-        let person_rate = by_person.contains(&entry.project.id);
-        if entry.billable && !person_rate {
-            fields.push(("rate", money(harvest_rate), money(row.rate_cents)));
+        if entry.billable {
+            let bill_by = bill_by.get(&entry.project.id).copied().flatten();
+            let horae = horae_rate(row.rate_cents, harvest_rate.is_none(), bill_by);
+            fields.push(("rate", money(harvest_rate), horae));
         }
         let not_imported = if scope.approvals {
             diff_fields([(
@@ -818,13 +983,56 @@ async fn time_entries(
             },
         );
     }
-    // Entries Harvest no longer lists were deleted there after the import:
-    // their days' aggregates are stale.
-    let deleted = horae
-        .values()
-        .filter(|row| !paired.contains(&row.id) && provenance.harvest(row.id).is_some())
-        .map(|row| row.spent_date)
+    for id in touched {
+        let row = &horae[&id];
+        scope.touched.entry(row.spent_date, &row.groups(provenance));
+    }
+    // A project Harvest changed after the snapshot may have moved to another
+    // client: Horae's client of its entries is stale too.
+    let moved: HashSet<i64> = harvest
+        .projects
+        .iter()
+        .filter(|project| scope.changed_after_snapshot(project.updated_at))
+        .map(|project| project.id)
         .collect();
+    let mut lines = Vec::with_capacity(horae.len());
+    for row in horae.values() {
+        let groups = row.groups(provenance);
+        let project = provenance.harvest(row.project_id);
+        if project.is_some_and(|project| moved.contains(&project)) {
+            scope
+                .touched
+                .add("client", groups[0].clone(), row.spent_date);
+        }
+        lines.push(Line {
+            day: row.spent_date,
+            groups,
+            currency: row.currency.trim().to_uppercase(),
+            billable: row.report_billable,
+            uninvoiced: row.uninvoiced,
+            cents: row.cents,
+            fixed_fee: project.is_some_and(|project| scope.fixed_fee.contains(&project)),
+        });
+    }
+    // An entry Harvest no longer lists is extra in Horae: without the mirror
+    // nothing tells whether it was deleted before or after the snapshot.
     extras(out, "time_entry", horae.into_keys(), &paired, provenance);
-    Ok(deleted)
+    Ok(lines)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::horae_rate;
+
+    #[test]
+    fn a_missing_rate_is_horaes_zero_only_on_project_mode() {
+        for bill_by in [Some("Project"), Some("none"), None] {
+            assert_eq!(horae_rate(Some(0), true, bill_by), "");
+            // A rate Harvest has, or a real Horae rate, is compared as is.
+            assert_eq!(horae_rate(Some(0), false, bill_by), "0.00");
+            assert_eq!(horae_rate(Some(5_000), true, bill_by), "50.00");
+        }
+        assert_eq!(horae_rate(Some(0), true, Some("Tasks")), "0.00");
+        assert_eq!(horae_rate(Some(0), true, Some("People")), "0.00");
+    }
 }

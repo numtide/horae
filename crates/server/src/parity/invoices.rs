@@ -210,7 +210,7 @@ pub(super) async fn compare(
                 Ids {
                     harvest_id: Some(*harvest_id),
                     horae_id: Some(row.id),
-                    key: None,
+                    ..Ids::default()
                 },
                 Outcome::ExtraInHorae,
                 Facts::default(),

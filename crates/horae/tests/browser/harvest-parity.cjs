@@ -13,7 +13,7 @@ assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Fixtures
 const firstRun = '019956ed-0000-7000-8000-0000000000c1';
 const secondRun = '019956ed-0000-7000-8000-0000000000c2';
 const jobId = '019956ed-0000-7000-8000-0000000000d2';
-const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, refused: 0, skipped: 0, known: { not_imported: 3, rounding: 2 } });
+const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, refused: 0, skipped: 0, known: { not_imported: 3, rounding: 2, in_flight: 4, stale: 3 } });
 // The mirror's replays through Horae's own operations.
 const operations = { equal: 4, missing_in_horae: 0, extra_in_horae: 0, different: 1, refused: 2, skipped: 1, known: { approval_lock: 1 } };
 const summary = (id, status, unexplained) => ({
@@ -98,15 +98,19 @@ const job = status => ({
       await expect(panel.getByTestId('parity-pending')).toHaveText('1 difference seen for the first time');
       const table = panel.getByRole('table', { name: 'Results by layer' });
       await expect(table.getByRole('row')).toHaveCount(5);
-      // Equal, missing, only in Horae, different, refused, explained.
+      // Equal, missing, only in Horae, different, refused, explained, not
+      // compared yet: in flight and stale are not explanations.
+      await expect(table.getByRole('columnheader', { name: 'Not compared yet' })).toBeVisible();
       const records = table.getByRole('row', { name: /Records/ }).getByRole('cell');
       await expect(records.nth(3)).toHaveText('2');
       await expect(records.nth(4)).toHaveText('0');
       await expect(records.nth(5)).toHaveText('5');
+      await expect(records.nth(6)).toHaveText('7');
       const replayed = table.getByRole('row', { name: /Replayed changes/ }).getByRole('cell');
       await expect(replayed.nth(3)).toHaveText('1');
       await expect(replayed.nth(4)).toHaveText('2');
       await expect(replayed.nth(5)).toHaveText('1');
+      await expect(replayed.nth(6)).toHaveText('0');
       await expect(panel.getByText('Time rounding: Harvest up 15, Horae off.')).toBeVisible();
       await expect(panel.getByTestId('parity-skipped')).toHaveText('1 change was skipped instead of replayed. The download says why.');
       await expect(panel.getByTestId('parity-not-imported')).toContainText('project fixed_fee: 1 record');
@@ -132,8 +136,11 @@ const job = status => ({
       const panel = page.getByTestId('parity-panel');
       await panel.getByTestId('parity-schedule-on').click();
       await expect(panel.getByText('Runs every night at 02:30.')).toBeVisible();
+      const toasts = page.getByRole('region', { name: 'Notifications', exact: true });
+      await expect(toasts.getByText('Nightly check on')).toBeVisible();
       await panel.getByTestId('parity-schedule-off').click();
       await expect(panel.getByText('The nightly check is off.')).toBeVisible();
+      await expect(toasts.getByText('Nightly check off')).toBeVisible();
       assert.deepEqual(schedules, [{ enabled: true, local_time: '02:30' }, { enabled: false, local_time: '02:30' }]);
     });
 

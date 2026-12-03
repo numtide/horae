@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT p.id, p.client_id, p.name, p.code, p.active,\n                  p.project_type::text AS \"project_type!\", p.budget_kind::text AS \"budget_kind!\",\n                  p.budget_minutes, ps.fee_amount_cents\n             FROM projects p LEFT JOIN project_settings ps ON ps.project_id = p.id\n            WHERE p.org_id = $1",
+  "query": "SELECT p.id, p.client_id, p.name, p.code, p.active,\n                  p.project_type::text AS \"project_type!\", p.budget_kind::text AS \"budget_kind!\",\n                  p.budget_minutes, ps.fee_amount_cents, ps.rate_mode AS \"rate_mode?\",\n                  p.rate_cents\n             FROM projects p LEFT JOIN project_settings ps ON ps.project_id = p.id\n            WHERE p.org_id = $1",
   "describe": {
     "columns": [
       {
@@ -47,6 +47,16 @@
         "ordinal": 8,
         "name": "fee_amount_cents",
         "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "rate_mode?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "rate_cents",
+        "type_info": "Int8"
       }
     ],
     "parameters": {
@@ -63,8 +73,10 @@
       null,
       null,
       true,
+      true,
+      false,
       true
     ]
   },
-  "hash": "fee05f76d30fae8f7f0b27affddeb958c5c3b5b8caa677120fb8660f2b3ee18f"
+  "hash": "1ba8f1929877a8117f670066404bf69b79f025ea0440dccab6855af40acdbf3f"
 }

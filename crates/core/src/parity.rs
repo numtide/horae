@@ -46,9 +46,11 @@ pub enum Rule {
     /// Harvest changed the record after the compared snapshot: the import's
     /// capture start with the mirror off, the watermark with it on.
     InFlight,
-    /// An aggregate over a period that a record changed after the snapshot
-    /// touches.
+    /// An aggregate a record changed after the snapshot belongs to.
     Stale,
+    /// A Horae record with no Harvest provenance: created in Horae, so
+    /// Harvest has nothing to pair it with. Counted per entity, not listed.
+    CreatedInHorae,
     /// A replay refused under Horae's approval or billing coverage, which
     /// Harvest does not have.
     ApprovalLock,
@@ -86,8 +88,16 @@ impl Rule {
             Self::DeletionPending => "deletion_pending",
             Self::InFlight => "in_flight",
             Self::Stale => "stale",
+            Self::CreatedInHorae => "created_in_horae",
             Self::ApprovalLock => "approval_lock",
         }
+    }
+
+    /// Rules under which the pair was not compared yet (it changed after the
+    /// snapshot, or its deletion is not reconciled), as against rules that
+    /// explain a difference.
+    pub fn not_compared(self) -> bool {
+        matches!(self, Self::InFlight | Self::Stale | Self::DeletionPending)
     }
 }
 
@@ -146,8 +156,10 @@ pub struct Facts {
     pub deletion_pending: bool,
     /// Harvest changed the record after the compared snapshot.
     pub in_flight: bool,
-    /// An aggregate whose period a record changed after the snapshot touches.
+    /// An aggregate a record changed after the snapshot belongs to.
     pub stale: bool,
+    /// A Horae record without Harvest provenance.
+    pub created_in_horae: bool,
 }
 
 /// The class and rule of a non-equal outcome; `None` for an equal pair. The
@@ -169,6 +181,10 @@ pub fn classify(outcome: &Outcome, facts: Facts) -> Option<(Class, Option<Rule>)
         (
             facts.deletion_pending && class == Class::ExtraInHorae,
             Rule::DeletionPending,
+        ),
+        (
+            facts.created_in_horae && class == Class::ExtraInHorae,
+            Rule::CreatedInHorae,
         ),
         (facts.in_flight, Rule::InFlight),
         (facts.stale, Rule::Stale),
@@ -196,35 +212,184 @@ pub fn rounding_explains(
     horae == horae_sum_of_lines && 2 * difference.abs() <= i128::from(lines) * i128::from(step)
 }
 
-/// Whether rounding explains a difference in report hours. Harvest sums each
-/// entry's decimal hours, and Horae each entry's whole minutes (rounded half
-/// up from those hours), so `entries` entries may differ by half a minute
-/// each, and the report's total by half its last digit. In integers, in
-/// units of a minute over `10^d` for Harvest's `d` decimals:
-/// `2 × |hours × 60 − minutes × 10^d| ≤ entries × 10^d + 60`. Unreadable text
-/// is never explained.
-pub fn hours_explained(harvest_hours: &str, horae_minutes: i64, entries: u32) -> bool {
-    hours_within(harvest_hours, horae_minutes, entries, 60)
+/// Fixed point for exact sums of decimal hours: 10^9 parts of an hour.
+const SCALE: i128 = 1_000_000_000;
+/// Decimals Harvest's reports print at least; JSON numbers drop trailing
+/// zeros, so `1.5` stands for `1.50`.
+pub const REPORT_DECIMALS: u32 = 2;
+
+/// Decimal hours as hours × 10^9; `None` for unreadable text or more than
+/// nine decimals.
+fn scaled_hours(text: &str) -> Option<i128> {
+    let places = decimals(text);
+    if places > 9 {
+        return None;
+    }
+    let negative = text.starts_with('-');
+    let digits: String = text
+        .trim_start_matches('-')
+        .chars()
+        .filter(|c| *c != '.')
+        .collect();
+    let value = digits.parse::<i128>().ok()? * 10_i128.pow(9 - places);
+    Some(if negative { -value } else { value })
+}
+
+/// Half up, away from zero, of `numerator / denominator` (positive).
+fn div_half_up(numerator: i128, denominator: i128) -> i128 {
+    let half = denominator / 2;
+    if numerator >= 0 {
+        (numerator + half) / denominator
+    } else {
+        -((-numerator + half) / denominator)
+    }
+}
+
+/// Exact sums over the Harvest entries behind one aggregate, so the rounding
+/// rule allows what converting those entries actually produced and nothing
+/// more (FR-031). A missing or extra entry changes a total by its whole
+/// value, which no conversion produces.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct EntrySums {
+    /// Σ hours × 60, in minutes × 10^9.
+    pub exact_minutes: i128,
+    /// Σ each entry's whole minutes, half up: what the importer stores.
+    pub minutes: i64,
+    /// Σ |hours × 60 − whole minutes| per entry, in minutes × 10^9: how far
+    /// converting each entry to minutes moved it.
+    pub minute_residue: i128,
+    /// Σ rate × hours, in hundredths × 10^9.
+    pub exact_amount: i128,
+    /// Σ rate × hours, each entry rounded half up to the currency's step.
+    pub amount_per_entry: i64,
+    /// Σ Horae's line amount of each entry's whole minutes at its rate.
+    pub amount_of_lines: i64,
+    pub entries: u32,
+    /// An entry was unreadable: nothing is explained.
+    pub invalid: bool,
+}
+
+impl EntrySums {
+    pub fn add_hours(&mut self, hours: &str) {
+        match scaled_hours(hours) {
+            Some(scaled) => {
+                let whole = div_half_up(scaled * 60, SCALE);
+                self.exact_minutes += scaled * 60;
+                self.minutes += i64::try_from(whole).unwrap_or(i64::MAX);
+                self.minute_residue += (scaled * 60 - whole * SCALE).abs();
+                self.entries += 1;
+            }
+            None => self.invalid = true,
+        }
+    }
+
+    /// These sums without `part`'s amounts, when Harvest's share of `part`
+    /// is taken as its per-entry amounts: what that differs from `part`'s
+    /// exact sum stays in as slack.
+    pub fn less_amounts(&self, part: &EntrySums) -> EntrySums {
+        EntrySums {
+            exact_amount: self.exact_amount - i128::from(part.amount_per_entry) * SCALE,
+            amount_per_entry: self.amount_per_entry - part.amount_per_entry,
+            amount_of_lines: self.amount_of_lines - part.amount_of_lines,
+            invalid: self.invalid || part.invalid,
+            ..*self
+        }
+    }
+
+    /// These sums with `part`'s entries on Harvest's side only, for entries
+    /// Harvest counts and the importer refused: Horae's side (whole minutes,
+    /// lines) stays as it is.
+    pub fn with_harvest_only(&self, part: &EntrySums) -> EntrySums {
+        EntrySums {
+            exact_minutes: self.exact_minutes + part.exact_minutes,
+            minute_residue: self.minute_residue + part.minute_residue,
+            exact_amount: self.exact_amount + part.exact_amount,
+            amount_per_entry: self.amount_per_entry + part.amount_per_entry,
+            ..*self
+        }
+    }
+
+    /// These sums without `part`'s amounts at all, for a share Harvest's
+    /// amount leaves out.
+    pub fn without_amounts(&self, part: &EntrySums) -> EntrySums {
+        EntrySums {
+            exact_amount: self.exact_amount - part.exact_amount,
+            amount_per_entry: self.amount_per_entry - part.amount_per_entry,
+            amount_of_lines: self.amount_of_lines - part.amount_of_lines,
+            invalid: self.invalid || part.invalid,
+            ..*self
+        }
+    }
+
+    /// A billable entry's amount at `rate_cents` an hour, in `currency`.
+    pub fn add_amount(&mut self, hours: &str, rate_cents: i64, currency: &str) {
+        let Some(scaled) = scaled_hours(hours) else {
+            self.invalid = true;
+            return;
+        };
+        let step = i128::from(crate::money::amount_step(currency));
+        let exact = i128::from(rate_cents) * scaled;
+        self.exact_amount += exact;
+        self.amount_per_entry +=
+            i64::try_from(div_half_up(exact, SCALE * step) * step).unwrap_or(0);
+        let minutes = i32::try_from(div_half_up(scaled * 60, SCALE)).unwrap_or(i32::MAX);
+        match crate::invoice::line_amount_cents(rate_cents, minutes, currency) {
+            Ok(line) => self.amount_of_lines += line,
+            Err(_) => self.invalid = true,
+        }
+    }
+}
+
+/// Whether rounding explains a difference in report hours. Each side is
+/// checked against Harvest's entries on its own: Horae must hold exactly
+/// the sum of each entry's whole minutes, and Harvest's rows must print the
+/// entries' exact sum of decimal hours to within half their last digit (at
+/// least [`REPORT_DECIMALS`]) plus the entries' minute-conversion residue,
+/// since Harvest's report may sum a finer time than the listing's hours; in
+/// integers, in minutes × 10^9. Unreadable text is never explained.
+pub fn hours_explained(rows: &[&str], horae_minutes: i64, entries: &EntrySums) -> bool {
+    if entries.invalid || horae_minutes != entries.minutes {
+        return false;
+    }
+    let mut printed = 0_i128;
+    let mut printing = 0_i128;
+    for row in rows {
+        let Some(scaled) = scaled_hours(row) else {
+            return false;
+        };
+        printed += scaled * 60;
+        // Half a unit of the last digit, in minutes × 10^9.
+        printing += 30 * SCALE / 10_i128.pow(decimals(row).max(REPORT_DECIMALS));
+    }
+    (printed - entries.exact_minutes).abs() <= printing + entries.minute_residue
+}
+
+/// Whether rounding explains a difference in a report amount (FR-031). Each
+/// side is checked against Harvest's entries on its own: Horae's value is
+/// the sum of its own lines and exactly the sum of each entry's line at its
+/// whole minutes; Harvest's total is either its entries' exact sum printed
+/// in `rows` rows (half a step each) or the sum of each entry's rounded
+/// amount. In hundredths × 10^9.
+pub fn amount_explained(
+    harvest: i64,
+    horae: i64,
+    horae_sum_of_lines: i64,
+    rows: u32,
+    entries: &EntrySums,
+    step: i64,
+) -> bool {
+    if entries.invalid || horae != horae_sum_of_lines || horae != entries.amount_of_lines {
+        return false;
+    }
+    let printed = 2 * (i128::from(harvest) * SCALE - entries.exact_amount).abs();
+    printed <= i128::from(rows) * i128::from(step) * SCALE || harvest == entries.amount_per_entry
 }
 
 /// Whether one entry's minutes are its decimal hours to within half a
 /// minute: the importer's half-up conversion, and nothing more.
 pub fn entry_minutes_match(harvest_hours: &str, horae_minutes: i64) -> bool {
-    hours_within(harvest_hours, horae_minutes, 1, 0)
-}
-
-fn hours_within(harvest_hours: &str, horae_minutes: i64, entries: u32, slack: i128) -> bool {
-    let places = decimals(harvest_hours);
-    if places > 18 {
-        return false;
-    }
-    let digits: String = harvest_hours.chars().filter(|c| *c != '.').collect();
-    let Ok(scaled_hours) = digits.parse::<i128>() else {
-        return false;
-    };
-    let unit = 10_i128.pow(places);
-    let difference = scaled_hours * 60 - i128::from(horae_minutes) * unit;
-    2 * difference.abs() <= i128::from(entries) * unit + slack
+    scaled_hours(harvest_hours)
+        .is_some_and(|scaled| 2 * (scaled * 60 - i128::from(horae_minutes) * SCALE).abs() <= SCALE)
 }
 
 /// The decimals of a decimal text: `"1.50"` → 2, `"3"` → 0.
@@ -361,11 +526,13 @@ pub const OLDER_PER_NIGHT: usize = 12;
 /// The months a run compares (FR-035): all of them from `earliest` to
 /// `today`'s month when `all`, otherwise the recent ones and the
 /// [`OLDER_PER_NIGHT`] older ones compared longest ago (never compared
-/// first, then oldest first). Sorted ascending.
-pub fn months_to_compare(
+/// first, then oldest first). `last_compared` holds when each month was last
+/// compared, in any ordered time (the server passes timestamps, so two runs
+/// on one day do not tie). Sorted ascending.
+pub fn months_to_compare<T: Ord + Copy>(
     today: NaiveDate,
     earliest: Option<NaiveDate>,
-    last_compared: &BTreeMap<NaiveDate, NaiveDate>,
+    last_compared: &BTreeMap<NaiveDate, T>,
     all: bool,
 ) -> Vec<NaiveDate> {
     let current = month_of(today);
@@ -429,16 +596,19 @@ pub fn week_approval<'a>(states: impl IntoIterator<Item = &'a str>) -> &'static 
 }
 
 /// What identifies a finding across runs (FR-032): the same layer, entity,
-/// ids or aggregate key, class and values give the same fingerprint.
+/// ids or aggregate key and class give the same fingerprint. The differing
+/// fields and their values stay out, so a difference whose value moves or
+/// that another field joins (a growing total, an entry edited again) is
+/// still the same finding; they are stored beside it for the CSV.
 pub struct FindingKey<'a> {
     pub layer: Layer,
     pub entity: &'a str,
     pub harvest_id: Option<i64>,
     pub horae_id: Option<uuid::Uuid>,
-    /// Canonical JSON text of the aggregate key.
+    /// Canonical JSON text of the aggregate key, which names the aggregate
+    /// and nothing it measures.
     pub aggregate_key: Option<&'a str>,
     pub class: Class,
-    pub fields: &'a [FieldDiff],
 }
 
 pub fn fingerprint(key: &FindingKey<'_>) -> [u8; 32] {
@@ -459,11 +629,6 @@ pub fn fingerprint(key: &FindingKey<'_>) -> [u8; 32] {
     );
     part(key.aggregate_key.unwrap_or_default().as_bytes());
     part(key.class.as_str().as_bytes());
-    for field in key.fields {
-        part(field.field.as_bytes());
-        part(field.harvest.as_bytes());
-        part(field.horae.as_bytes());
-    }
     hash.finalize().into()
 }
 
@@ -503,26 +668,6 @@ impl OperationPattern<'_> {
         }
         hash.finalize().into()
     }
-}
-
-/// The Reports API allows 100 requests per 15 minutes (research R-1); the
-/// parity job keeps to 90 so a person using Harvest's own reports meanwhile
-/// does not trip the limit.
-pub const REPORT_REQUESTS_PER_WINDOW: usize = 90;
-pub const REPORT_WINDOW: std::time::Duration = std::time::Duration::from_secs(15 * 60);
-
-/// How long to wait before the next report request, given when the earlier
-/// ones were sent (as offsets from any fixed origin) and now.
-pub fn report_wait(sent: &[std::time::Duration], now: std::time::Duration) -> std::time::Duration {
-    let in_window: Vec<_> = sent
-        .iter()
-        .filter(|at| now.saturating_sub(**at) < REPORT_WINDOW)
-        .collect();
-    if in_window.len() < REPORT_REQUESTS_PER_WINDOW {
-        return std::time::Duration::ZERO;
-    }
-    let oldest = in_window.iter().copied().min().copied().unwrap_or_default();
-    (oldest + REPORT_WINDOW).saturating_sub(now)
 }
 
 /// Report requests a run sends: four time reports per month, one team

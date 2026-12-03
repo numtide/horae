@@ -9,12 +9,13 @@ use uuid::Uuid;
 use crate::models::harvest_parity::ParityFinding;
 use crate::ops;
 
-const HEADERS: [&str; 12] = [
+const HEADERS: [&str; 13] = [
     "layer",
     "entity",
     "harvest_id",
     "horae_id",
     "aggregate_key",
+    "bound",
     "class",
     "rule",
     "confirmed",
@@ -103,6 +104,11 @@ pub fn csv(findings: &[ParityFinding]) -> Result<Vec<u8>, csv::Error> {
                 .aggregate_key
                 .as_ref()
                 .map(|key| key.to_string())
+                .unwrap_or_default(),
+            finding
+                .bound
+                .as_ref()
+                .map(|bound| bound.to_string())
                 .unwrap_or_default(),
             finding.class.clone(),
             finding.rule.clone().unwrap_or_default(),

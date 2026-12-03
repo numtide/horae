@@ -244,12 +244,13 @@ made a token, approved or acted. A replay treats them as active.
 | `entity` | text | `person`, `client`, `project`, `task`, `task_assignment`, `user_assignment`, `time_entry`, `invoice`, or an aggregate (`report_client`, `report_project`, `report_task`, `report_person`, `person_week`, `uninvoiced`, `billing_mode`, `rounding_setting`) |
 | `harvest_id` | bigint, null | Records and invoices |
 | `horae_id` | uuid, null | |
-| `aggregate_key` | jsonb, null | Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}`; a differing report aggregate adds `entries`, `billable_entries` and `decimals`, the rounding bound's inputs. Task and user assignments: `{"project": …, "task" or "person": …}` |
+| `aggregate_key` | jsonb, null | Names the aggregate and nothing it measures. Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}`. Task and user assignments: `{"project": …, "task" or "person": …}`. A per-field `not_imported` finding: `{"field": …}`; a `created_in_horae` count: `{"source": "horae"}` |
+| `bound` | jsonb, null | A differing aggregate's sums from its Harvest entries, the rounding rule's inputs: `entries`, `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount`, `fixed_fee_entries`, `negative_hours_entries`. Outside the fingerprint. Added by `0026_harvest_parity_bounds.sql`, with the `created_in_horae` rule |
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
-| `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale` |
+| `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale`, `created_in_horae` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
-| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key, class and fields; for `operations`, the replays' pattern |
-| `confirmed` | boolean | The fingerprint was in the previous completed run |
+| `fingerprint` | bytea | SHA-256 of layer, entity, ids or key and class (not the differing fields or their values); a not-compared finding uses the class it would have had; for `operations`, the replays' pattern |
+| `confirmed` | boolean | The fingerprint was in the latest earlier completed run that compared the finding's scope (its month or week for totals, else the previous run); an `operations` finding from its first run unless `known` |
 | `first_seen_run_id` | uuid | |
 
 PR 11 adds the layer `operations`, the class `refused` and the rule `approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
@@ -263,7 +264,9 @@ and `aggregate_key` is:
 The sample holds five records at most, `fields` is the first sample's, and `confirmed` is true from
 the first run that has it unless it is `known`.
 
-Equal pairs are counted only. Findings are deleted 90 days after their run.
+Equal pairs are counted only, and so are records that differ only in fields the importer does not
+carry and Horae records without provenance: each of those is stored once per run, per field or
+per entity, with the number of records. Findings are deleted 90 days after their run.
 
 Validation: a `known` finding has a `rule`; other classes have none. `different` has at least one
 field.

@@ -817,6 +817,7 @@ fn registry(state: &AppState) -> Registry {
         })
         .register(crate::parity::ParityJob {
             state: state.clone(),
+            api_base: None,
         });
     #[cfg(test)]
     registry.register(ImportJob {

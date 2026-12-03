@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_parity_findings\n                    (id, org_id, run_id, layer, entity, harvest_id, horae_id, aggregate_key,\n                     class, rule, fields, fingerprint, confirmed, first_seen_run_id, bound)\n               SELECT f.id, $1, $2, f.layer, f.entity, f.harvest_id, f.horae_id, f.aggregate_key,\n                      f.class, f.rule, f.fields, f.fingerprint, f.confirmed, f.first_seen, f.bound\n                 FROM unnest($3::uuid[], $4::text[], $5::text[], $6::bigint[], $7::uuid[],\n                             $8::jsonb[], $9::text[], $10::text[], $11::jsonb[], $12::bytea[],\n                             $13::bool[], $14::uuid[], $15::jsonb[])\n                   AS f(id, layer, entity, harvest_id, horae_id, aggregate_key, class, rule,\n                        fields, fingerprint, confirmed, first_seen, bound)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray",
+        "TextArray",
+        "TextArray",
+        "Int8Array",
+        "UuidArray",
+        "JsonbArray",
+        "TextArray",
+        "TextArray",
+        "JsonbArray",
+        "ByteaArray",
+        "BoolArray",
+        "UuidArray",
+        "JsonbArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "661b65180883689ee4029bfb92ceef81acb3362c4ece8ae4d60568803bcfaaed"
+}
