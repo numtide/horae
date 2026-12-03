@@ -106,6 +106,9 @@ impl Pass<'_> {
                 ApiSource::new(&lookup, &ready),
             )
             .await?;
+            // Within its page: a correction with no original yet is an error
+            // that holds the mark, so the next pass reads it again.
+            super::super::finish_corrections(&mut tx, &mut self.cache, &mut imported, org).await;
             tx.commit().await.map_err(anyhow::Error::from)?;
             fold(
                 &mut self.report,

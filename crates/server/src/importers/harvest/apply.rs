@@ -17,6 +17,10 @@ use horae_core::types::EntryState;
 use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
+mod corrections;
+
+pub use corrections::is_correction;
+
 use super::report::ImportReport;
 use super::resolve::{self, InvoiceSlot, OrgDefaults, PendingCache, RowFailure, RunCache};
 
@@ -32,6 +36,9 @@ pub struct RowResult {
     /// The billing write the caller makes for the whole page, with
     /// [`write_links`].
     pub write: Option<LinkWrite>,
+    /// A correction that found no original: the caller may try it again
+    /// later in the run before recording it.
+    pub uncorrected: bool,
 }
 
 impl RowResult {
@@ -278,6 +285,7 @@ pub async fn apply_row(
                     notices,
                     link,
                     write,
+                    uncorrected: false,
                 }
             }
             Err(e) => errored(
@@ -606,6 +614,19 @@ async fn apply_time_entry(
     row: &SourceRow,
     notices: &mut Vec<IdNotice>,
 ) -> Result<EntryApplied, RowFailure> {
+    // Notes are stored trimmed with the shared whitespace set, so an exact
+    // re-import matches without any SQL-side trimming (both sides are trim_ws).
+    let notes = row
+        .notes
+        .as_deref()
+        .map(keys::trim_ws)
+        .filter(|n| !n.is_empty());
+    if let Some(hid) = row.harvest_time_entry_id
+        && let Some(correction) = corrections::minutes(&row.hours)
+    {
+        let key = (project_id, task_id, user_id);
+        return corrections::apply(sp, org.org_id, key, row, (hid, correction?), notes).await;
+    }
     let minutes_i64 = convert::hours_to_minutes(&row.hours).map_err(|error| match error {
         convert::ConvertError::Negative(hours) => RowFailure::entry(
             EntryErrorKind::NegativeHours,
@@ -615,13 +636,6 @@ async fn apply_time_entry(
     })?;
     let minutes = i32::try_from(minutes_i64)
         .map_err(|_| RowFailure::new(format!("duration {minutes_i64} minutes out of range")))?;
-    // Notes are stored trimmed with the shared whitespace set, so an exact
-    // re-import matches without any SQL-side trimming (both sides are trim_ws).
-    let notes = row
-        .notes
-        .as_deref()
-        .map(keys::trim_ws)
-        .filter(|n| !n.is_empty());
 
     // Provenance first. `updated_at` is a transaction start time, so an edit
     // can be stamped earlier than the importer's last write: any difference
@@ -637,7 +651,10 @@ async fn apply_time_entry(
                       te.state AS "state?: EntryState",
                       te.invoice_id,
                       (SELECT i.source = 'harvest' FROM invoices AS i WHERE i.id = te.invoice_id)
-                        AS "invoice_imported?"
+                        AS "invoice_imported?",
+                      (SELECT SUM(c.correction_minutes) FROM harvest_import_map AS c
+                        WHERE c.org_id = m.org_id AND c.harvest_entity_type = m.harvest_entity_type
+                          AND c.horae_id = m.horae_id) AS corrections
                FROM harvest_import_map AS m
                -- LATERAL starts from the provenance row: without statistics
                -- inside an import, a plain join can start from the entries.
@@ -690,6 +707,7 @@ async fn apply_time_entry(
                 ..EntryApplied::new(outcome, None, mapped.entry_id)
             });
         }
+        let minutes = corrections::net(minutes, mapped.corrections)?;
         // Billing and unbilling move an entry's version in Harvest (T002). An
         // entry Harvest bills that is no longer open here, or was edited
         // here, keeps its fields; the link step bills it or reports the
@@ -1082,5 +1100,6 @@ fn errored(entity: EntityType, row: &SourceRow, failure: RowFailure) -> RowResul
         notices: Vec::new(),
         link: None,
         write: None,
+        uncorrected: failure.uncorrected,
     }
 }

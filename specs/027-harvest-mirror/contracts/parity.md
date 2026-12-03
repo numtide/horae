@@ -131,10 +131,12 @@ lines) and of the expected sums, and the rest is compared under the normal rules
     per record, stored as one finding per entity and field with the number of records, and listed
     in the run's `not_imported` summary with whether the field can change an amount. Amounts it
     changes still show in the totals layer, where this rule applies only to the share of
-    fixed-fee projects (above) and to entries with negative hours. The importer refuses those
-    entries, so each is counted here under the field `negative_hours` instead of
-    `missing_in_horae`, and in an aggregate they are counted on Harvest's side only: one they
-    explain is `not_imported`;
+    fixed-fee projects (above) and to entries with negative hours the importer could not net into
+    the entry they correct (research R-14). Those have no Horae entry, so each is counted here
+    under the field `negative_hours` instead of `missing_in_horae`, and in an aggregate they are
+    counted on Harvest's side only: one they explain is `not_imported`. A correction the importer
+    netted is no finding of its own: its original's entry is compared with the sum of both
+    entries' whole minutes, and in totals it counts like any other entry;
   - `deletion_pending`: missing in Harvest, and the last reconciliation ran before the record's
     disappearance could have been seen. Only with the mirror's reconciliation (PR 5);
   - `created_in_horae`: a Horae record without Harvest provenance (an administrator from `horae init`, a person provisioned at sign-in, an entry tracked in Horae). Counted, and stored as one

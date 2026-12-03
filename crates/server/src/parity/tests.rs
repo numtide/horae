@@ -842,7 +842,61 @@ async fn a_rounding_mismatch_is_one_configuration_finding(pool: PgPool) {
     assert_eq!(round, 0);
 }
 
-/// Entries with negative hours, which the importer refuses, are a known
+/// A correction the import netted into its original compares as the sum of
+/// both: no record, no total and no known rule differs from before it.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_netted_correction_compares_as_the_sum_of_its_entries(pool: PgPool) {
+    let open = |findings: &[ParityFinding]| {
+        let mut open: Vec<_> = findings
+            .iter()
+            .filter(|f| f.class != "known")
+            .map(|f| (f.entity.clone(), f.aggregate_key.clone(), f.harvest_id))
+            .collect();
+        open.sort_by_key(|f| format!("{f:?}"));
+        open
+    };
+    let harness = Harness::import(pool, World::new()).await;
+    let (_, before) = harness.run(ParityMonths::Nightly).await;
+
+    // Half an hour taken off billed entry 10, and imported again.
+    {
+        let mut world = harness.world();
+        let mut correction = world.entries[0].clone();
+        correction["id"] = json!(5000);
+        correction["hours"] = num("-0.5");
+        correction["rounded_hours"] = num("-0.5");
+        world.entries.push(correction);
+    }
+    let report = crate::importers::harvest::import_from_for_test(
+        &harness.pool,
+        harness.org,
+        &config(),
+        ApiHttp::local(harness.server.base.clone()),
+    )
+    .await
+    .unwrap();
+    assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
+    let minutes = sqlx::query_scalar!(
+        "SELECT te.minutes FROM time_entries te
+           JOIN harvest_import_map m ON m.horae_id = te.id AND m.harvest_import_id = 5000
+          WHERE te.org_id = $1",
+        harness.org
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .unwrap();
+    assert_eq!(minutes, 60);
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(open(&findings), open(&before), "{findings:#?}");
+    assert!(
+        !findings
+            .iter()
+            .any(|f| f.aggregate_key == Some(json!({"field": "negative_hours"}))),
+        "{findings:#?}"
+    );
+}
+
+/// Entries with negative hours the importer could not net are a known
 /// difference: the missing record and every total they change are
 /// `not_imported`, never unexplained.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

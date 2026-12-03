@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT horae_id, correction_minutes,\n                  harvest_updated_at AS \"harvest_updated_at: DateTime<Utc>\"\n             FROM harvest_import_map\n            WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type\n              AND harvest_import_id = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "correction_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "harvest_updated_at: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "8dbcc206f1c73b7d4fbd365ec5e10e761b7f6bec3a040962ac9b2d723df9d8a5"
+}

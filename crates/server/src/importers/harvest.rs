@@ -121,7 +121,9 @@ pub async fn run_import<S: RowSource>(
     let result = async {
         let mut tx = begin_import_transaction(&mut connection, org_id).await?;
         let mut report = ImportReport::new(source, mode);
-        apply_rows(&mut tx, &mut RunCache::default(), &mut report, org, src).await?;
+        let mut cache = RunCache::default();
+        apply_rows(&mut tx, &mut cache, &mut report, org, src).await?;
+        finish_corrections(&mut tx, &mut cache, &mut report, org).await;
         match mode {
             ImportMode::Commit => tx.commit().await?,
             ImportMode::DryRun => tx.rollback().await?,
@@ -142,17 +144,48 @@ async fn apply_rows<S: RowSource>(
 ) -> anyhow::Result<()> {
     // A source yields one page of rows: their billing is written together.
     let mut writes = Vec::new();
+    // Corrections go after the other rows, so an original on the same page
+    // is there to correct, and earlier pages' unmatched ones try again.
+    let mut corrections = cache.take_corrections();
     while let Some(row) = src.next_row().await? {
+        if apply::is_correction(&row) {
+            corrections.push(row);
+            continue;
+        }
         writes.extend(
             apply::apply_row(tx, cache, org, &row, report.source, report.mode)
                 .await
                 .record_into(report),
         );
     }
+    for row in corrections {
+        let result = apply::apply_row(tx, cache, org, &row, report.source, report.mode).await;
+        if result.uncorrected {
+            cache.defer_correction(row);
+        } else {
+            writes.extend(result.record_into(report));
+        }
+    }
     apply::write_links(tx, org.org_id, &mut writes, report).await?;
 
     debug_assert!(report.reconciles());
     Ok(())
+}
+
+/// Records the corrections no page of the run had an original for, once the
+/// run has applied its last page.
+async fn finish_corrections(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    cache: &mut RunCache,
+    report: &mut ImportReport,
+    org: OrgDefaults<'_>,
+) {
+    for row in cache.take_corrections() {
+        // A correction writes no billing.
+        let _ = apply::apply_row(tx, cache, org, &row, report.source, report.mode)
+            .await
+            .record_into(report);
+    }
 }
 
 /// An in-memory row source for tests that hand-build rows.

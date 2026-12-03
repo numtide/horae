@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE time_entries AS te\n            SET minutes = $2,\n                rounded_minutes = CASE WHEN te.state = 'invoiced'\n                  THEN effective_minutes($2, NULL, o.round_minutes, o.round_dir) END\n           FROM organizations AS o\n          WHERE te.id = $1 AND o.id = te.org_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "80aed47da7e13673c5675341aba2cf3b1aabe68ea358d1c39c182e1b6c8602c7"
+}

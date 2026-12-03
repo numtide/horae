@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT harvest_entity_type::text AS \"kind!\", harvest_import_id, horae_id\n                 FROM harvest_import_map WHERE org_id = $1",
+  "query": "SELECT harvest_entity_type::text AS \"kind!\", harvest_import_id, horae_id,\n                      correction_minutes IS NOT NULL AS \"correction!\"\n                 FROM harvest_import_map WHERE org_id = $1",
   "describe": {
     "columns": [
       {
@@ -17,6 +17,11 @@
         "ordinal": 2,
         "name": "horae_id",
         "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "correction!",
+        "type_info": "Bool"
       }
     ],
     "parameters": {
@@ -27,8 +32,9 @@
     "nullable": [
       null,
       false,
-      false
+      false,
+      null
     ]
   },
-  "hash": "f3b22a3f808e2c834ab7c0f863c08bbe4f6b1e617b87d24e2f4450b0a117351c"
+  "hash": "29f28a30ea652728e858d8d5839cf510059489839f09c3796853a3f0c9603681"
 }

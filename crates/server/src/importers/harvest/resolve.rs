@@ -32,6 +32,8 @@ pub struct RowFailure {
     pub reason: String,
     pub person: Option<PersonError>,
     pub entry_kind: Option<EntryErrorKind>,
+    /// A correction with no original yet: the run may still bring one.
+    pub uncorrected: bool,
 }
 
 impl RowFailure {
@@ -40,6 +42,7 @@ impl RowFailure {
             reason: reason.into(),
             person: None,
             entry_kind: None,
+            uncorrected: false,
         }
     }
 
@@ -59,13 +62,12 @@ impl RowFailure {
         name: Option<&str>,
     ) -> Self {
         Self {
-            reason: reason.into(),
             person: Some(PersonError {
                 kind,
                 email: email.map(str::to_owned),
                 name: name.map(str::to_owned).filter(|n| !n.is_empty()),
             }),
-            entry_kind: None,
+            ..Self::new(reason)
         }
     }
 }
@@ -154,6 +156,10 @@ pub struct RunCache {
     /// assignment's rate, by project and person.
     #[serde(default)]
     members_on_time: HashMap<Uuid, HashMap<Uuid, Option<i64>>>,
+    /// Corrections (negative hours) whose original the run has not applied
+    /// yet: it may come on a later page.
+    #[serde(default)]
+    corrections: Vec<SourceRow>,
 }
 
 /// A Harvest invoice as the entries of the same run see it.
@@ -186,6 +192,15 @@ impl RunCache {
 
     pub fn parent_failed(&self, entity: EntityType, id: i64) -> bool {
         self.failed_parents.contains(&(entity, id))
+    }
+
+    /// Keep a correction for a later page, whose original may be there.
+    pub fn defer_correction(&mut self, row: SourceRow) {
+        self.corrections.push(row);
+    }
+
+    pub fn take_corrections(&mut self) -> Vec<SourceRow> {
+        std::mem::take(&mut self.corrections)
     }
 
     pub fn add_member_on_time(&mut self, project_id: Uuid, user_id: Uuid, rate: Option<i64>) {

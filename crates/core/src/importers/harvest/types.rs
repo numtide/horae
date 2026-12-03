@@ -86,7 +86,7 @@ pub enum SourceKind {
 /// Harvest ids are `Some` for the API source (they drive provenance matching)
 /// and `None` for the CSV source. Decimal fields are the source's original text
 /// so [`super::convert`] can turn them into exact integers.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SourceRow {
     // Provenance ids — API source only; `None` for CSV.
     pub harvest_client_id: Option<i64>,

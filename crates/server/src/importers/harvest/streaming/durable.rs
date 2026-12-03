@@ -539,6 +539,20 @@ pub(super) async fn apply(
                     ApiSource::new(&lookup, &entries),
                 )
                 .await?;
+                // A preview rolls each page back, so a later page has no
+                // original to offer: report the page's leftovers with it.
+                if checkpoint.preview.is_some() {
+                    super::super::finish_corrections(
+                        &mut simulation,
+                        &mut checkpoint.cache,
+                        &mut checkpoint.report,
+                        OrgDefaults {
+                            org_id,
+                            default_currency: &checkpoint.request.currency,
+                        },
+                    )
+                    .await;
+                }
                 checkpoint.download = batch.next;
                 finish_simulation(
                     &mut checkpoint.preview,
@@ -562,6 +576,16 @@ pub(super) async fn apply(
         }
     }
     let mut tx = begin_transaction(connection, org_id).await?;
+    super::super::finish_corrections(
+        &mut tx,
+        &mut checkpoint.cache,
+        &mut checkpoint.report,
+        OrgDefaults {
+            org_id,
+            default_currency: &checkpoint.request.currency,
+        },
+    )
+    .await;
     super::advance_watermarks(
         &mut tx,
         org_id,

@@ -129,7 +129,13 @@ async fn negative_hours_are_reported_with_their_value(pool: PgPool) {
     let org = setup(&pool).await;
     for mode in [ImportMode::DryRun, ImportMode::Commit] {
         let report = sync(&pool, org, mode, json!({"hours":-0.5,"updated_at":day(3)})).await;
-        assert_eq!(reasons(&report), ["negative hours: -0.5"]);
+        assert_eq!(
+            reasons(&report),
+            [
+                "negative hours: -0.5; no imported entry with the same person, project, task, \
+              date and notes to correct"
+            ]
+        );
         assert_eq!(kinds(&report), [Some(EntryErrorKind::NegativeHours)]);
     }
     assert!(stored(&pool, org).await.is_empty());

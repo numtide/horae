@@ -8,11 +8,11 @@ use horae_core::importers::harvest::types::{
 use horae_core::types::{EntryState, InvoiceStatus};
 
 /// A JSON number keeping its decimal text exactly, as Harvest sends it.
-fn num(text: &str) -> serde_json::Value {
+pub(super) fn num(text: &str) -> serde_json::Value {
     serde_json::Value::Number(text.parse().unwrap())
 }
 
-fn invoice(
+pub(super) fn invoice(
     id: i64,
     number: &str,
     state: &str,

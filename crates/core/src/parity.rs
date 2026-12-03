@@ -333,8 +333,10 @@ impl EntrySums {
         self.amount_per_entry +=
             i64::try_from(div_half_up(exact, SCALE * step) * step).unwrap_or(0);
         let minutes = i32::try_from(div_half_up(scaled * 60, SCALE)).unwrap_or(i32::MAX);
-        match crate::invoice::line_amount_cents(rate_cents, minutes, currency) {
-            Ok(line) => self.amount_of_lines += line,
+        // A correction's line takes back what the same positive line adds:
+        // half up on the magnitude, as `div_half_up` rounds.
+        match crate::invoice::line_amount_cents(rate_cents, minutes.abs(), currency) {
+            Ok(line) => self.amount_of_lines += i64::from(minutes.signum()) * line,
             Err(_) => self.invalid = true,
         }
     }

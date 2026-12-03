@@ -441,3 +441,39 @@ Alternatives considered:
   no access to the Harvest connection or the shared limiter. Opening those up for a phase that ends
   at cutover costs more than the seam.
 - Keep R-7's direct guard and add write-through next to it. That is the coupling this note removes.
+
+## R-14. Corrections: entries with negative hours
+
+Harvest locks an entry once it is approved or billed, so people take hours off it with a later entry
+of negative hours: same person, project, task, date and notes. The import refused them (row error
+`negative_hours`, parity known rule of the same name), so Horae kept the original's full hours. On
+2026-12-03 the user decided they are corrections to net in (parity register D-023).
+
+Decision: the import, the durable job and the mirror pass net a correction into the Horae entry of its
+original and map the correction's Harvest id to that same entry, with its own minutes in
+`harvest_import_map.correction_minutes` (`0031_harvest_corrections.sql`; NULL on every other row).
+Horae still stores no negative time.
+
+- The original is the one entry the import brought from Harvest (provenance, not a correction) with
+  the same person, project, task, date and notes. None, more than one, or a net below zero: nothing
+  changes and the row is a `negative_hours` error that says which.
+- The entry takes the net only while the import could write it anyway: open, or billed by the import
+  alone (no invoice, or an imported one) and unedited in Horae, outside an approval. Otherwise the row
+  is a `changed_in_horae` error. A billed entry keeps its invoice and state; its frozen rounding is
+  refrozen from the net. Imported invoices keep Harvest's lines and totals.
+- Either entry changing recomputes the net. An original Harvest changed takes its new hours plus the
+  mapped corrections. A changed correction is taken back out of its entry and matched again; one that
+  no longer matches stays out, reported.
+- Order: a run applies a page's corrections after its other rows, and one with no original yet waits
+  in the run cache (the durable checkpoint keeps it) for later pages; the run reports what is left.
+  The mirror reports it within its page, and the record's floor reads it again on the next pass.
+- A correction drives no billing: its original's row does. The two may be on different Harvest
+  invoices; Horae's entry follows the original's.
+- Parity pairs a correction with its original's entry and compares that entry's minutes with the sum
+  of both entries' whole minutes; in totals the correction counts like any other entry. The
+  `negative_hours` known rule stays for corrections with no Horae entry.
+- CSV rows carry no Harvest id, so their negative hours are still refused.
+
+Not covered: Harvest deleting either entry. The import never removes anything; once the
+reconciliation (FR-019) finds a deletion, removing the correction's provenance must take its minutes
+back out of the entry, and removing the original's must leave no correction mapped to it.

@@ -76,7 +76,7 @@ struct Entry<'a> {
     groups: [String; 4],
     currency: String,
     fixed_fee: bool,
-    /// Refused by the importer for its negative hours.
+    /// Negative hours the importer could not net into an entry they correct.
     refused: bool,
 }
 
@@ -100,7 +100,7 @@ impl Entry<'_> {
     }
 }
 
-fn entries<'a>(records: &'a Records, scope: &Scope) -> Vec<Entry<'a>> {
+fn entries<'a>(records: &'a Records, scope: &Scope, provenance: &Provenance) -> Vec<Entry<'a>> {
     let currencies: HashMap<String, String> = records
         .clients
         .iter()
@@ -125,7 +125,7 @@ fn entries<'a>(records: &'a Records, scope: &Scope) -> Vec<Entry<'a>> {
             Entry {
                 currency: currencies.get(&groups[0]).cloned().unwrap_or_default(),
                 fixed_fee: scope.fixed_fee.contains(&entry.project.id),
-                refused: super::negative_hours(entry),
+                refused: super::negative_hours(entry) && !provenance.is_correction(entry.id),
                 entry,
                 groups,
             }
@@ -563,7 +563,7 @@ pub(super) async fn compare(
     lines: &[Line],
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
-    let entries = entries(records, scope);
+    let entries = entries(records, scope, provenance);
     for month in &reports.months {
         let period = (month.month, month_end(month.month));
         let label = month.month.format("%Y-%m").to_string();

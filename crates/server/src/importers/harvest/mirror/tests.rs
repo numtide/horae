@@ -1974,3 +1974,43 @@ async fn a_membership_holding_horae_only_data_stays_for_an_administrator(pool: P
         difference.horae_value
     );
 }
+
+/// A correction whose original comes a pass later: the first pass reports
+/// it and holds the mark, and the next one reads it again and nets it.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_correction_before_its_original_nets_on_the_next_pass(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let entry = |id: i64, hours: f64, when: DateTime<Utc>| {
+        json!({"id":id,"spent_date":"2026-11-03","hours":hours,"notes":"review","billable":true,
+               "is_billed":false,"client":{"id":1},"project":{"id":2},"task":{"id":3},
+               "user":{"id":4},"billable_rate":100,"updated_at":at(when)})
+    };
+    harvest
+        .lock()
+        .unwrap()
+        .put("time_entries", entry(21, -1.0, Utc::now()));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).errored, 1);
+
+    harvest
+        .lock()
+        .unwrap()
+        .put("time_entries", entry(20, 3.0, Utc::now()));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    let minutes = sqlx::query_scalar!(
+        "SELECT te.minutes FROM time_entries te
+           JOIN harvest_import_map m ON m.horae_id = te.id AND m.org_id = te.org_id
+          WHERE te.org_id = $1 AND m.harvest_entity_type = 'time_entry'
+            AND m.harvest_import_id = 21",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(minutes, 120);
+}
