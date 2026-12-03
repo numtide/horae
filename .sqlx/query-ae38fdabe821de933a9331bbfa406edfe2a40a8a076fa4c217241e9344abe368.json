@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, total_cents, subtotal_cents AS \"subtotal_cents!\" FROM invoices\n            WHERE org_id = $1 AND number = '1001'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "total_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "subtotal_cents!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ae38fdabe821de933a9331bbfa406edfe2a40a8a076fa4c217241e9344abe368"
+}

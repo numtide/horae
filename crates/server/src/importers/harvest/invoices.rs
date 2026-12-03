@@ -125,15 +125,7 @@ pub(super) async fn apply_batch(
             Err(Failure::Database(error)) => return Err(error.into()),
             Err(Failure::Invoice { kind, reason }) => {
                 // An invoice imported by an earlier run keeps its links.
-                cache.set_invoice(
-                    source.id,
-                    existing.map_or(InvoiceSlot::Failed, |(id, status, _)| {
-                        InvoiceSlot::Imported {
-                            id,
-                            voided: status == InvoiceStatus::Void,
-                        }
-                    }),
-                );
+                cache.set_invoice(source.id, imported(existing).unwrap_or(InvoiceSlot::Failed));
                 report.record_invoice_error(location, reason, kind);
             }
         }
@@ -291,6 +283,23 @@ pub(super) async fn voided_versions(
 }
 
 type Existing = Option<(Uuid, InvoiceStatus, DateTime<Utc>)>;
+
+/// The slot of an invoice an earlier run imported.
+fn imported(existing: Existing) -> Option<InvoiceSlot> {
+    existing.map(|(id, status, _)| InvoiceSlot::Imported {
+        id,
+        voided: status == InvoiceStatus::Void,
+    })
+}
+
+/// The slot of an invoice the run did not list, if an earlier run imported it.
+pub(super) async fn imported_slot(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    harvest_id: i64,
+) -> sqlx::Result<Option<InvoiceSlot>> {
+    Ok(imported(existing(conn, org_id, harvest_id).await?))
+}
 
 /// The invoice an earlier run imported for this Harvest id, its status in
 /// Horae and the Harvest version it was written from.

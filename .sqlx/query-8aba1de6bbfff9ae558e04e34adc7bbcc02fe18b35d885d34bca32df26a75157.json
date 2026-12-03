@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT project_id <> $2 OR task_id <> $3 OR user_id <> $4 OR spent_date <> $5\n                          OR minutes <> $6 OR COALESCE(notes, '') <> COALESCE($7, '')\n                          OR billable <> $8 AS \"differs!\"\n                   FROM time_entries WHERE id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "differs!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Date",
+        "Int4",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "8aba1de6bbfff9ae558e04e34adc7bbcc02fe18b35d885d34bca32df26a75157"
+}

@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT te.notes, te.minutes, te.rounded_minutes, te.state::text AS \"state!\",\n                  i.number AS \"number?\"\n             FROM time_entries te LEFT JOIN invoices i ON i.id = te.invoice_id\n            WHERE te.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 2,
+        "name": "rounded_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "state!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "number?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "6c01e6571e471ebd8fe60d2e781579ba434a7b554553a7a2a33236e6f5b8b430"
+}
