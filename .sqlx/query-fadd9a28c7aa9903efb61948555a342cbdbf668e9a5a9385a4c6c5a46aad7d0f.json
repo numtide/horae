@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE projects SET project_type = 'fixed_fee', currency = 'EUR', starts_on = '2026-01-01' WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fadd9a28c7aa9903efb61948555a342cbdbf668e9a5a9385a4c6c5a46aad7d0f"
+}
