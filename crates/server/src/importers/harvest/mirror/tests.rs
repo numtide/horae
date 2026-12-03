@@ -703,6 +703,46 @@ async fn an_entry_moved_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
     );
 }
 
+/// An entry Harvest edits on an older draft the pass does not re-read stays
+/// on the imported Horae draft, not billed without an invoice.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_entry_edited_on_an_unchanged_draft_stays_on_it(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", json!({"id":50,"client":{"id":1},"number":"1001","amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
+        harvest.put("time_entries", billed_entry("kickoff", &old));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    edit_entry(&harvest, 50);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::Invoice).updated, 0);
+    let (notes, minutes, _, state, number) = stored_entry(&pool, &org).await;
+    assert_eq!(
+        (notes, minutes, state, number),
+        (
+            Some("kickoff call".into()),
+            96,
+            "invoiced".into(),
+            Some("1001".into())
+        )
+    );
+    let status = sqlx::query_scalar!(
+        "SELECT status::text FROM invoices WHERE org_id = $1 AND number = '1001'",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.as_deref(), Some("draft"));
+}
+
 /// A pass lists every invoice over all of Harvest's pages. A draft Harvest
 /// deleted is removed and its time reopened, though its entry's version did
 /// not move; a draft on a later page stays.
