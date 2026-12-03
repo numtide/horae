@@ -706,6 +706,7 @@ impl<'c> Pass<'c> {
         loop {
             let end = (start + INVOICE_BATCH).min(data.invoices.len());
             let mut imported = ImportReport::new(SourceKind::HarvestApi, ImportMode::Commit);
+            imported.limited_access = self.report.limited_access;
             let mut tx = super::begin_import_transaction(self.conn, self.org_id).await?;
             super::invoices::apply_batch(
                 &mut tx,
@@ -726,6 +727,7 @@ impl<'c> Pass<'c> {
                 |id| versions.get(&id).copied(),
             );
             self.report.drafts_removed.extend(imported.drafts_removed);
+            self.report.drafts_unchecked |= imported.drafts_unchecked;
             if end == data.invoices.len() {
                 break;
             }

@@ -39,6 +39,7 @@ pub(super) fn BillingTable(report: ImportReport) -> Element {
     let notes = report.invoices_no_longer_listed > 0
         || !report.invoices_removed.is_empty()
         || !report.drafts_removed.is_empty()
+        || report.drafts_unchecked
         || !report.link_conflicts.is_empty();
     rsx! {
         Card { title, id: "billing-title", flush: true, class: "mt-6",
@@ -85,6 +86,9 @@ pub(super) fn BillingTable(report: ImportReport) -> Element {
                         p { class: "text-sm text-secondary",
                             {tr.harvest_drafts_removed(report.drafts_removed.len() as i64, report.drafts_removed.join(", "))}
                         }
+                    }
+                    if report.drafts_unchecked {
+                        p { class: "text-sm text-secondary", {tr.harvest_drafts_unchecked()} }
                     }
                     if !report.link_conflicts.is_empty() {
                         ul { class: "data-list text-sm",

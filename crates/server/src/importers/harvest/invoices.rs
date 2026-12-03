@@ -106,7 +106,9 @@ pub(super) async fn apply_batch(
             }
         };
         let existing = existing(tx, org_id, source.id).await?;
-        match apply_one(tx, cache, org_id, listed, source, status, existing).await {
+        // Only a full listing shows that an invoice is gone.
+        let complete = (!report.limited_access).then_some(listed);
+        match apply_one(tx, cache, org_id, complete, source, status, existing).await {
             Ok((outcome, slot, freed)) => {
                 let was_void =
                     existing.is_some_and(|(_, current, _)| current == InvoiceStatus::Void);
@@ -138,7 +140,11 @@ pub(super) async fn apply_batch(
     }
     if range.end >= data.invoices.len() {
         // With invoices off Harvest listed none, which says nothing of them.
-        if !cache.invoices_off {
+        // A connection that is not an administrator's sees only some
+        // invoices, so a draft it does not list may still exist.
+        if report.limited_access {
+            report.drafts_unchecked = true;
+        } else if !cache.invoices_off {
             remove_unlisted_drafts(tx, org_id, listed, report).await?;
         }
         report.invoices_no_longer_listed = no_longer_listed(tx, org_id, listed).await?;
@@ -388,7 +394,7 @@ async fn apply_one(
     tx: &mut Transaction<'_, Postgres>,
     cache: &RunCache,
     org_id: Uuid,
-    listed: &HashSet<i64>,
+    complete: Option<&HashSet<i64>>,
     source: &ApiInvoice,
     status: InvoiceStatus,
     existing: Existing,
@@ -468,8 +474,9 @@ async fn apply_one(
     let mut freed = None;
     if let Some(holder) = taken {
         match holder.harvest_id {
-            // Every run lists every invoice, so one missing was deleted in Harvest.
-            Some(harvest_id) if !listed.contains(&harvest_id) => {
+            // A full listing names every invoice, so one missing was deleted
+            // in Harvest; a partial one proves nothing, and the clash is an error.
+            Some(harvest_id) if complete.is_some_and(|listed| !listed.contains(&harvest_id)) => {
                 freed = Some(remove_deleted(tx, org_id, holder.id).await?);
             }
             imported => {

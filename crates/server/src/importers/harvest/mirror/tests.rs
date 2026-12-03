@@ -446,6 +446,48 @@ async fn a_pass_removes_a_deleted_draft_from_a_listing_over_pages(pool: PgPool) 
     assert_eq!(numbers, ["1001", "1003"]);
 }
 
+/// Harvest lists a manager only the invoices that manager may see, so a
+/// draft missing from that listing may still exist: it stays, its time stays
+/// billed, and the pass says drafts were not checked.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_manager_s_listing_removes_no_draft(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", json!({"id":51,"client":{"id":1},"number":"1002","amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":510,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"billable":true,"is_billed":true,"invoice":{"id":51},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":old}));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1002".into()))
+    );
+
+    // The same account, connected as a manager who cannot see the draft.
+    harvest
+        .lock()
+        .unwrap()
+        .records
+        .get_mut("invoices")
+        .unwrap()
+        .clear();
+    let manager = serve_as(harvest.clone(), &["manager"]);
+    let report = pass(&pool, &org, &manager, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.limited_access);
+    assert!(report.drafts_unchecked);
+    assert!(report.drafts_removed.is_empty());
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1002".into()))
+    );
+}
+
 /// A Harvest draft comes in as a read-only draft that bills its time, and
 /// the pass after Harvest issues it sends the same invoice.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

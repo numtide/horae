@@ -160,6 +160,10 @@ pub struct MirrorPassReport {
     /// pass with their time reopened.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drafts_removed: Vec<String>,
+    /// Drafts Harvest no longer lists were not looked for, as the connection
+    /// is not an administrator's (`limited_access`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drafts_unchecked: bool,
     /// The time entries the pass replayed through Horae's operations.
     #[serde(default)]
     pub operations: ReplayCounts,
@@ -204,6 +208,7 @@ impl MirrorPassReport {
             limited_access: false,
             invoices_off: false,
             drafts_removed: Vec::new(),
+            drafts_unchecked: false,
             operations: ReplayCounts::default(),
         }
     }
