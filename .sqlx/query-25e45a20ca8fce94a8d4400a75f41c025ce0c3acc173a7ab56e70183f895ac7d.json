@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT l.quantity::text AS \"quantity!\", l.unit_price::text AS \"unit_price!\",\n                  l.amount_cents, i.total_cents\n           FROM harvest_invoice_lines l JOIN invoices i ON i.id = l.invoice_id\n           WHERE i.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "quantity!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "unit_price!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "amount_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "total_cents",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "25e45a20ca8fce94a8d4400a75f41c025ce0c3acc173a7ab56e70183f895ac7d"
+}

@@ -125,8 +125,9 @@ lines) and of the expected sums, and the rest is compared under the normal rules
     (each entry's whole minutes at its rate), and Harvest's is `Σ rate × hours` to within half a
     step per row, or `Σ per-entry amounts`. A missing or extra entry changes Horae's side, so it is
     never rounding. All in integers;
-  - `unsupported`: the difference comes from something Horae does not model (Harvest's draft
-    invoices, which the importer leaves out by design);
+  - `unsupported`: the difference comes from something Horae does not model. Harvest's draft
+    invoices are imported (spec 025 Q15) and compared like issued ones: record, linked entries and
+    uninvoiced time;
   - `not_imported`: a record that differs only in fields the importer does not carry yet. Counted
     per record, stored as one finding per entity and field with the number of records, and listed
     in the run's `not_imported` summary with whether the field can change an amount. Amounts it

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE time_entries SET invoice_id = NULL, state = 'open', rounded_minutes = NULL\n          WHERE invoice_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "128317c67679608407ebd6a29a3ae5ef95769d4f24c4634b6f5e2617d9b39eed"
+}

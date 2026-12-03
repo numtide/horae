@@ -632,6 +632,7 @@ invoices-write-off = Write off
 invoices-written-off = Invoice written off
 invoices-imported = From Harvest
 invoices-imported-note = This invoice was imported from Harvest. It can be marked as paid, written off or voided here, but not edited.
+invoices-imported-draft-note = This draft was imported from Harvest, where it is edited and sent. Its time stays out of new invoices. It can be voided here.
 invoices-paid = Paid
 invoices-amount-due = Amount due
 invoices-paid-on = Paid on
@@ -854,9 +855,7 @@ harvest-billing-unlinked = No longer billed, open again
 harvest-billing-without-invoice = Billed with no invoice in Horae
 harvest-billing-without-invoice-hint = Harvest billed this time on an invoice that was not imported. It stays out of new invoices.
 harvest-billing-conflicts = Already billed or submitted in Horae
-harvest-billing-drafts = Draft invoices left out: { $count }
 harvest-billing-no-longer-listed = Imported invoices Harvest no longer lists: { $count }
-harvest-billing-voided-drafts = Imported invoices Harvest turned back into drafts, now void: { $count }
 harvest-billing-removed = { $count ->
     [one] Removed imported invoice { $numbers }: Harvest deleted it, and a new invoice uses its number.
    *[other] Removed imported invoices { $numbers }: Harvest deleted them, and new invoices use their numbers.

@@ -698,7 +698,6 @@ impl<'c> Pass<'c> {
             )
             .await?;
             tx.commit().await.map_err(anyhow::Error::from)?;
-            counts.skipped += imported.invoices_skipped_drafts + imported.invoices_voided_drafts;
             fold(
                 &mut self.report,
                 &mut counts,

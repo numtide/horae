@@ -519,15 +519,9 @@ pub struct ImportReport {
     /// Conflicts past [`LINK_CONFLICTS_KEPT`].
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_link_conflicts: u64,
-    /// Harvest drafts read and left out (Q1).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub invoices_skipped_drafts: u64,
     /// Imported invoices Harvest no longer lists, left as they are (FR-014).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub invoices_no_longer_listed: u64,
-    /// Imported invoices Harvest turned back into drafts, voided by this run.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub invoices_voided_drafts: u64,
     /// Numbers of imported invoices Harvest deleted, removed because a new
     /// Harvest invoice took their number. Each removal frees a number, so
     /// there are never more than the invoices the run lists.
@@ -578,11 +572,7 @@ struct ImportReportWire {
     #[serde(default)]
     omitted_link_conflicts: u64,
     #[serde(default)]
-    invoices_skipped_drafts: u64,
-    #[serde(default)]
     invoices_no_longer_listed: u64,
-    #[serde(default)]
-    invoices_voided_drafts: u64,
     #[serde(default)]
     invoices_removed: Vec<String>,
     #[serde(default)]
@@ -621,9 +611,7 @@ impl TryFrom<ImportReportWire> for ImportReport {
             omitted_id_notices: wire.omitted_id_notices,
             link_conflicts: wire.link_conflicts,
             omitted_link_conflicts: wire.omitted_link_conflicts,
-            invoices_skipped_drafts: wire.invoices_skipped_drafts,
             invoices_no_longer_listed: wire.invoices_no_longer_listed,
-            invoices_voided_drafts: wire.invoices_voided_drafts,
             invoices_removed: wire.invoices_removed,
             invoice_scan: wire.invoice_scan,
             limited_access: wire.limited_access,
@@ -650,9 +638,7 @@ impl ImportReport {
             omitted_id_notices: 0,
             link_conflicts: Vec::new(),
             omitted_link_conflicts: 0,
-            invoices_skipped_drafts: 0,
             invoices_no_longer_listed: 0,
-            invoices_voided_drafts: 0,
             invoices_removed: Vec::new(),
             invoice_scan: None,
             limited_access: false,

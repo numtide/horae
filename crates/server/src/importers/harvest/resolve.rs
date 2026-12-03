@@ -160,7 +160,6 @@ pub struct RunCache {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InvoiceSlot {
     Imported { id: Uuid, voided: bool },
-    Draft,
     Failed,
 }
 

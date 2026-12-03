@@ -371,6 +371,68 @@ async fn an_entry_changed_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
     );
 }
 
+/// A Harvest draft comes in as a read-only draft that bills its time, and
+/// the pass after Harvest issues it sends the same invoice.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_imports_a_draft_and_sends_it_once_harvest_does(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let now = at(Utc::now());
+    let draft = json!({"id":50,"client":{"id":1},"number":"1001","amount":180.0,"due_amount":180.0,
+        "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":now,
+        "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":120,"amount":180.0,"project":{"id":2}}]});
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", draft.clone());
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":120,"updated_at":now}));
+    }
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::Invoice).created, 1);
+    let stored = || async {
+        sqlx::query!(
+            r#"SELECT i.id, i.status::text AS "status!", te.state::text AS "state!"
+                 FROM time_entries te JOIN invoices i ON i.id = te.invoice_id
+                WHERE te.org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .map(|row| (row.id, row.status, row.state))
+        .unwrap()
+    };
+    let (id, status, state) = stored().await;
+    assert_eq!((status.as_str(), state.as_str()), ("draft", "invoiced"));
+
+    let mut write = crate::ops::begin(&pool, crate::ops::Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    let refused = crate::ops::invoices::set_status(
+        &mut write.tx,
+        &write.actor,
+        id,
+        horae_core::types::InvoiceStatus::Void,
+    )
+    .await;
+    assert!(refused.is_err(), "the mirror keeps the draft read only");
+    drop(write);
+
+    let mut issued = draft;
+    issued["state"] = json!("open");
+    issued["updated_at"] = json!(at(Utc::now() + Duration::minutes(1)));
+    harvest.lock().unwrap().put("invoices", issued);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::Invoice).updated, 1);
+    assert_eq!(
+        stored().await,
+        (id, "sent".to_owned(), "invoiced".to_owned())
+    );
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_pass_without_changes_writes_nothing_and_asks_once_per_entity(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;

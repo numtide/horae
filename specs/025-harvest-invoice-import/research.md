@@ -79,11 +79,17 @@ lets the administrator bill it from Horae.
 **Alternatives**: import drafts as read-only drafts (blocks their time behind an invoice nobody can
 edit or send); closed → void keeping its time (Void's meaning would depend on the source).
 
+**Revised** (Q15, 2026-12-03): drafts are imported as read-only drafts after all. A production draft
+showed the cost of skipping them: its time was locked in Harvest and open, so billable twice, in
+Horae. A draft keeps Harvest's lines and amounts and bills its time; it is sent from Harvest and
+can only be voided in Horae (Draft → Void). The run cache no longer has a draft slot, and the link
+table's draft row is gone: time on a draft is time on an imported invoice.
+
 ## R-6 Linking entries
 
 **Decision**: invoices are applied after the catalog (clients, projects, tasks, people) and before
 time entries in the same run. The run cache maps each Harvest invoice id to one of: an imported Horae
-invoice, a skipped draft, or a failure. Each entry row carries `harvest_invoice_id`; after the entry
+invoice (drafts included since Q15), or a failure. Each entry row carries `harvest_invoice_id`; after the entry
 is created or matched, `apply_row` sets the link in the same savepoint:
 
 | Harvest says | Horae entry now | Result |
@@ -93,7 +99,6 @@ is created or matched, `apply_row` sets the link in the same savepoint:
 | billed on imported invoice I | linked to another imported invoice | relinked to I; linked |
 | billed on imported invoice I, which was voided in Horae | open | nothing; Horae's void stands until Harvest changes I |
 | billed on any invoice | linked to a Horae-made invoice | kept; conflict |
-| billed on a skipped draft | anything not Horae-linked | open, no invoice |
 | billed, invoice failed or not listed | not Horae-linked | `invoiced`, no invoice; billed without invoice |
 | not billed | import-linked or invoiced without invoice | open, no invoice, rounding cleared; unlinked |
 | not billed | open or Horae-linked | nothing |

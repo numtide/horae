@@ -27,8 +27,7 @@ new keys.
 }
 ```
 
-- `invoices` counts each Harvest invoice once. Drafts are not counted in it; they are counted in
-  `invoices_skipped_drafts` (integer, next to `summary`).
+- `invoices` counts each Harvest invoice once, drafts included (Q15).
 - `links.linked` counts entries newly linked or relinked; an entry already linked to the same invoice
   counts in neither.
 - `invoice_scan` is `"full"` when the run read invoices and entries in full because invoices had never

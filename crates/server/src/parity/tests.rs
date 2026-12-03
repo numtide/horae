@@ -535,13 +535,28 @@ async fn an_account_without_invoices_has_no_invoice_layer(pool: PgPool) {
     assert_eq!(summary.counts["invoices"].equal, 0);
 }
 
+/// A Harvest draft is compared like an issued invoice: its record, the
+/// entries it bills and the uninvoiced time all agree, even with a line
+/// edited by hand to bill more than its entry holds.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
+async fn an_imported_draft_has_no_difference(pool: PgPool) {
     let mut world = World::new();
     world
         .invoices
-        .push(invoice(902, "draft", "draft", &[("10.00", None)]));
+        .push(invoice(902, "1003", "draft", &[("400.00", Some(2))]));
+    let on_draft = world.entries.iter_mut().find(|e| e["id"] == 11).unwrap();
+    on_draft["is_billed"] = json!(true);
+    on_draft["invoice"] = json!({"id": 902, "number": "1003"});
     let harness = Harness::import(pool, world).await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded");
+    assert!(findings.is_empty(), "{findings:#?}");
+    assert_eq!(summary.counts["invoices"].equal, 3);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
     let pool = &harness.pool;
     // Horae side: a missing entry, an extra one, changed minutes, a changed
     // rate and a moved invoice link.
@@ -670,8 +685,6 @@ async fn every_planted_difference_is_found_in_its_class(pool: PgPool) {
     assert_eq!(stale.class, "known");
     let deleted = find(&findings, "time_entry", |f| f.harvest_id == Some(15));
     assert_eq!(class(deleted), ("extra_in_horae", None));
-    let draft = find(&findings, "invoice", |f| f.harvest_id == Some(902));
-    assert_eq!(class(draft), ("known", Some("unsupported")));
     // One finding per field the importer does not carry, not one per record.
     let budget = find(&findings, "project", |f| {
         f.aggregate_key

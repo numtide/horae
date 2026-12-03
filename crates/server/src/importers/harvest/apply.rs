@@ -535,7 +535,6 @@ fn billing(cache: &RunCache, row: &SourceRow) -> Billing {
             invoice: id,
             voided_in_horae: voided,
         },
-        Some(InvoiceSlot::Draft) => Billing::Draft,
         Some(InvoiceSlot::Failed) | None => Billing::Missing,
     }
 }

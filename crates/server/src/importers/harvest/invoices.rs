@@ -14,7 +14,7 @@
 
 use chrono::{DateTime, NaiveDate, Utc};
 use horae_core::importers::harvest::convert::{self, MoneyError};
-use horae_core::importers::harvest::invoice::{self, Amounts, AmountsError, Mapped};
+use horae_core::importers::harvest::invoice::{self, Amounts, AmountsError};
 use horae_core::importers::harvest::types::{EntityType, InvoiceErrorKind, RowOutcome};
 use horae_core::types::InvoiceStatus;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -89,26 +89,7 @@ pub(super) async fn apply_batch(
     for source in data.invoices.iter().skip(range.start).take(range.len()) {
         let location = format!("invoice {} ({})", source.id, source.number);
         let status = match invoice::map_state(&source.state) {
-            Ok(Mapped::Skip) => {
-                cache.set_invoice(source.id, InvoiceSlot::Draft);
-                match existing(tx, org_id, source.id).await? {
-                    Some((id, status, version)) => {
-                        if status == InvoiceStatus::Void {
-                            report.invoices_skipped_drafts += 1;
-                        } else {
-                            report.summary.links.unlinked +=
-                                reopen_time(tx, org_id, id, Submitted::Keep).await?;
-                            report.invoices_voided_drafts += 1;
-                        }
-                        if status != InvoiceStatus::Void || version != source.updated_at {
-                            void_as_draft(tx, org_id, id, source.updated_at).await?;
-                        }
-                    }
-                    None => report.invoices_skipped_drafts += 1,
-                }
-                continue;
-            }
-            Ok(Mapped::Import(status)) => status,
+            Ok(status) => status,
             Err(error) => {
                 cache.set_invoice(source.id, InvoiceSlot::Failed);
                 report.record_invoice_error(
@@ -156,36 +137,6 @@ pub(super) async fn apply_batch(
     Ok(())
 }
 
-/// Voids an imported invoice that Harvest turned back into a draft (Q14) and
-/// keeps the draft's version, so the next run changes nothing more while the
-/// draft stands, and the invoice comes back as changed once Harvest issues it
-/// again (`voided_versions` then has the run read every entry).
-async fn void_as_draft(
-    tx: &mut Transaction<'_, Postgres>,
-    org_id: Uuid,
-    invoice_id: Uuid,
-    version: DateTime<Utc>,
-) -> sqlx::Result<()> {
-    sqlx::query!(
-        "UPDATE invoices SET status = 'void'
-          WHERE id = $1 AND org_id = $2 AND source = 'harvest' AND status <> 'void'",
-        invoice_id,
-        org_id,
-    )
-    .execute(&mut **tx)
-    .await?;
-    sqlx::query!(
-        "UPDATE harvest_invoices SET harvest_updated_at = $3
-          WHERE invoice_id = $1 AND org_id = $2",
-        invoice_id,
-        org_id,
-        version as DateTime<Utc>,
-    )
-    .execute(&mut **tx)
-    .await?;
-    Ok(())
-}
-
 /// Removes an imported invoice that Harvest deleted, once a new Harvest
 /// invoice takes its number (Q13): Harvest suggests the highest number plus
 /// one, so deleting the latest invoice hands its number to the next. Its time
@@ -196,7 +147,7 @@ async fn remove_deleted(
     org_id: Uuid,
     invoice_id: Uuid,
 ) -> sqlx::Result<u64> {
-    let reopened = reopen_time(tx, org_id, invoice_id, Submitted::Detach).await?;
+    let reopened = reopen_time(tx, org_id, invoice_id).await?;
     sqlx::query!(
         "DELETE FROM harvest_import_map
           WHERE org_id = $1 AND harvest_entity_type = 'invoice'::harvest_entity_type
@@ -216,23 +167,20 @@ async fn remove_deleted(
     Ok(reopened)
 }
 
-/// Reopens the time of an imported invoice that Harvest turned back into a
-/// draft or deleted. A draft's entries' own versions probably do not move in
-/// Harvest, so an incremental run would never read them; Horae knows them by
-/// the invoice. Submitted entries keep their state, and their link too unless
-/// the invoice is going away. Provenance takes the new version of an entry not
-/// edited in Horae, as `apply::write_links` does. Returns the entries reopened.
+/// Unlinks the time of an imported invoice that is going away. Submitted
+/// entries keep their state; the others reopen. Provenance takes the new
+/// version of an entry not edited in Horae, as `apply::write_links` does.
+/// Returns the entries reopened.
 async fn reopen_time(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     invoice_id: Uuid,
-    submitted: Submitted,
 ) -> sqlx::Result<u64> {
     let reopened = sqlx::query_scalar!(
         r#"WITH before AS (
              SELECT id, updated_at, created_at, state = 'submitted' AS submitted
                FROM time_entries
-              WHERE org_id = $1 AND invoice_id = $2 AND (state <> 'submitted' OR $3)),
+              WHERE org_id = $1 AND invoice_id = $2),
            written AS (
              UPDATE time_entries AS te
                 SET invoice_id = NULL,
@@ -251,20 +199,10 @@ async fn reopen_time(
              FROM written JOIN before ON before.id = written.id"#,
         org_id,
         invoice_id,
-        submitted == Submitted::Detach,
     )
     .fetch_one(&mut **tx)
     .await?;
     Ok(reopened.unsigned_abs())
-}
-
-/// What `reopen_time` does with a submitted entry on the invoice.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Submitted {
-    /// Leave it, link included: the invoice stays.
-    Keep,
-    /// Unlink it and keep its state: the invoice is being removed.
-    Detach,
 }
 
 /// Has every later run read entries in full, until one finishes without
