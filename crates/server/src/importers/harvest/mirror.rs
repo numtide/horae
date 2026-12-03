@@ -52,7 +52,9 @@ use super::report::ImportReport;
 use super::resolve::{ParentKind, RunCache};
 use super::{ApiImportError, credentials, oauth};
 
-pub use guard::{READ_ONLY, begin_replay_in, guard, mirrored_ids, refusal};
+#[cfg(test)]
+pub(crate) use guard::guard;
+pub use guard::{READ_ONLY, begin_replay_in};
 pub use upstream::HarvestMirror;
 
 /// Subtracted from a step's start to give its watermark: it covers records

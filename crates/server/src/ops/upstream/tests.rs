@@ -67,6 +67,13 @@ async fn archive_client(pool: &PgPool, ids: &SeedIds) -> Result<(), OpError> {
         .map(|_| ())
 }
 
+/// A fresh registry stands for a test binary in which no test has run yet.
+#[test]
+fn a_test_build_answers_without_any_test_registering_first() {
+    let fresh = OnceLock::new();
+    assert!(resolve(&fresh).is_some());
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn an_allowing_upstream_lets_the_operation_run(pool: PgPool) {
     let ids = seed(&pool, BuiltInProfile::Administrator).await;

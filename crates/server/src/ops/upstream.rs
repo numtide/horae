@@ -106,7 +106,16 @@ fn current() -> Option<Arc<dyn Upstream>> {
     if let Ok(scoped) = SCOPED.try_with(Clone::clone) {
         return scoped;
     }
-    REGISTERED.get().cloned()
+    resolve(&REGISTERED)
+}
+
+/// The registered upstream. A test build has no startup to register one, so
+/// it falls back to the fixtures' (`testing::upstream`) rather than letting
+/// the answer depend on which test ran first.
+fn resolve(registered: &OnceLock<Arc<dyn Upstream>>) -> Option<Arc<dyn Upstream>> {
+    #[cfg(any(test, feature = "test-support"))]
+    registered.get_or_init(crate::testing::upstream);
+    registered.get().cloned()
 }
 
 /// The registered upstream's answer, or [`Gate::Allow`] when none is

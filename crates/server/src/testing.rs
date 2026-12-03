@@ -125,6 +125,13 @@ pub async fn repeatable_read_pool(pool: &PgPool) -> PgPool {
     rr
 }
 
+/// The upstream a test build answers with when nothing registered one, as
+/// the binary registers it at startup: the operations meet the mirror's guard
+/// whichever test runs first.
+pub fn upstream() -> std::sync::Arc<dyn crate::ops::upstream::Upstream> {
+    std::sync::Arc::new(crate::importers::harvest::mirror::HarvestMirror)
+}
+
 /// Seed the minimal tenant, giving the user `profile`'s permission state, and
 /// return its ids.
 pub async fn seed(pool: &PgPool, profile: BuiltInProfile) -> SeedIds {
@@ -160,10 +167,6 @@ pub async fn add_person(pool: &PgPool, ids: &SeedIds, profile: BuiltInProfile) -
 /// columns every schema version has, so tests that migrate from an older
 /// schema can use it too.
 pub async fn seed_tenant(pool: &PgPool) -> SeedIds {
-    // As the binary does at startup, so the operations meet the mirror's guard.
-    crate::ops::upstream::register(std::sync::Arc::new(
-        crate::importers::harvest::mirror::HarvestMirror,
-    ));
     let org_id = Uuid::now_v7();
     sqlx::query!(
         "INSERT INTO organizations (id, name) VALUES ($1, 'Test Org')",
