@@ -147,8 +147,10 @@ each user assignment gave, on a project and a person the import or the mirror cr
 `(org_id, harvest_assignment_id)`. A run sets `applied = false` when the flag changes and, after it
 commits, applies it under the access gate: it adds a designation (remembered in `designation_id`)
 or removes the one the flag made. `harvest_permission_grants` lists, per person, the grants a flag
-added (managed project read and write, those the person lacked); they are taken back once the
-person manages no project, and an administrator's save of the person's permissions deletes the row.
+added (managed project read and write, managed time read and approve, those the person lacked);
+they are taken back once the person manages no project or is no longer active, and an
+administrator's save of the person's permissions deletes the row. A run that reads every
+assignment sets `manager = false` on the rows it did not see.
 Migration 0029; `importers::harvest::managers`.
 
 `harvest_import_map.harvest_seen` (jsonb, migration 0028) holds the last value Harvest gave each

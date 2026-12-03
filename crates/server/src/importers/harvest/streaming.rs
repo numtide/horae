@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
-use horae_core::importers::harvest::types::{EntityType, EntryScan, ImportMode, SourceKind};
+use horae_core::importers::harvest::types::{
+    EntityType, EntryScan, ImportMode, RowOutcome, SourceKind,
+};
 use sqlx::{PgConnection, Postgres, Transaction, pool::PoolConnection};
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
@@ -255,8 +257,32 @@ async fn run_inner(
         .map_err(|_| anyhow::anyhow!("Harvest session is still in use"))?
         .into_inner();
     // Project manager flags the run committed, applied under the access gate.
-    if result.is_ok() && matches!(fetched, Ok(Ok(()))) {
-        super::managers::apply(&mut connection, org_id).await?;
+    // A preview changes nothing, not even flags an earlier run left pending.
+    let mut result = result;
+    if let Ok(report) = &mut result
+        && report.mode == ImportMode::Commit
+        && matches!(fetched, Ok(Ok(())))
+    {
+        let applied = super::managers::apply(&mut connection, org_id).await;
+        let unapplied = match applied {
+            Ok(unapplied) => unapplied,
+            Err(error) => {
+                super::release_import(connection).await?;
+                return Err(error);
+            }
+        };
+        // A durable job has stored its report already; it logs these.
+        for problem in unapplied {
+            report.record(
+                EntityType::Person,
+                &RowOutcome::Errored {
+                    source_location: format!("person {} permissions", problem.user_id),
+                    reason: problem.reason,
+                    person: None,
+                    entry_kind: None,
+                },
+            );
+        }
     }
     super::release_import(connection).await?;
     // Preserve the download failure rather than the consumer's missing-complete

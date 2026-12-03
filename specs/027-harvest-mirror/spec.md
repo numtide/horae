@@ -576,7 +576,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   email and active flag are never applied and are recorded for an administrator (decided
   2026-12-01, research R-3). *Project managers (decided 2026-12-03, research R-3 update):* on a
   project and a person the import or the mirror created, the manager flag follows Harvest when it
-  changes, with the designation and managed project read and write; elsewhere it is recorded for
+  changes, with the designation, managed project read and write and managed time read and approve;
+  elsewhere it is recorded for
   an administrator. Invoices are read before time entries, which
   link to them (the import's order). *Billing (decided 2026-12-02, harvest-parity D-021):* a pass
   applies Harvest's billing (rate mode, project rate, task rates, currency) with the importer's

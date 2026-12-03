@@ -121,15 +121,24 @@ difference only for accounts matched by email. *Update 2026-12-03 (user decision
 manager flags now follow Harvest on a project and a person the import or the mirror created,
 including the access they imply. The parity audit found 344 manager assignments (278 active, 22
 people) with no designation in Horae, so after the cutover those managers could not see or
-approve their projects' time. The user chose to give each such person the designation and
-managed project read and write (`ProjectReadManaged`, `ProjectWriteManaged`), the managed-project
-part of Harvest's project manager role, and nothing else: no profile change, no time or expense
-grants. The flag follows Harvest only when it changes (as D-022 does for the active flag), the
+approve their projects' time. The user chose to give each such person the designation,
+managed project read and write and managed time read and approve (`ProjectReadManaged`,
+`ProjectWriteManaged`, `TimeReadManaged`, `TimeApproveManaged`): they see and approve their
+projects' time, as in Harvest. Nothing else: no profile change, no time write or expense grants.
+The flag follows Harvest only when it changes (as D-022 does for the active flag), the
 change is applied after the run commits under the access gate, and each designation and grant
-change is audited (`harvest.*` in `audit_log`). When Harvest takes the flag away, the designation
-it made goes; an administrator's designation stays. Once the person manages no project, the grants
-Harvest added go, but not grants the person had before, nor any once an administrator has saved the
-person's permissions. Accounts matched by email, and projects made in Horae, keep their own
+change is audited (`harvest.*` in `audit_log`). Only an active person is designated: a flag on an
+inactive one waits, and a person who stops being active (in Harvest or in Horae) loses the
+designations and grants Harvest gave at the next run, and gets them back once active again.
+When Harvest takes the flag away, the designation it made goes; an administrator's designation
+stays. Harvest deletes the assignment when a person is taken off a project, and no later run reads
+it, so a run that reads every assignment (every import, and a full mirror pass; never under
+`limited_access`, which sees only some) ends each management it did not see, as if the flag had
+gone. Membership is left as before (deleted assignments stay the reconciliation's, PR 5). Once the
+person manages no project, the grants Harvest added go, but not grants the person had before, nor
+any once an administrator has saved the person's permissions. A person whose stored permissions do
+not read is reported in the run's errors and left pending for the next run; the run itself
+succeeds. Accounts matched by email, and projects made in Horae, keep their own
 (019 FR-003); there the flag stays a recorded difference (`importers::harvest::managers`). The last active administrator and the mirror's
 authority stay active. A pass whose connection is not a Harvest administrator still runs, and
 its report and the status say `limited_access`. The import lock stays, so a pass and a manual

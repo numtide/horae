@@ -21,7 +21,9 @@
 //! A project Harvest does not bill (`is_billable` false) is `non_billable`,
 //! and a billable one `time_and_materials`. The type follows Harvest only when
 //! Harvest's changes from the last one a run read, so a type set in Horae
-//! stays.
+//! stays. Only the type changes: Harvest reports a non-billable project with
+//! `bill_by` `none` and non-billable task assignments (and sometimes a stale
+//! `hourly_rate`), which the rate mode and task links above already carry.
 //!
 //! On a project billed by person, an assignment that uses the person's
 //! default rates carries that rate, and a person whose assignment Harvest

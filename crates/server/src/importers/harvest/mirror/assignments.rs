@@ -156,6 +156,17 @@ impl Pass<'_> {
             }
             tx.commit().await.map_err(anyhow::Error::from)?;
         }
+        // A full pass reads every assignment: a manager flag it does not see
+        // belongs to one Harvest deleted, so that management ends. A
+        // connection that sees only some assignments cannot tell.
+        if since.is_none() && !self.report.limited_access {
+            let seen: Vec<i64> = records.iter().map(|assignment| assignment.id).collect();
+            let mut tx = super::super::begin_import_transaction(self.conn, self.org_id).await?;
+            managers::end_unseen(&mut tx, self.org_id, &seen)
+                .await
+                .map_err(anyhow::Error::from)?;
+            tx.commit().await.map_err(anyhow::Error::from)?;
+        }
         self.finish_step(counts, started).await?;
         Ok(())
     }

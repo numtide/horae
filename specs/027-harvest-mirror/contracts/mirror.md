@@ -40,10 +40,13 @@ As built in PR 4:
   configured is resumed the same way, once the client is configured and Harvest reconnected.
 - Project managers (decided 2026-12-03, research R-3): on a project and a person the import or the
   mirror created, an active assignment flagged `is_project_manager` designates the person
-  (`project_management_assignments`) and gives them managed project read and write if they lack
-  them, when Harvest's flag changes from the last one read. When the flag goes, the designation it
-  made goes; once the person manages no project, the grants Harvest added go too, unless an
-  administrator has saved the person's permissions since. The pass applies these after it commits,
+  (`project_management_assignments`) and gives them managed project read and write and managed
+  time read and approve if they lack them, when Harvest's flag changes from the last one read.
+  Only an active person is designated; one who stops being active loses what Harvest gave until
+  active again. When the flag goes, or a full pass no longer sees the assignment (not under
+  `limited_access`), the designation it made goes; once the person manages no project, the grants
+  Harvest added go too, unless an administrator has saved the person's permissions since. A person
+  whose stored permissions do not read is reported in the pass's errors and retried next pass. The pass applies these after it commits,
   under the access gate, and audits each (`harvest.project_manager_added`/`_removed`,
   `harvest.permissions_granted`/`_revoked`). Elsewhere the flag is counted as unsupported and
   recorded as a `manager` difference.

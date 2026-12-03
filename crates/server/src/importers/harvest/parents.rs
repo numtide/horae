@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use horae_core::importers::harvest::keys;
 use horae_core::importers::harvest::types::{
-    EntityType, IdNotice, PersonErrorKind, PersonOutcome, ReportPerson, RowOutcome,
+    EntityType, IdNotice, PersonErrorKind, PersonOutcome, ReportPerson, RowOutcome, SourceKind,
 };
 use sqlx::{Acquire, Postgres, Transaction};
 
@@ -224,6 +224,17 @@ pub(super) async fn apply_batch(
         + data.task_assignments.len()
         + data.users.len()
         + data.user_assignments.len();
+    // The import reads every user assignment, so a manager flag it no longer
+    // sees belongs to an assignment Harvest deleted: that management ends.
+    // A connection that sees only some assignments cannot tell.
+    if range.start <= catalog
+        && range.end >= catalog
+        && report.source == SourceKind::HarvestApi
+        && !report.limited_access
+    {
+        let seen: Vec<i64> = data.user_assignments.iter().map(|a| a.id).collect();
+        super::managers::end_unseen(&mut *tx, org.org_id, &seen).await?;
+    }
     if range.end >= catalog {
         let invoices = range.start.saturating_sub(catalog)..range.end - catalog;
         super::invoices::apply_batch(tx, cache, org.org_id, data, report, invoices).await?;

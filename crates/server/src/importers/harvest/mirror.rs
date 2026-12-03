@@ -207,8 +207,19 @@ pub(crate) async fn run_pass(
         other => other,
     };
     // Project manager flags the pass committed, applied under the access gate.
-    if result.is_ok() {
-        super::managers::apply(&mut connection, org_id).await?;
+    let mut result = result;
+    if let Ok(report) = &mut result {
+        let unapplied = match super::managers::apply(&mut connection, org_id).await {
+            Ok(unapplied) => unapplied,
+            Err(error) => {
+                super::release_import(connection).await?;
+                return Err(error.into());
+            }
+        };
+        for problem in unapplied {
+            let location = format!("person {} permissions", problem.user_id);
+            error(report, MirrorEntity::Person, location, problem.reason);
+        }
     }
     super::release_import(connection).await?;
     result

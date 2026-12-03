@@ -19,8 +19,9 @@ CREATE INDEX harvest_project_managers_pending
     ON harvest_project_managers (org_id) WHERE NOT applied;
 
 -- The grants a Harvest project manager flag added to a person: managed
--- project read and write, the ones the person lacked. They are removed when
--- the person manages no project any more. An administrator's save of the
+-- project read and write and managed time read and approve, the ones the
+-- person lacked. They are removed when the person manages no project any
+-- more or is no longer active. An administrator's save of the
 -- person's permissions deletes the row: the grants are then theirs.
 CREATE TABLE harvest_permission_grants (
     org_id uuid NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,

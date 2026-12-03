@@ -454,8 +454,8 @@ async fn a_created_person_follows_harvest_rate_changes(pool: PgPool) {
 }
 
 /// The import makes a created person a manager of a created project when
-/// Harvest does, with managed project read and write, and a later import
-/// that finds the flag gone (or the assignment inactive) takes both back.
+/// Harvest does, with the managed grants, and a later import that finds the
+/// flag gone, the assignment inactive or deleted takes both back.
 /// The matched account is never made one.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn an_import_follows_harvest_project_managers(pool: PgPool) {
@@ -517,6 +517,14 @@ async fn an_import_follows_harvest_project_managers(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(managers().await, [("new@example.com".to_owned(), true)]);
+
+    // Harvest deleted the assignment: the import reads them all, so it ends.
+    data.user_assignments.remove(0);
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(7))
+        .await
+        .unwrap();
+    assert!(managers().await.is_empty());
+    assert!(!write_grant().await);
 }
 
 /// A created person who became the organization's last active administrator

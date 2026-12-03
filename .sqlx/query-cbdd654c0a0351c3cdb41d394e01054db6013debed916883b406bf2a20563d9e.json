@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_project_managers SET applied = false\n                  WHERE org_id = $1 AND user_id = $2 AND manager",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cbdd654c0a0351c3cdb41d394e01054db6013debed916883b406bf2a20563d9e"
+}
