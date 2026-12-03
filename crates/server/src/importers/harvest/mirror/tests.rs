@@ -581,6 +581,33 @@ async fn unchanged_minutes_keep_their_frozen_rounding(pool: PgPool) {
     );
 }
 
+/// Harvest turns only the billable flag of billed time off: the flag is
+/// applied and the time stays on its invoice.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_change_to_only_the_billable_flag_is_applied(pool: PgPool) {
+    let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;
+    let mut entry = billed_entry("kickoff", &at(Utc::now()));
+    entry["billable"] = json!(false);
+    harvest.lock().unwrap().put("time_entries", entry);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).updated, 1);
+    let billable = sqlx::query_scalar!(
+        "SELECT billable FROM time_entries WHERE org_id = $1",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!billable);
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1001".into()))
+    );
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_harvest_edit_to_billed_time_edited_in_horae_is_refused(pool: PgPool) {
     let (org, harvest, server) = billed_on_an_old_invoice(&pool).await;

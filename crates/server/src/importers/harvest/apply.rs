@@ -718,7 +718,8 @@ async fn apply_time_entry(
         if row.invoiced && (mapped.open != Some(true) || mapped.edited != Some(false)) {
             let differs = sqlx::query_scalar!(
                 r#"SELECT project_id <> $2 OR task_id <> $3 OR user_id <> $4 OR spent_date <> $5
-                          OR minutes <> $6 OR COALESCE(notes, '') <> COALESCE($7, '') AS "differs!"
+                          OR minutes <> $6 OR COALESCE(notes, '') <> COALESCE($7, '')
+                          OR billable <> $8 AS "differs!"
                    FROM time_entries WHERE id = $1"#,
                 mapped.horae_id,
                 project_id,
@@ -727,6 +728,7 @@ async fn apply_time_entry(
                 row.spent_date as chrono::NaiveDate,
                 minutes,
                 notes,
+                row.billable,
             )
             .fetch_one(&mut **sp)
             .await?;
@@ -767,7 +769,7 @@ async fn apply_time_entry(
                             source_location: row.source_location.clone(),
                             reason: refused.reason,
                             person: None,
-                            entry_kind: refused.entry_kind.or(Some(EntryErrorKind::ChangedInHorae)),
+                            entry_kind: refused.entry_kind,
                         }
                     }
                 };
