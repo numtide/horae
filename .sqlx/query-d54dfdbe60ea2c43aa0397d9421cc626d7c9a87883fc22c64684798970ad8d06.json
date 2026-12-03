@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE assignments a SET rate_cents = 15000\n           FROM time_entries te\n          WHERE te.id = $1 AND a.project_id = te.project_id AND a.user_id = te.user_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d54dfdbe60ea2c43aa0397d9421cc626d7c9a87883fc22c64684798970ad8d06"
+}

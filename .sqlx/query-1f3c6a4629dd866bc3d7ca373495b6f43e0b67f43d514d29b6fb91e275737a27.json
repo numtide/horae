@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT m.month AS \"month!: NaiveDate\", max(r.started_at) AS \"at!: DateTime<Utc>\"\n             FROM harvest_parity_runs r, unnest(r.months) AS m(month)\n            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')\n            GROUP BY m.month",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "month!: NaiveDate",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 1,
+        "name": "at!: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "1f3c6a4629dd866bc3d7ca373495b6f43e0b67f43d514d29b6fb91e275737a27"
+}
