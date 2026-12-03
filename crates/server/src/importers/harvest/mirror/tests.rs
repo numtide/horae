@@ -613,13 +613,9 @@ async fn save_permissions(pool: &PgPool, org: &Org, person: Uuid) {
         org_id: org.id,
         user_id: org.admin,
     };
-    let result = crate::ops::permissions::profiles::save(
-        &mut write.tx,
-        &write.actor,
-        &command,
-        requester,
-    )
-    .await;
+    let result =
+        crate::ops::permissions::profiles::save(&mut write.tx, &write.actor, &command, requester)
+            .await;
     write
         .commit(result, &crate::ops::testing::Recorder::default())
         .await
@@ -667,7 +663,10 @@ async fn a_harvest_project_manager_gets_the_project_and_loses_it_with_harvest(po
     assert!(revision().await > before);
     assert_eq!(
         audited(&pool, &org).await,
-        ["harvest.project_manager_added", "harvest.permissions_granted"]
+        [
+            "harvest.project_manager_added",
+            "harvest.permissions_granted"
+        ]
     );
     // No difference to settle: Horae follows Harvest here.
     let differences = sqlx::query_scalar!(

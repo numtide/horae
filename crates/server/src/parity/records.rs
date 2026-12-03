@@ -192,11 +192,11 @@ async fn people(
         let fields = diff_fields(fields);
         let not_imported = diff_fields(not_imported)
             .into_iter()
-        .map(|field| {
-            let changes_amount = field.field == "default_hourly_rate";
-            (field, changes_amount)
-        })
-        .collect();
+            .map(|field| {
+                let changes_amount = field.field == "default_hourly_rate";
+                (field, changes_amount)
+            })
+            .collect();
         out.add_record(
             "person",
             ids,

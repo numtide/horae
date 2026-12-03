@@ -1,20 +1,15 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT kind, harvest_value, horae_value FROM harvest_mirror_differences\n          WHERE org_id = $1 AND kind = 'manager'",
+  "query": "SELECT harvest_value, horae_value FROM harvest_mirror_differences\n          WHERE org_id = $1 AND kind = 'manager'",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "kind",
-        "type_info": "Text"
-      },
-      {
-        "ordinal": 1,
         "name": "harvest_value",
         "type_info": "Text"
       },
       {
-        "ordinal": 2,
+        "ordinal": 1,
         "name": "horae_value",
         "type_info": "Text"
       }
@@ -26,9 +21,8 @@
     },
     "nullable": [
       false,
-      false,
       false
     ]
   },
-  "hash": "b3f4e285fc1f6e657132659c3e3928f2a794bca81e7fb98029d2e1043bca9ddb"
+  "hash": "51e444603a3f7055c1126b49b30b9ae9800e5b02a29bed9a31fc4958fac34dfb"
 }

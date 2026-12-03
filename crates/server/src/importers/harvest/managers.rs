@@ -26,7 +26,10 @@ use crate::ops::permissions::{PersonPermissions, load_person_permissions};
 
 /// What a Harvest project manager is given, write before read so removing
 /// them never leaves a grant without its prerequisite.
-const GRANTS: [Permission; 2] = [Permission::ProjectWriteManaged, Permission::ProjectReadManaged];
+const GRANTS: [Permission; 2] = [
+    Permission::ProjectWriteManaged,
+    Permission::ProjectReadManaged,
+];
 
 /// Whether Harvest's flags reach this project and person: both created by
 /// the import or the mirror. Otherwise the flag stays a recorded difference.
@@ -116,7 +119,14 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<()> 
             .await?;
             if added.is_some() {
                 changed = true;
-                audit(&mut tx, org_id, "harvest.project_manager_added", flag.user_id, flag.project_id).await?;
+                audit(
+                    &mut tx,
+                    org_id,
+                    "harvest.project_manager_added",
+                    flag.user_id,
+                    flag.project_id,
+                )
+                .await?;
             }
             designated.push(flag.user_id);
             added.or(flag.designation_id)
@@ -131,7 +141,14 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<()> 
             .rows_affected();
             if removed > 0 {
                 changed = true;
-                audit(&mut tx, org_id, "harvest.project_manager_removed", flag.user_id, flag.project_id).await?;
+                audit(
+                    &mut tx,
+                    org_id,
+                    "harvest.project_manager_removed",
+                    flag.user_id,
+                    flag.project_id,
+                )
+                .await?;
             }
             None
         };
@@ -239,7 +256,14 @@ async fn revoke(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<bool> {
             continue;
         }
         save(conn, org_id, row.user_id, &permissions).await?;
-        audit_grants(conn, org_id, "harvest.permissions_revoked", row.user_id, &ids(&removed)).await?;
+        audit_grants(
+            conn,
+            org_id,
+            "harvest.permissions_revoked",
+            row.user_id,
+            &ids(&removed),
+        )
+        .await?;
         changed = true;
     }
     Ok(changed)

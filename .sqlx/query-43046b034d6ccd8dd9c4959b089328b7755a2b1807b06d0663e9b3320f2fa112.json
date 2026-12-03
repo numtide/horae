@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.user_id, g.grants FROM harvest_permission_grants g\n          WHERE g.org_id = $1 AND NOT EXISTS (\n            SELECT 1 FROM project_management_assignments d\n             WHERE d.org_id = g.org_id AND d.manager_id = g.user_id)\n          ORDER BY g.user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "grants",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "43046b034d6ccd8dd9c4959b089328b7755a2b1807b06d0663e9b3320f2fa112"
+}

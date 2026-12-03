@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE person_permission_states\n            SET grants = $3, revision = revision + 1, updated_at = now()\n          WHERE org_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "45b92eb1df6fb9ebbb91369c483ab7fa780a2a110222bda3b10e1b7ec1ce580b"
+}

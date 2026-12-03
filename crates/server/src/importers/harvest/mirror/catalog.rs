@@ -250,7 +250,8 @@ async fn person(
     let active_changed = resolve::follow_harvest_active(conn, org_id, id, user.is_active).await?;
     let (zone_changed, left_out) =
         resolve::follow_harvest_timezone(conn, org_id, id, user.timezone.as_deref()).await?;
-    let (rates_changed, mut skipped) = resolve::follow_harvest_rates(conn, org_id, id, user).await?;
+    let (rates_changed, mut skipped) =
+        resolve::follow_harvest_rates(conn, org_id, id, user).await?;
     skipped.extend(left_out.map(|reason| Skipped {
         field: "timezone",
         reason,

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n             SELECT 1 FROM harvest_import_map m JOIN projects p ON p.id = m.horae_id\n              WHERE m.org_id = $1 AND m.harvest_entity_type = 'project' AND m.horae_id = $2\n                AND m.created_at = p.created_at)\n           AND EXISTS(\n             SELECT 1 FROM harvest_import_map m JOIN users u ON u.id = m.horae_id\n              WHERE m.org_id = $1 AND m.harvest_entity_type = 'person' AND m.horae_id = $3\n                AND m.created_at = u.created_at) AS \"follows!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "follows!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "c10684cecd2b4916b1651861d3485ee7296a91d1264a1eb92924300ed4c71da6"
+}

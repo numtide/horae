@@ -370,9 +370,14 @@ async fn a_rate_horae_cannot_keep_is_left_out_on_its_own(pool: PgPool) {
     let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
         .await
         .unwrap();
+    // The person's own rate (D-024) is reported on the person too.
     assert_eq!(
         errors(&report),
         [
+            (
+                "person 5 default_hourly_rate",
+                "rate 60.001 has more than two decimals"
+            ),
             (
                 "project 20 hourly_rate",
                 "rate 100.005 has more than two decimals"
