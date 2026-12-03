@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_import_map m SET horae_updated_at = te.updated_at\n           FROM time_entries te\n          WHERE m.org_id = $1 AND m.harvest_entity_type = 'time_entry' AND te.id = m.horae_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a9a4398c48cfd8375b08a12cc6800dddbb19cf342990721f961c6e7229e0c2c6"
+}
