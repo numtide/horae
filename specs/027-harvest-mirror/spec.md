@@ -15,6 +15,21 @@ Builds on 004 (Harvest importer), 005 (durable jobs), 006 (jobs CLI), 007 (accou
 (people, the Harvest section) and 025 (invoice import). Depends on the second delivery of 026 (task
 rate templates) before the validation period starts.
 
+## Glossary
+
+Agreed names (2026-12-03), used in this spec, the code, the UI and conversation:
+
+| Name | What it does | Direction |
+| --- | --- | --- |
+| **Mirror** | Every few minutes, brings what changed in Harvest into Horae. While it runs, what came from Harvest is read only in Horae (US2 to US4, US6). | Harvest → Horae |
+| **Shadow** | Inside each mirror pass, replays each time entry through Horae's own operations and rolls it back, to see what Horae would have done (US10, research R-12). | internal |
+| **Parity** | Every night, compares Horae with Harvest and classifies the differences (US5). | compares |
+| **Bridge** | For enrolled pilot people, a change made in Horae is written to Harvest first and then mirrored back (US8, formerly "write-through"; research R-10, R-13). | Horae → Harvest |
+| **Cutover** | Turns the mirror and the bridge off; Horae becomes the system of record (US7). | — |
+
+The phases are: mirror (with shadow and parity) for everyone; then the bridge for a pilot group;
+then the cutover. Syncing both ways means the mirror and the bridge together.
+
 ## Background
 
 Horae can import a Harvest account once, or again by hand, through durable jobs. A one-off import
