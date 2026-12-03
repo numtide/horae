@@ -82,6 +82,7 @@ specs/027-harvest-mirror/
 │   ├── jobs-crate.md        # crate API, job kinds, retry policies, schedules
 │   ├── mirror.md            # server functions, status page, read-only error, config
 │   ├── parity.md            # parity tables, classes, rules, CSV, alerts
+│   ├── upstream.md          # the ops::upstream seam: gate, submit, write-through flow
 │   └── cli.md               # horae mirror, horae jobs additions
 ├── checklists/requirements.md
 └── tasks.md
@@ -132,15 +133,18 @@ crates/server/migrations/00NN_*.sql
 
 ## Delivery
 
-Eleven PRs. Each leaves `nix flake check` green and is reviewable on its own.
+Twelve PRs. Each leaves `nix flake check` green and is reviewable on its own.
 
 1. **Extract `horae-jobs`** (US1; FR-001 to FR-004). Move the mechanism, keep table names and
    behaviour; the server registers the two import handlers. Build times before and after in the PR
    body.
+
 1. **Concurrency key, heartbeat, retries, delay, priority** (US9; FR-005 to FR-008). One migration:
    `concurrency_key`, `priority`, `heartbeat_at`, the partial unique index, `horae_job_attempts`.
+
 1. **Scheduler with time zones** (US9; FR-009, FR-010). `horae_job_schedules`, the leader loop, and
    the three existing sweeps moved onto it.
+
 1. **Mirror engine** (US2; FR-011 to FR-018). Mirror table, the pass kind, per-entity steps with
    watermarks, assignment mapping, the rate limiter, enable and pause operations without UI. The
    pass reads invoices before time entries, as the import does: an entry links to its invoice through
@@ -151,8 +155,11 @@ Eleven PRs. Each leaves `nix flake check` green and is reviewable on its own.
    person keeps the task rates Horae has and counts the assignment as unsupported. Shortcut: a project
    switched to task billing keeps its old task rates until its task assignments change in Harvest or a
    full pass runs.
+
 1. **Deletions reconciliation** (US6; FR-019).
+
 1. **Read-only guard and marking, status page, CLI** (US3, US4; FR-020 to FR-026).
+
 1. **Parity checker** (US5; FR-027 to FR-033, FR-035, FR-036 except the rehearsal). Built before
    PR 4 (Clarifications, 2026-12-01): it needs a connection and a completed full import, not the
    mirror, and compares the import's snapshot. Migration `0020_harvest_parity.sql`; the core rules
@@ -160,9 +167,16 @@ Eleven PRs. Each leaves `nix flake check` green and is reviewable on its own.
    `ops::harvest_parity`; the CSV route in `crates/api/src/harvest_parity.rs`; server functions in
    `crates/horae/src/server_fns/importers/parity.rs`; `horae parity …` and `horae jobs findings`;
    a parity panel in the Harvest section that works without the mirror.
+
 1. **Parity alerts and the rehearsal on the test account** (US5; FR-034, FR-036).
+
 1. **Cutover** (US7; FR-037, FR-038).
+
 1. **Write-through, optional** (US8; FR-039 to FR-041). Only after the maintainer authorizes it.
+   Built on the upstream seam (PR 12, research R-13, contracts/upstream.md): Harvest's `Upstream`
+   answers `WriteThrough` for enrolled people and their own entries, and `submit` writes to Harvest
+   and applies the result through the mirror's single-record path. No operation calls Harvest.
+
 1. **Shadow operations** (US10; FR-042 to FR-049; research R-12). Approved 2026-12-01 as "option 1";
    lands after PR 4 and PR 7, and before PR 6, whose guard honours its replay context. The time
    entry step replays each entry it is about to apply through `ops::time::apply` as the entry's
@@ -170,6 +184,12 @@ Eleven PRs. Each leaves `nix flake check` green and is reviewable on its own.
    `harvest_operation_replays`; parity's fourth layer, `operations`, groups them per pattern,
    confirmed from the first sighting. Migration `0022_harvest_operation_replays.sql`. Deletions are
    replayed once PR 5 finds them.
+
+1. **Upstream seam** (research R-13; contracts/upstream.md). A refactor with no change in
+   behaviour, after PR 6: add `ops::upstream` (the `Upstream` trait, `Gate`, `gate`, and the
+   adapter's `write_through`), register Harvest's implementation at startup, and replace every
+   `harvest_mirror::guard` call in `ops/*` with `upstream::gate`. PR 6's read-only tests pass
+   unchanged; new tests use a fake `Upstream`. Lands before PR 10.
 
 LISTEN/NOTIFY wake-ups (R-5) are an optional task after PR 3; they change no contract.
 

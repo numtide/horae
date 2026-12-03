@@ -394,3 +394,39 @@ the maintainer, 2026-12-01). The two-run rule (FR-032) filters data caught in fl
 comparison; a replay is one deterministic observation of a change Harvest accepted, and it cannot
 be repeated once Harvest's version is applied. Findings are grouped per pattern so a recurring
 refusal reads as one finding with a count.
+
+## R-13. The upstream seam
+
+Proposed 2026-12-03, for review. It changes how R-7 and R-10 are built, not what they do.
+
+Problem: R-7 puts `harvest_mirror::guard` inside every mutating operation, so `ops/time`,
+`ops/projects`, `ops/invoices` and the rest import the Harvest mirror. R-10 as written would add
+Harvest HTTP calls inside the time operations. Both tie the core to one temporary integration, and
+both have to be undone after cutover.
+
+Decision: the operations depend on a neutral trait, `ops::upstream::Upstream` (contracts/upstream.md),
+with two methods: `gate` (may this actor change this record here?) and `submit` (send this change to
+the owning system and bring the result back). Harvest's mirror implements it in the importer module;
+the server registers it at startup. With nothing registered, every gate is `Allow`.
+
+Consequences:
+
+- `ops/*` stops importing `harvest_mirror`. The guard's logic (mirror state, provenance, the replay
+  context) moves unchanged into Harvest's `gate`.
+- Write-through no longer calls Harvest inside an operation's transaction (R-10's first bullet). The
+  adapter validates in a rolled-back `ReplayTx` (R-12's mechanism), calls `submit` with no
+  transaction open, and `submit` applies Harvest's record through the mirror's single-record path.
+  Horae never writes the entry itself, so provenance, parity and the next pass agree without extra
+  rules. If Harvest accepted and the apply then failed, the next pass brings the record in, as R-10
+  already says.
+- Cutover unregisters the implementation and changes no operation.
+- A fake `Upstream` tests the operations without Harvest.
+- The trait is also the hook a plugin would need to veto a change or write it elsewhere first.
+  Exposing it to WASM plugins is out of scope here.
+
+Alternatives considered:
+
+- Write-through as a WASM plugin. Plugins run after commit and cannot veto, have only POST, and have
+  no access to the Harvest connection or the shared limiter. Opening those up for a phase that ends
+  at cutover costs more than the seam.
+- Keep R-7's direct guard and add write-through next to it. That is the coupling this note removes.
