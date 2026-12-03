@@ -137,6 +137,9 @@ pub struct ApiTimeEntry {
     pub rounded_hours: Option<serde_json::Number>,
     #[serde(default)]
     pub is_locked: bool,
+    /// Why the entry is locked, such as `Item Invoiced` or `Item Archived`.
+    #[serde(default)]
+    pub locked_reason: Option<String>,
     /// `unsubmitted`, `submitted` or `approved`.
     #[serde(default)]
     pub approval_status: Option<String>,

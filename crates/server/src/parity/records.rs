@@ -343,14 +343,19 @@ async fn projects(
             ),
             ("starts_on", opt(project.starts_on), opt(row.starts_on)),
             ("ends_on", opt(project.ends_on), opt(row.ends_on)),
-        ];
-        if let Some(currency) = project.currency.as_deref() {
-            fields.push((
+            // It changes amounts: a project Harvest sends without one
+            // differs rather than going unchecked.
+            (
                 "currency",
-                currency.trim().to_uppercase(),
+                project
+                    .currency
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_uppercase(),
                 row.currency.trim().to_uppercase(),
-            ));
-        }
+            ),
+        ];
         if let Some(billing) = billing {
             fields.push((
                 "rate_mode",
@@ -738,7 +743,9 @@ async fn user_assignments(
         // rate, or with default rates the person's on a project billed by
         // person. An inactive one is a membership only on a project billed
         // by person where the person has time, which Harvest still prices;
-        // anywhere else it is none.
+        // anywhere else it is none. The importer also requires that it
+        // created the project; a project it matched by name or code can show
+        // a `member` difference here, which a fresh import never has.
         let on_by_person = by_person.contains(&assignment.project.id);
         let member_expected = assignment.is_active
             || (on_by_person && worked.contains(&(assignment.project.id, assignment.user.id)));
@@ -1005,12 +1012,21 @@ async fn time_entries(
         }
         // Horae keeps no lock of its own: an entry is locked while its state
         // holds it, as the Harvest-compatible API reports it. Harvest locks
-        // approved entries too, and the importer carries no approvals.
-        let mut not_imported = vec![(
-            "is_locked",
-            entry.is_locked.to_string(),
-            matches!(row.state.as_str(), "submitted" | "approved" | "invoiced").to_string(),
-        )];
+        // approved entries too, and the importer carries no approvals. Its
+        // archive and period locks have no Horae counterpart, so such an
+        // entry's lock is not compared.
+        let mut not_imported = Vec::new();
+        let modelled = entry
+            .locked_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Invoiced") || reason.contains("Approved"));
+        if !entry.is_locked || modelled {
+            not_imported.push((
+                "is_locked",
+                entry.is_locked.to_string(),
+                matches!(row.state.as_str(), "submitted" | "approved" | "invoiced").to_string(),
+            ));
+        }
         if scope.approvals {
             not_imported.push((
                 "approval",

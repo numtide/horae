@@ -786,9 +786,30 @@ async fn uninvoiced(
         let rows = hours.get(&id);
         let theirs: Option<i64> = rows.map(|rows| row_minutes(rows));
         let sums = expected_hours.get(&id).copied().unwrap_or_default();
+        let fixed_fee_minutes = ours_fixed_fee_minutes.get(&id).copied().unwrap_or_default();
         let outcome = match theirs {
             None if client.unbilled_minutes == 0 => None,
-            None => Some((Outcome::ExtraInHorae, Explained::No)),
+            // No row can still be what Harvest prints for a client whose
+            // only open time is fixed fee: compare it as zero hours.
+            None => Some(
+                match hours_explanation(
+                    &[],
+                    client.unbilled_minutes,
+                    &sums.billable,
+                    &sums.refused_billable,
+                    fixed_fee_minutes,
+                ) {
+                    Explained::No => (Outcome::ExtraInHorae, Explained::No),
+                    explained => (
+                        Outcome::Different(vec![FieldDiff::new(
+                            "uninvoiced_minutes",
+                            0,
+                            client.unbilled_minutes,
+                        )]),
+                        explained,
+                    ),
+                },
+            ),
             // As in `group_fields`, Horae must also hold its entries' sum.
             Some(minutes)
                 if minutes != client.unbilled_minutes
@@ -806,7 +827,7 @@ async fn uninvoiced(
                         client.unbilled_minutes,
                         &sums.billable,
                         &sums.refused_billable,
-                        ours_fixed_fee_minutes.get(&id).copied().unwrap_or_default(),
+                        fixed_fee_minutes,
                     ),
                 ))
             }
@@ -833,7 +854,18 @@ async fn uninvoiced(
             let lines = ours_lines.get(&group).copied().unwrap_or_default();
             let (outcome, explained) = match amounts.get(&group).copied() {
                 None if time.cents == 0 => continue,
-                None => (Outcome::ExtraInHorae, Explained::No),
+                // As for hours: no row is zero for fixed-fee-only time.
+                None => match amount(0, time.cents, lines, &sums, 0, &group.1) {
+                    Explained::No => (Outcome::ExtraInHorae, Explained::No),
+                    explained => (
+                        Outcome::Different(vec![FieldDiff::new(
+                            "uninvoiced_amount",
+                            money_text(0),
+                            money_text(time.cents),
+                        )]),
+                        explained,
+                    ),
+                },
                 Some((theirs, rows))
                     if theirs != time.cents
                         || time.cents != lines.cents

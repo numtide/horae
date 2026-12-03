@@ -107,6 +107,7 @@ impl World {
         let mut billed = entry(10, today, "1.5", 2, "100");
         billed["is_billed"] = json!(true);
         billed["is_locked"] = json!(true);
+        billed["locked_reason"] = json!("Item Invoiced");
         billed["invoice"] = json!({"id": 900, "number": "1001"});
         let mut by_person = entry(13, today, "2", 7, "120");
         by_person["user"] = json!({"id": 4});
@@ -1049,6 +1050,34 @@ async fn fixed_fee_time_harvest_leaves_out_is_not_imported(pool: PgPool) {
     assert_eq!(class(amount), ("known", Some("not_imported")));
 }
 
+/// A client whose only open time is fixed fee has no row in Harvest's
+/// uninvoiced report: that is zero hours and 0.00, Horae's fixed-fee share
+/// explains the rest, and nothing is extra.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_client_with_only_fixed_fee_time_has_no_uninvoiced_difference(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        for project in &mut world.projects {
+            project["is_fixed_fee"] = json!(true);
+            project["fee"] = num("500");
+        }
+    }
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let uninvoiced: Vec<_> = findings
+        .iter()
+        .filter(|f| f.entity == "uninvoiced")
+        .collect();
+    assert_eq!(uninvoiced.len(), 2, "{uninvoiced:#?}");
+    for finding in uninvoiced {
+        assert_eq!(
+            class(finding),
+            ("known", Some("not_imported")),
+            "{finding:#?}"
+        );
+    }
+}
+
 /// Once Horae carries a fixed-fee project's fee, it leaves the time out of
 /// its amounts and its uninvoiced view as Harvest does: the totals agree.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -1124,6 +1153,8 @@ async fn project_currency_dates_and_budgets_are_compared(pool: PgPool) {
         dated["ends_on"] = json!("2026-03-31");
         let priced = world.projects.iter_mut().find(|p| p["id"] == 8).unwrap();
         priced["currency"] = json!("EUR");
+        let unpriced = world.projects.iter_mut().find(|p| p["id"] == 7).unwrap();
+        unpriced["currency"] = Value::Null;
         let budgeted = world.projects.iter_mut().find(|p| p["id"] == 2).unwrap();
         budgeted["budget_by"] = json!("project_cost");
         budgeted["cost_budget"] = num("1000");
@@ -1137,6 +1168,9 @@ async fn project_currency_dates_and_budgets_are_compared(pool: PgPool) {
     assert_eq!(field(dated, "ends_on"), ("2026-03-31", ""));
     let priced = find(&findings, "project", |f| f.harvest_id == Some(8));
     assert_eq!(field(priced, "currency"), ("EUR", "USD"));
+    // A currency Harvest leaves out differs instead of going unchecked.
+    let unpriced = find(&findings, "project", |f| f.harvest_id == Some(7));
+    assert_eq!(field(unpriced, "currency"), ("", "USD"));
     for name in ["budget_amount", "budget_is_monthly", "budget_by"] {
         find(&findings, "project", |f| {
             f.rule.as_deref() == Some("not_imported")
@@ -1206,12 +1240,38 @@ async fn an_entrys_lock_is_counted_as_not_imported(pool: PgPool) {
         let mut world = harness.world();
         let approved = world.entries.iter_mut().find(|e| e["id"] == 11).unwrap();
         approved["is_locked"] = json!(true);
+        approved["locked_reason"] = json!("Item Approved");
     }
     let (summary, findings) = harness.run(ParityMonths::Nightly).await;
     let lock = find(&findings, "time_entry", |f| {
         f.aggregate_key == Some(json!({"field": "is_locked"}))
     });
     assert_eq!(class(lock), ("known", Some("not_imported")));
+    assert_eq!(summary.unexplained, 0);
+}
+
+/// Harvest's archive and period locks have no Horae counterpart, so they
+/// are not compared and leave no permanent not_imported line.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_archive_or_period_lock_is_not_compared(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        for (id, reason) in [
+            (11, "Item Archived"),
+            (12, "Item Locked for this Time Period"),
+        ] {
+            let locked = world.entries.iter_mut().find(|e| e["id"] == id).unwrap();
+            locked["is_locked"] = json!(true);
+            locked["locked_reason"] = json!(reason);
+        }
+    }
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded", "{:?}", summary.error);
+    assert!(
+        findings.iter().all(|f| f.entity != "time_entry"),
+        "{findings:#?}"
+    );
     assert_eq!(summary.unexplained, 0);
 }
 

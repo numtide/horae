@@ -30,7 +30,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
 | records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | membership, as the importer and the mirror keep it: an active assignment is one, and an inactive one only on a project billed by person where the person has time (an entry the importer takes); for a membership, its rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; not imported yet: project manager, budget |
-| records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; not imported yet: `is_locked` (Horae's entry is locked while submitted, approved or invoiced, as `/harvest/v2` reports it), and approval only when the account uses approvals |
+| records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; not imported yet: `is_locked` (Horae's entry is locked while submitted, approved or invoiced, as `/harvest/v2` reports it; an entry Harvest locks for another `locked_reason`, an archived item or a locked period, has no Horae counterpart and its lock is not compared), and approval only when the account uses approvals |
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
 | totals | uninvoiced | `/v2/reports/uninvoiced` in 365-day windows from the first entry to today, `include_fixed_fee=false` | the uninvoiced view behind Invoices (`ops::invoices::uninvoiced::list`) | uninvoiced minutes per client, uninvoiced amount per client and currency |
@@ -105,8 +105,10 @@ expected sums do the same. Horae leaves that time out too for a project whose fe
 (`project_type = 'fixed_fee'`); while it does not, it prices the time hourly. In an aggregate that
 includes such entries, Horae's share (its lines' amounts, and for uninvoiced hours their minutes)
 is taken out of its side, and the rest is compared under the normal rules: the aggregate is
-`not_imported` only when the rest agrees. The time reports' hours keep fixed-fee time on both
-sides and are compared as usual.
+`not_imported` only when the rest agrees. A client whose only open time is fixed fee gets no row
+in the uninvoiced report; that is compared as zero hours and 0.00 under the same rule, and it is
+`extra_in_horae` only when Horae's share does not explain it. The time reports' hours keep
+fixed-fee time on both sides and are compared as usual.
 
 ## Classes and rules
 
@@ -247,7 +249,8 @@ of replayed"), not as a column, so the table keeps its width on phones.
 
 A nightly run compares the current month, the three before it, and the twelve older months
 compared longest ago, oldest first, so a three-year history is covered in three nights. `--all-months`
-compares every month since the first entry. Run one before turning the mirror on (quickstart);
+compares every month from Harvest's first entry to the current month; Horae time outside that
+range is still compared entry by entry in the records layer. Run one before turning the mirror on (quickstart);
 nothing enforces it. Report requests per run: four per month, one per week,
 one per 365-day uninvoiced window (about 75 for a three-year history). The job keeps to 90 report
 pages in any 15 minutes per Harvest account, on a clock all runs in the process share, and waits
