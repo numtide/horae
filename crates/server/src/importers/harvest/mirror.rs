@@ -307,12 +307,13 @@ async fn in_session(
         },
         marks: connection.watermark,
         scope,
-        report,
         cache: RunCache::default(),
+        report,
         projects: HashMap::new(),
         default_rates: HashMap::new(),
         floor: Floor::default(),
     };
+    pass.cache.invoices_off = pass.report.invoices_off;
     pass.run().await?;
     Ok(pass.report)
 }
@@ -658,9 +659,16 @@ impl<'c> Pass<'c> {
         self.seed_cache().await?;
         let mut counts = MirrorEntityCounts::new(entity);
         if self.report.invoices_off {
-            // Nothing to read, but the mark still moves: parity's snapshot
-            // is the oldest mark.
-            self.finish_step(counts, started).await?;
+            // Nothing to read. Without a mark, the pass that finds the
+            // feature back on reads every invoice and links their time, and
+            // parity's snapshot (the oldest mark) does not wait on this one.
+            super::invoices::forget_invoice_mark(&mut *self.conn, self.org_id)
+                .await
+                .map_err(anyhow::Error::from)?;
+            if let Some(marks) = self.marks.as_object_mut() {
+                marks.remove(entity.as_str());
+            }
+            self.report.entities.push(counts);
             return Ok(EntryRead {
                 in_full: false,
                 invoice_mark: None,

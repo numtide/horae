@@ -145,6 +145,10 @@ pub struct RunCache {
     /// What the invoice phase made of each Harvest invoice, by Harvest id.
     #[serde(default)]
     invoices: HashMap<i64, InvoiceSlot>,
+    /// The account has its invoices feature off: the run lists no invoices,
+    /// so it cannot tell whether an entry is still on an imported one.
+    #[serde(default)]
+    pub invoices_off: bool,
     /// People whose inactive Harvest assignment makes them members of a
     /// project billed by person once they have time on it, with the
     /// assignment's rate, by project and person.

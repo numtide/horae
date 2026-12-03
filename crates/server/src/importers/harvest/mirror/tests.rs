@@ -325,6 +325,52 @@ async fn a_pass_applies_one_change_of_every_entity_in_dependency_order(pool: PgP
     );
 }
 
+/// The invoice number of entry 10.
+async fn entry_invoice(pool: &PgPool, org: &Org) -> (String, Option<String>) {
+    let row = sqlx::query!(
+        r#"SELECT te.state::text AS "state!", i.number AS "number?"
+             FROM time_entries te LEFT JOIN invoices i ON i.id = te.invoice_id
+            WHERE te.org_id = $1"#,
+        org.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (row.state, row.number)
+}
+
+/// An incremental pass reads only the invoices changed since its mark, so an
+/// entry that changed on an older invoice must keep its link.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+#[ignore = "fails on master too: the pass's cache has no slot for an unchanged invoice, so the entry is unlinked"]
+async fn an_entry_changed_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", json!({"id":50,"client":{"id":1},"number":"1001","amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"open","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff","billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":old}));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1001".into()))
+    );
+    let now = at(Utc::now());
+    harvest.lock().unwrap().put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff call","billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":now}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::TimeEntry).updated, 1);
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1001".into()))
+    );
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_pass_without_changes_writes_nothing_and_asks_once_per_entity(pool: PgPool) {
     let (org, harvest, server) = mirrored(&pool).await;
@@ -633,29 +679,62 @@ async fn a_refused_collection_pauses_the_mirror_and_names_it(pool: PgPool) {
     );
 }
 
-/// An account with its invoices feature off answers 403 to `/invoices`
-/// whoever asks: the pass reads none, says so, and still moves the invoice
-/// mark that parity's snapshot waits on.
-#[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn a_pass_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
-    let (org, harvest, _) = mirrored(&pool).await;
+/// A Harvest with its invoices feature off: `/invoices` answers 403, as
+/// Harvest does whoever asks.
+fn serve_without_invoices(harvest: &Shared) -> Server {
     harvest
         .lock()
         .unwrap()
         .refuse
         .insert("invoices".into(), 403);
     let shared = harvest.clone();
-    let server = Server::start_with_company(json!({"invoice_feature": false}), move |url| {
+    Server::start_with_company(json!({"invoice_feature": false}), move |url| {
         answer(&shared, url)
-    });
-    let before = stored_mark(&pool, &org, "invoice").await;
+    })
+}
+
+/// The pass reads no invoices and says so. It forgets the invoice mark, so
+/// parity's snapshot does not wait on it.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
+    let (org, harvest, _) = mirrored(&pool).await;
+    let server = serve_without_invoices(&harvest);
     let report = pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert!(report.invoices_off);
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(harvest.lock().unwrap().requests.get("invoices"), None);
-    assert!(stored_mark(&pool, &org, "invoice").await > before);
+    assert!(marks(&pool, &org).await.get("invoice").is_none());
+}
+
+/// Off, then on: the pass that finds invoices back reads them all, however
+/// old, and links the time billed on them.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_after_invoices_come_back_on_links_the_time(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    harvest.lock().unwrap().put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"notes":"kickoff","billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":at(Utc::now())}));
+    let off = serve_without_invoices(&harvest);
+    pass(&pool, &org, &off, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(entry_invoice(&pool, &org).await, ("invoiced".into(), None));
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.refuse.remove("invoices");
+        harvest.put("invoices", json!({"id":50,"client":{"id":1},"number":"1001","amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"open","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
+    }
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1001".into()))
+    );
 }
 
 /// With the feature on, a 403 on invoices is the connected user's, and

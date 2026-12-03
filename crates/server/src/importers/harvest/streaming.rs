@@ -285,6 +285,7 @@ async fn apply(
         default_currency: currency,
     };
     let mut cache = RunCache::default();
+    cache.invoices_off = invoices_off;
     let mut report = ImportReport::new(SourceKind::HarvestApi, mode);
     report.invoice_scan = catalog.entry_scan;
     report.limited_access = limited_access;
@@ -343,9 +344,15 @@ async fn advance_watermarks(
     invoice_mark: Option<DateTime<Utc>>,
     captured_at: DateTime<Utc>,
 ) -> anyhow::Result<()> {
+    if report.mode != ImportMode::Commit {
+        return Ok(());
+    }
+    if report.invoices_off {
+        super::invoices::forget_invoice_mark(tx, org_id).await?;
+    }
     // Errors, entry or invoice (Q10), hold the watermarks back so the next
     // run reads them again (`ImportReport::watermarks_held` says so).
-    if report.mode != ImportMode::Commit || report.error_count() != 0 {
+    if report.error_count() != 0 {
         return Ok(());
     }
     let mut marks = Vec::new();
@@ -357,7 +364,7 @@ async fn advance_watermarks(
     {
         marks.push((EntityType::TimeEntry, mark));
     }
-    if let Some(mark) = invoice_mark {
+    if let Some(mark) = invoice_mark.filter(|_| !report.invoices_off) {
         marks.push((EntityType::Invoice, mark));
     }
     credentials::advance_watermark(&mut **tx, org_id, &marks).await

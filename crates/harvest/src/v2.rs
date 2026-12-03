@@ -214,7 +214,7 @@ pub struct ApiCompany {
     /// `Monday`, `Sunday`, …
     #[serde(default)]
     pub week_start_day: Option<String>,
-    #[serde(default)]
+    /// Required: read as off, a missing field would skip invoices silently.
     pub invoice_feature: bool,
     #[serde(default)]
     pub approval_feature: bool,

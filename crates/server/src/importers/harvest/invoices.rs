@@ -271,14 +271,16 @@ enum Submitted {
 /// errors and stores the mark again. A voided invoice that Harvest issued
 /// again needs its time linked by a full read, and on the job path the batch
 /// that brings it back commits before the entries: a job that stops after it
-/// would leave the next one incremental (review 3, M1).
-async fn forget_invoice_mark(tx: &mut Transaction<'_, Postgres>, org_id: Uuid) -> sqlx::Result<()> {
+/// would leave the next one incremental (review 3, M1). A run of an account
+/// with its invoices feature off forgets it too, so the run that finds the
+/// feature back on reads every invoice and links their time.
+pub(super) async fn forget_invoice_mark(conn: &mut PgConnection, org_id: Uuid) -> sqlx::Result<()> {
     sqlx::query!(
         "UPDATE harvest_credentials SET synced_watermark = synced_watermark - 'invoice'
           WHERE org_id = $1",
         org_id,
     )
-    .execute(&mut **tx)
+    .execute(conn)
     .await?;
     Ok(())
 }

@@ -539,7 +539,13 @@ async fn run_api_import_with_http(
         SyncScope::Full => None,
         SyncScope::Incremental => conn.watermark_for(EntityType::TimeEntry),
     };
-    let invoice_mark = conn.watermark_for(EntityType::Invoice);
+    // With invoices off there is nothing to link, so the entries need no full
+    // read (`api_source::entry_scan`) for want of an invoice mark.
+    let invoice_mark = if invoices_off {
+        since
+    } else {
+        conn.watermark_for(EntityType::Invoice)
+    };
 
     // A bounded queue joins blocking HTTP pages to the async row pipeline.
     let capture_started_at = Utc::now();

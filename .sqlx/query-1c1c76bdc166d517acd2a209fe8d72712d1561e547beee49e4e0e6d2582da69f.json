@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT te.state::text AS \"state!\", i.number AS \"number?\"\n             FROM time_entries te LEFT JOIN invoices i ON i.id = te.invoice_id\n            WHERE te.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "number?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "1c1c76bdc166d517acd2a209fe8d72712d1561e547beee49e4e0e6d2582da69f"
+}

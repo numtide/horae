@@ -40,7 +40,8 @@ pub(in crate::importers::harvest) struct Request {
     /// every attempt; a resumed report keeps it once set).
     #[serde(default)]
     pub limited_access: bool,
-    /// The account's invoices feature is off (checked again on every attempt).
+    /// The account's invoices feature was off when the run started; a
+    /// resumed attempt keeps it, whatever Harvest says by then.
     #[serde(default)]
     pub invoices_off: bool,
 }
@@ -201,7 +202,7 @@ pub(in crate::importers::harvest) async fn run(
     http: ApiHttp,
     lease: &JobLease,
 ) -> anyhow::Result<ImportReport> {
-    let (limited_access, invoices_off) = (request.limited_access, request.invoices_off);
+    let limited_access = request.limited_access;
     let loaded = async {
         lease.check_organization(org_id)?;
         if let Some(saved) = lease.load_checkpoint(&mut connection).await? {
@@ -260,7 +261,11 @@ pub(in crate::importers::harvest) async fn run(
         }
     };
     checkpoint.report.limited_access |= limited_access;
+    // The attempt that started the run decides: its catalog, cursor and
+    // invoice pages all follow that one read of the feature.
+    let invoices_off = checkpoint.request.invoices_off;
     checkpoint.report.invoices_off = invoices_off;
+    checkpoint.cache.invoices_off = invoices_off;
     let download = checkpoint.download.clone();
     let account = checkpoint.request.account_id.clone();
     let voided = match super::super::invoices::voided_versions(&mut connection, org_id).await {
