@@ -94,6 +94,10 @@ connection and a committed full import; the mirror can stay off.
    month is compared every few nights, and confirmed when the next run that compares it finds the
    same difference.
 
+   Before turning the mirror on, run `--all-months` once and read its findings. A nightly run
+   compares the recent months and only twelve older ones, so a difference in an older month can
+   stay out of sight for days; the full run is the one that covers every month with data.
+
 1. To keep checking every night: `horae parity schedule --at 02:30` (organization time zone);
    `horae parity schedule --off` stops it.
 

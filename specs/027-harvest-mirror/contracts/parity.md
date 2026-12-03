@@ -26,11 +26,11 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | --- | --- | --- | --- | --- |
 | records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; not imported yet: timezone, default rate, cost rate |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
-| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: billable, fixed fee, fee, budget kind, budget hours |
+| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, start and end dates, currency (the one Horae prices the time in), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: billable, fixed fee, fee, budget kind, budget hours, budget amount (`cost_budget`), monthly budget (`budget_is_monthly` against `monthly_reset`) |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
-| records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; not imported yet: project manager, budget |
-| records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; approval (not imported yet) only when the account uses approvals |
+| records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | membership, as the importer and the mirror keep it: an active assignment is one, and an inactive one only on a project billed by person where the person has time (an entry the importer takes); for a membership, its rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; not imported yet: project manager, budget |
+| records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; not imported yet: `is_locked` (Horae's entry is locked while submitted, approved or invoiced, as `/harvest/v2` reports it), and approval only when the account uses approvals |
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
 | totals | uninvoiced | `/v2/reports/uninvoiced` in 365-day windows from the first entry to today, `include_fixed_fee=false` | the uninvoiced view behind Invoices (`ops::invoices::uninvoiced::list`) | uninvoiced minutes per client, uninvoiced amount per client and currency |
@@ -65,7 +65,7 @@ A report amount one side has and the other withholds (Harvest leaves `billable_a
 user who cannot see rates) is a difference, never a skipped comparison.
 
 Every aggregate is also summed from its own Harvest entries, exactly: their hours × 60, their
-whole minutes, their rate × hours, each entry's amount rounded, and each entry's Horae line
+whole minutes, their rate × hours, and each entry's Horae line
 (spec 026, FR-023). Horae's entries are summed the same way, with the rate, rounded minutes,
 billable flag and line amount the reports and the uninvoiced view use. These sums are what the
 `rounding` rule checks against, and they are stored with a differing aggregate (`bound`). Horae
@@ -100,10 +100,13 @@ rate is a difference on the membership, on its entries and on their totals.
 ### Fixed-fee projects
 
 The reports are read with `include_fixed_fee=false`, so Harvest's amounts leave out the time of
-projects with `is_fixed_fee`. The importer does not carry the fee yet, so Horae prices that time
-hourly. In an aggregate that includes such entries, their share is taken out of Horae's side (its
-lines) and of the expected sums, and the rest is compared under the normal rules: the aggregate is
-`not_imported` only when the rest agrees. Hours are compared as usual.
+projects with `is_fixed_fee`, and its uninvoiced report leaves out their hours as well. The
+expected sums do the same. Horae leaves that time out too for a project whose fee it carries
+(`project_type = 'fixed_fee'`); while it does not, it prices the time hourly. In an aggregate that
+includes such entries, Horae's share (its lines' amounts, and for uninvoiced hours their minutes)
+is taken out of its side, and the rest is compared under the normal rules: the aggregate is
+`not_imported` only when the rest agrees. The time reports' hours keep fixed-fee time on both
+sides and are compared as usual.
 
 ## Classes and rules
 
@@ -118,13 +121,14 @@ lines) and of the expected sums, and the rest is compared under the normal rules
 - `known` with a rule:
   - `rounding`: the difference is no larger than what rounding the aggregate's own entries
     produced (FR-031). Each side is checked on its own against the aggregate's Harvest entries.
-    Hours: Horae's minutes equal `Σ whole minutes` of the entries, and `|printed hours × 60 − Σ hours × 60| ≤ half the last printed digit of each row + Σ |hours × 60 − whole minutes|`
-    over the entries: Harvest's report may sum a finer time than the listing's hours, by at most
-    what converting each entry to minutes moved it. Horae's side gets no such room.
+    Hours: Horae's minutes equal `Σ whole minutes` of the entries, and `|printed hours × 60 − Σ hours × 60| ≤ half the last printed digit of each row`
+    (0.005 h a row at two decimals): Harvest's reports are the exact sums of the hours its listing
+    gives. The two sides can then differ by that printing plus what converting each entry to whole
+    minutes moved it, and no more.
     Amounts: Horae's value is the sum of its own lines and equals `Σ Horae lines` of the entries
     (each entry's whole minutes at its rate), and Harvest's is `Σ rate × hours` to within half a
-    step per row, or `Σ per-entry amounts`. A missing or extra entry changes Horae's side, so it is
-    never rounding. All in integers;
+    step per row (half a cent). A missing or extra entry changes Horae's side, so it is never
+    rounding. All in integers;
   - `unsupported`: the difference comes from something Horae does not model (Harvest's draft
     invoices, which the importer leaves out by design);
   - `not_imported`: a record that differs only in fields the importer does not carry yet. Counted
@@ -243,7 +247,8 @@ of replayed"), not as a column, so the table keeps its width on phones.
 
 A nightly run compares the current month, the three before it, and the twelve older months
 compared longest ago, oldest first, so a three-year history is covered in three nights. `--all-months`
-compares every month since the first entry. Report requests per run: four per month, one per week,
+compares every month since the first entry. Run one before turning the mirror on (quickstart);
+nothing enforces it. Report requests per run: four per month, one per week,
 one per 365-day uninvoiced window (about 75 for a three-year history). The job keeps to 90 report
 pages in any 15 minutes per Harvest account, on a clock all runs in the process share, and waits
 when a run would pass that (research R-1). Harvest is read without the import's lock; the lock is

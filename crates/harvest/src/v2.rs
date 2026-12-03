@@ -44,6 +44,14 @@ pub struct ApiProject {
     pub budget_by: Option<String>,
     #[serde(default)]
     pub budget: Option<serde_json::Number>,
+    /// The budget in money, when `budget_by` budgets by amount.
+    #[serde(default)]
+    pub cost_budget: Option<serde_json::Number>,
+    #[serde(default)]
+    pub budget_is_monthly: bool,
+    /// The currency the project's time is priced in.
+    #[serde(default)]
+    pub currency: Option<String>,
     #[serde(default)]
     pub is_fixed_fee: bool,
     #[serde(default)]
