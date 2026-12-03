@@ -96,6 +96,7 @@ fn classes_follow_the_contracts_order() {
         deletion_pending: true,
         in_flight: true,
         stale: true,
+        created_in_horae: true,
     };
     assert_eq!(
         classify(&different, all),
@@ -139,21 +140,100 @@ fn classes_follow_the_contracts_order() {
         ),
         Some((Class::Known, Some(Rule::Stale)))
     );
+    // Created in Horae explains only a Horae record Harvest never had.
+    let created = Facts {
+        created_in_horae: true,
+        ..Facts::default()
+    };
+    assert_eq!(
+        classify(&Outcome::ExtraInHorae, created),
+        Some((Class::Known, Some(Rule::CreatedInHorae)))
+    );
+    assert_eq!(
+        classify(&different, created),
+        Some((Class::Different, None))
+    );
+    assert!(Rule::Stale.not_compared() && !Rule::Rounding.not_compared());
+}
+
+fn sums(hours: &[&str]) -> EntrySums {
+    let mut sums = EntrySums::default();
+    for entry in hours {
+        sums.add_hours(entry);
+    }
+    sums
 }
 
 #[test]
-fn report_hours_allow_half_a_minute_per_entry() {
-    // 60 entries of 0.02 h (72 s) each: Harvest sums 1.20 h, Horae 60 minutes.
-    assert!(hours_explained("1.20", 60, 60));
-    assert!(!hours_explained("1.20", 60, 10));
-    // One entry, exact.
-    assert!(hours_explained("1.5", 90, 1));
-    // One decimal hides up to three minutes; two decimals do not hide two.
-    assert!(hours_explained("1.5", 92, 1));
-    assert!(!hours_explained("1.50", 92, 1));
-    // The report's own last digit: 2 decimals hide up to 0.3 minutes.
-    assert!(hours_explained("0.02", 1, 0));
-    assert!(!hours_explained("x", 1, 5));
+fn report_hours_allow_what_converting_the_entries_produced() {
+    // 60 entries of 0.02 h (72 s) each: Harvest sums 1.20 h, Horae stores 1
+    // minute each, so 12 minutes went to the conversion.
+    let small = sums(&["0.02"; 60]);
+    assert_eq!(small.minutes, 60);
+    assert!(hours_explained(&["1.20"], 60, &small));
+    assert!(!hours_explained(&["1.20"], 59, &small));
+    // Horae must hold exactly its conversion, 60 × 20 minutes, not anything
+    // as far from Harvest's 1188: an extra 10-minute entry is a difference.
+    let meetings = sums(&["0.33"; 60]);
+    assert!(hours_explained(&["19.80"], 1200, &meetings));
+    assert!(!hours_explained(&["19.80"], 1210, &meetings));
+    assert!(!hours_explained(&["19.80"], 1190, &meetings));
+    // Harvest's side may print anywhere from its entries' exact sum (1188)
+    // to their whole minutes (1200), the 12 minutes the conversion moved,
+    // plus half its last digit, and no further.
+    assert_eq!(meetings.minute_residue, 12 * 1_000_000_000);
+    assert!(hours_explained(&["19.82"], 1200, &meetings));
+    assert!(hours_explained(&["20.00"], 1200, &meetings));
+    assert!(!hours_explained(&["20.01"], 1200, &meetings));
+    assert!(!hours_explained(&["19.59"], 1200, &meetings));
+    // 1.41 h and 1.42 h are 84.6 and 85.2 minutes, stored as 85 each: a
+    // report of 2.84 h is within the 0.6 minutes the conversion moved.
+    let pair = sums(&["1.41", "1.42"]);
+    assert!(hours_explained(&["2.84"], 170, &pair));
+    assert!(!hours_explained(&["2.84"], 171, &pair));
+    // Whole quarter hours convert exactly: two missing entries are not
+    // rounding, however many entries the aggregate has.
+    let quarters = sums(&["0.25"; 60]);
+    assert!(hours_explained(&["15"], 900, &quarters));
+    assert!(!hours_explained(&["15"], 870, &quarters));
+    assert!(!hours_explained(&["15"], 899, &quarters));
+    // With no conversion residue Harvest's side gets no extra room.
+    assert!(!hours_explained(&["15.01"], 900, &quarters));
+    // Two printed decimals hide 0.3 minutes, and `1.5` reads as `1.50`.
+    let one = sums(&["1.5"]);
+    assert!(hours_explained(&["1.5"], 90, &one));
+    assert!(!hours_explained(&["1.5"], 92, &one));
+    let third = sums(&["0.33333"]);
+    assert!(hours_explained(&["0.33"], 20, &third));
+    // Several printed rows each hide half their last digit.
+    assert!(!hours_explained(&["x"], 1, &one));
+    let mut bad = one;
+    bad.invalid = true;
+    assert!(!hours_explained(&["1.5"], 90, &bad));
+}
+
+#[test]
+fn report_amounts_allow_what_rounding_the_entries_produced() {
+    // Three entries of 20 minutes at 100.00: exact 100.00, and each line is
+    // 33.33, so Horae's lines sum to 99.99.
+    let mut entries = EntrySums::default();
+    for _ in 0..3 {
+        entries.add_amount("0.333333333", 10_000, "USD");
+    }
+    assert_eq!(entries.amount_of_lines, 9_999);
+    assert!(amount_explained(10_000, 9_999, 9_999, 1, &entries, 1));
+    assert!(!amount_explained(10_002, 9_999, 9_999, 1, &entries, 1));
+    // Harvest may also sum each entry's rounded amount.
+    assert!(amount_explained(9_999, 9_999, 9_999, 1, &entries, 1));
+    // Horae must hold exactly its lines' sum, even when that matches Harvest.
+    assert!(!amount_explained(10_000, 10_000, 10_000, 1, &entries, 1));
+    // Horae's report is not the sum of its own lines.
+    assert!(!amount_explained(10_000, 9_999, 9_998, 1, &entries, 1));
+    // Whole hours round to nothing: a cent is a difference.
+    let mut whole = EntrySums::default();
+    whole.add_amount("1", 10_000, "USD");
+    assert!(amount_explained(10_000, 10_000, 10_000, 1, &whole, 1));
+    assert!(!amount_explained(10_001, 10_000, 10_000, 0, &whole, 1));
 }
 
 #[test]
@@ -220,12 +300,13 @@ fn rounding_is_inferred_from_rounded_hours() {
 #[test]
 fn nightly_months_are_the_recent_four_and_twelve_older() {
     let today = date("2026-12-01");
-    let months = months_to_compare(today, Some(date("2023-12-15")), &BTreeMap::new(), false);
+    let never: BTreeMap<NaiveDate, NaiveDate> = BTreeMap::new();
+    let months = months_to_compare(today, Some(date("2023-12-15")), &never, false);
     assert_eq!(months.len(), 16);
     assert_eq!(months[0], date("2023-12-01"));
     assert_eq!(months[15], date("2026-12-01"));
     assert!(months.contains(&date("2026-09-01")));
-    let all = months_to_compare(today, Some(date("2023-12-15")), &BTreeMap::new(), true);
+    let all = months_to_compare(today, Some(date("2023-12-15")), &never, true);
     assert_eq!(all.len(), 37);
 }
 
@@ -270,35 +351,27 @@ fn a_weeks_approval_follows_its_entries() {
 }
 
 #[test]
-fn fingerprints_tell_values_and_ids_apart() {
-    let fields = [FieldDiff::new("minutes", "90", "75")];
-    let key = |harvest_id, fields: &'static [FieldDiff]| FindingKey {
+fn fingerprints_follow_ids_and_class_not_fields() {
+    let key = |harvest_id, class| FindingKey {
         layer: Layer::Records,
         entity: "time_entry",
         harvest_id: Some(harvest_id),
         horae_id: None,
         aggregate_key: None,
-        class: Class::Different,
-        fields,
+        class,
     };
-    let fields: &'static [FieldDiff] = Box::leak(Box::new(fields));
-    let other: &'static [FieldDiff] = Box::leak(Box::new([FieldDiff::new("minutes", "90", "76")]));
-    assert_eq!(fingerprint(&key(1, fields)), fingerprint(&key(1, fields)));
-    assert_ne!(fingerprint(&key(1, fields)), fingerprint(&key(2, fields)));
-    assert_ne!(fingerprint(&key(1, fields)), fingerprint(&key(1, other)));
-}
-
-#[test]
-fn report_requests_wait_once_the_window_is_full() {
-    use std::time::Duration as Span;
-    let sent: Vec<_> = (0..90).map(Span::from_secs).collect();
-    assert_eq!(report_wait(&sent[..89], Span::from_secs(100)), Span::ZERO);
-    // The oldest left the window at 900 s.
     assert_eq!(
-        report_wait(&sent, Span::from_secs(100)),
-        Span::from_secs(800)
+        fingerprint(&key(1, Class::Different)),
+        fingerprint(&key(1, Class::Different))
     );
-    assert_eq!(report_wait(&sent, Span::from_secs(901)), Span::ZERO);
+    assert_ne!(
+        fingerprint(&key(1, Class::Different)),
+        fingerprint(&key(2, Class::Different))
+    );
+    assert_ne!(
+        fingerprint(&key(1, Class::Different)),
+        fingerprint(&key(1, Class::MissingInHorae))
+    );
 }
 
 #[test]

@@ -4,7 +4,7 @@ use super::pause;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading};
 use crate::components::table::DataTable;
 use crate::i18n::{Tr, use_tr};
-use crate::models::harvest_parity::{ParityMonths, ParityOverview, ParityRunSummary};
+use crate::models::harvest_parity::{LayerCounts, ParityMonths, ParityOverview, ParityRunSummary};
 use crate::server_fns;
 
 /// The nightly time a schedule is turned on with; changed from the CLI.
@@ -80,6 +80,7 @@ pub fn ParityPanel() -> Element {
             busy.set(false);
         });
     });
+    let toasts = crate::components::toast::use_toast();
     let schedule = use_callback(move |enabled: bool| {
         spawn(async move {
             if *busy.peek() {
@@ -87,10 +88,15 @@ pub fn ParityPanel() -> Element {
             }
             busy.set(true);
             error.set(None);
-            if let Err(e) =
-                server_fns::set_harvest_parity_schedule(enabled, NIGHTLY_AT.to_owned()).await
-            {
-                error.set(Some(e.to_string()));
+            match server_fns::set_harvest_parity_schedule(enabled, NIGHTLY_AT.to_owned()).await {
+                Ok(_) => {
+                    toasts.success(if enabled {
+                        tr.harvest_parity_nightly_on_toast()
+                    } else {
+                        tr.harvest_parity_nightly_off_toast()
+                    });
+                }
+                Err(e) => error.set(Some(e.to_string())),
             }
             busy.set(false);
             follow += 1;
@@ -269,6 +275,18 @@ fn LatestRun(run: ParityRunSummary) -> Element {
     }
 }
 
+/// Known results under rules that explain a difference, or (`not_compared`)
+/// under rules that say the pair was not compared yet: in flight, stale.
+fn known(counts: &LayerCounts, not_compared: bool) -> i64 {
+    const NOT_COMPARED: [&str; 3] = ["in_flight", "stale", "deletion_pending"];
+    counts
+        .known
+        .iter()
+        .filter(|(rule, _)| NOT_COMPARED.contains(&rule.as_str()) == not_compared)
+        .map(|(_, count)| count)
+        .sum()
+}
+
 #[component]
 fn Counts(run: ParityRunSummary) -> Element {
     let tr = use_tr();
@@ -284,6 +302,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                         th { scope: "col", class: "text-right", {tr.harvest_parity_different()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_refused()} }
                         th { scope: "col", class: "text-right", {tr.harvest_parity_explained()} }
+                        th { scope: "col", class: "text-right", {tr.harvest_parity_not_compared()} }
                     }
                 }
                 tbody {
@@ -295,7 +314,8 @@ fn Counts(run: ParityRunSummary) -> Element {
                             td { class: "text-right text-mono", "{counts.extra_in_horae}" }
                             td { class: "text-right text-mono", "{counts.different}" }
                             td { class: "text-right text-mono", {counts.refused.to_string()} }
-                            td { class: "text-right text-mono", {counts.known.values().sum::<i64>().to_string()} }
+                            td { class: "text-right text-mono", {known(counts, false).to_string()} }
+                            td { class: "text-right text-mono", {known(counts, true).to_string()} }
                         }
                     }
                 }

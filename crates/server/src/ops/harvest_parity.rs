@@ -36,7 +36,7 @@ async fn ready(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
     )
     .fetch_one(&mut **tx)
     .await?;
-    Ok(connected && parity::snapshot(&mut **tx, org_id).await?.is_some())
+    Ok(connected && parity::snapshot(tx, org_id).await?.is_some())
 }
 
 async fn schedule(tx: &mut Tx, org_id: Uuid) -> Result<Option<ParitySchedule>, OpError> {

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs\n              SET status = 'succeeded', finished_at = now(), months = $3, weeks = $4,\n                  harvest_rounding = $5, horae_rounding = $6, counts = $7, not_imported = $8,\n                  expenses_excluded = $9, unexplained = $10, pending = $11, snapshot_at = $12,\n                  watermarks = COALESCE((SELECT synced_watermark FROM harvest_credentials\n                                          WHERE org_id = $2), '{}')\n            WHERE id = $1 AND org_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "DateArray",
+        "DateArray",
+        "Text",
+        "Text",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb",
+        "Int4",
+        "Int4",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2309c5abfa368d8509237144d33bcfae2dbba26cda649b7ddec783790fe8d071"
+}

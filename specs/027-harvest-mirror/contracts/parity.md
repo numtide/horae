@@ -7,11 +7,17 @@ Tables are in [data-model.md](../data-model.md#parity-owned-by-horae-server).
 Parity does not need the mirror. A run can start once the organization has a Harvest connection
 and a committed full API import has succeeded. With the mirror off, Horae's data is the last
 committed import's snapshot: `snapshot_at` is the start of that import's last attempt, and the run
-stores it so a reader sees how old the data is. With the mirror on (PR 4), the pass watermarks
-play the same part. Only the mirror's own status fields depend on PR 4 and PR 6.
+stores it so a reader sees how old the data is. With the mirror on or paused (PR 4), imports are
+refused, so the pass watermarks play the same part: once a pass has succeeded, `snapshot_at` is
+the oldest stored watermark of the entities parity compares (people, clients, projects, tasks,
+both assignments, invoices, time entries), read again under the import lock when Horae is read,
+since a pass may have moved it while Harvest was read. It is never earlier than the import's
+start: a mirror turned off, imported over and turned on again keeps its old marks until its next
+pass. Parity itself is never refused while
+mirrored: the nightly check is how the shadow mode is watched. Only the mirror's own status fields depend on PR 4 and PR 6.
 
-The run takes the import session lock while it reads, so no import or pass writes Harvest data
-meanwhile. It reads Horae under the authority of the administrator who started it, or who turned
+The run takes the import session lock while it reads Horae, so no import or pass writes Harvest
+data meanwhile (see Months compared for when it holds it). It reads Horae under the authority of the administrator who started it, or who turned
 the nightly schedule on, and refuses when that person is no longer an active administrator.
 
 ## What is compared
@@ -20,15 +26,14 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | --- | --- | --- | --- | --- |
 | records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; not imported yet: timezone, default rate, cost rate |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
-| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active; not imported yet: billable, fixed fee, fee, budget kind, budget hours |
+| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: billable, fixed fee, fee, budget kind, budget hours |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
-| records | user_assignment | `/v2/user_assignments` | `project_management_assignments`, `project_member_budgets` | not imported yet: project manager, budget |
+| records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; not imported yet: project manager, budget |
 | records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; approval (not imported yet) only when the account uses approvals |
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
 | totals | uninvoiced | `/v2/reports/uninvoiced` in 365-day windows from the first entry to today, `include_fixed_fee=false` | the uninvoiced view behind Invoices (`ops::invoices::uninvoiced::list`) | uninvoiced minutes per client, uninvoiced amount per client and currency |
-| totals | billing_mode | `/v2/projects` with `bill_by = People` | none | once per run per project: its billable amounts over the compared months |
 | totals | rounding_setting | `rounded_hours` against `hours` on the entries | `organizations.round_minutes`, `round_dir` | the rule, when the two differ |
 | invoices | invoice | `/v2/invoices`, only when the account's `invoice_feature` is on | `invoices` with `source = 'harvest'` | number, client, state, issue and due dates, subtotal, discount, taxes, total, due amount, line count, linked entries |
 
@@ -46,11 +51,26 @@ The task rate is the rate Harvest bills a task on a project at, by the project's
 side is what `resolve_project_rate` gives for the link without a per-person rate. An entry's rate
 is its `billable_rate` against the rate Horae's reports resolve for it, compared for billable
 entries. Harvest re-rates an unbilled entry when its task assignment's rate changes and moves the
-entry's `updated_at` (research R-2), so such an entry is in flight until the next import.
+entry's `updated_at` (research R-2), so such an entry is in flight until the next import. On a
+project Harvest bills by project or by nothing (Horae's project mode), the importer stores a rate
+Harvest leaves out as 0, so a missing Harvest rate and Horae's 0.00 compare equal there, for task
+rates and entry rates alike.
 
 Report hours are decimals that may not be whole minutes, so they are compared at Harvest's
 precision: Horae's minute total is written as decimal hours with as many decimals as Harvest's
-value has, half up, with integer arithmetic, and the two texts are compared.
+value has (at least two, since JSON drops trailing zeros), half up, with integer arithmetic, and
+the two texts are compared.
+
+A report amount one side has and the other withholds (Harvest leaves `billable_amount` out for a
+user who cannot see rates) is a difference, never a skipped comparison.
+
+Every aggregate is also summed from its own Harvest entries, exactly: their hours × 60, their
+whole minutes, their rate × hours, each entry's amount rounded, and each entry's Horae line
+(spec 026, FR-023). Horae's entries are summed the same way, with the rate, rounded minutes,
+billable flag and line amount the reports and the uninvoiced view use. These sums are what the
+`rounding` rule checks against, and they are stored with a differing aggregate (`bound`). Horae
+must hold its sums even when Harvest prints the same figure: a Horae value off them is a
+difference whose fields show equal printed values and whose `bound` shows the expected one.
 
 ### Expenses
 
@@ -72,43 +92,78 @@ so a configuration difference is one finding, not one per aggregate.
 
 ### Projects billed by person
 
-Horae cannot represent per-person rates yet. Each project with `bill_by = People` is one known
-`billing_mode` finding per run (`unsupported`) with its billable amounts, and an aggregate that
-includes its entries and differs only in its amount is known (`unsupported`) too. Its entries'
-rates are not compared.
+The import carries `bill_by = People` as the person rate mode and each person's rate as their
+membership's (#499), so these projects are compared like any other: the project's rate mode,
+each active membership's rate, the entries' rates and every total they are in. A wrong person
+rate is a difference on the membership, on its entries and on their totals.
+
+### Fixed-fee projects
+
+The reports are read with `include_fixed_fee=false`, so Harvest's amounts leave out the time of
+projects with `is_fixed_fee`. The importer does not carry the fee yet, so Horae prices that time
+hourly. In an aggregate that includes such entries, their share is taken out of Horae's side (its
+lines) and of the expected sums, and the rest is compared under the normal rules: the aggregate is
+`not_imported` only when the rest agrees. Hours are compared as usual.
 
 ## Classes and rules
 
 - `equal`: counted only.
 - `missing_in_horae`: Harvest has it, Horae does not.
-- `extra_in_horae`: Horae has it (with provenance, or of a compared kind), Harvest does not. With
-  the mirror off this includes records deleted in Harvest after the import: the import never
-  removes anything.
+- `extra_in_horae`: Horae has a record imported from Harvest that Harvest no longer has. With the
+  mirror off this includes records deleted in Harvest after the import: the import never removes
+  anything, and nothing tells whether the deletion came before or after the snapshot, so such a
+  record makes no aggregate stale.
 - `different`: both have it; `fields` lists every differing field.
 - `refused` (operations layer only): Horae's operation refused a change Harvest accepted.
 - `known` with a rule:
-  - `rounding`: an amount differs by at most half a minor unit per line or entry, and Horae's value
-    is the sum of its rounded lines (FR-031); report hours differ by at most half a minute per
-    entry plus half of the report's last decimal: `2 × |hours × 60 − minutes × 10^d| ≤ entries × 10^d + 60`, in integers, for Harvest's `d` decimals. The aggregate key keeps the entry counts
-    and `decimals` so the bound can be checked;
-  - `unsupported`: the difference comes from something Horae does not model (projects billed by
-    person, Harvest's draft invoices, which the importer leaves out by design);
-  - `not_imported`: a field the importer does not carry yet. Each such field is its own finding, and
-    the run's `not_imported` summary lists each field with the records it affects and whether it
-    can change an amount. Amounts it changes still show in the totals layer, where this rule never
-    applies;
+  - `rounding`: the difference is no larger than what rounding the aggregate's own entries
+    produced (FR-031). Each side is checked on its own against the aggregate's Harvest entries.
+    Hours: Horae's minutes equal `Σ whole minutes` of the entries, and `|printed hours × 60 − Σ hours × 60| ≤ half the last printed digit of each row + Σ |hours × 60 − whole minutes|`
+    over the entries: Harvest's report may sum a finer time than the listing's hours, by at most
+    what converting each entry to minutes moved it. Horae's side gets no such room.
+    Amounts: Horae's value is the sum of its own lines and equals `Σ Horae lines` of the entries
+    (each entry's whole minutes at its rate), and Harvest's is `Σ rate × hours` to within half a
+    step per row, or `Σ per-entry amounts`. A missing or extra entry changes Horae's side, so it is
+    never rounding. All in integers;
+  - `unsupported`: the difference comes from something Horae does not model (Harvest's draft
+    invoices, which the importer leaves out by design);
+  - `not_imported`: a record that differs only in fields the importer does not carry yet. Counted
+    per record, stored as one finding per entity and field with the number of records, and listed
+    in the run's `not_imported` summary with whether the field can change an amount. Amounts it
+    changes still show in the totals layer, where this rule applies only to the share of
+    fixed-fee projects (above) and to entries with negative hours. The importer refuses those
+    entries, so each is counted here under the field `negative_hours` instead of
+    `missing_in_horae`, and in an aggregate they are counted on Harvest's side only: one they
+    explain is `not_imported`;
   - `deletion_pending`: missing in Harvest, and the last reconciliation ran before the record's
     disappearance could have been seen. Only with the mirror's reconciliation (PR 5);
+  - `created_in_horae`: a Horae record without Harvest provenance (an administrator from `horae init`, a person provisioned at sign-in, an entry tracked in Horae). Counted, and stored as one
+    finding per entity with the number of records; what it adds still shows in the totals layer;
   - `in_flight`: Harvest changed or created the record after the snapshot (the import's capture
     start with the mirror off, the watermark with it on), or the entry is a running timer;
-  - `stale`: an aggregate whose period contains a day touched by a record in flight, by a record
-    deleted after the snapshot, or by a project, client, task or person changed after it (moving
-    a project to another client moves only the project);
+  - `stale`: an aggregate a record in flight belongs to, before or after its change, on a day of
+    the aggregate's period; and the client aggregates of a project changed after the snapshot
+    (moving a project to another client moves only the project). A changed person, client or task
+    makes nothing stale: an entry Harvest re-rates moves its own `updated_at`. For the uninvoiced
+    layer, which spans the whole history, a client is stale when any of its groups was touched;
   - `approval_lock` (operations layer only): see Operations layer.
 
-Rules are applied in that order; the first that matches wins. A finding is `confirmed` when its
-fingerprint was in the previous completed run, or, in the operations layer, from its first run.
-Unexplained = confirmed and not `known`; pending = first seen and not `known`.
+Rules are applied in that order; the first that matches wins. `in_flight`, `stale` and
+`deletion_pending` mean the pair was not compared yet; the panel counts them apart from the rules
+that explain a difference.
+
+A finding's fingerprint covers its layer, entity, ids or aggregate key and class, not its
+differing fields or their values, so a difference whose value moves between runs (a growing
+total, an entry edited again) or that another field joins is still the same finding. It is
+`confirmed` when the latest earlier completed run that compared its scope had it too: for a month
+or a week of the totals layer, the latest run whose `months` or `weeks` include it; for anything
+else, the previous run; in the operations layer, from its first run. Unexplained = confirmed and
+not `known`; pending = first seen and not `known`.
+
+A not-compared finding (`in_flight`, `stale`, `deletion_pending`) is fingerprinted with the class it
+would have had, and carries the `first_seen_run_id` of the sighting before it without counting as
+one. So a difference seen, then stale for a night, then seen again is confirmed on the third
+night; one first seen while stale is pending when it is next compared.
 
 ## Operations layer (PR 11)
 
@@ -190,7 +245,13 @@ A nightly run compares the current month, the three before it, and the twelve ol
 compared longest ago, oldest first, so a three-year history is covered in three nights. `--all-months`
 compares every month since the first entry. Report requests per run: four per month, one per week,
 one per 365-day uninvoiced window (about 75 for a three-year history). The job keeps to 90 report
-requests in any 15 minutes and waits when a run would pass that (research R-1).
+pages in any 15 minutes per Harvest account, on a clock all runs in the process share, and waits
+when a run would pass that (research R-1). Harvest is read without the import's lock; the lock is
+taken only to load the connection and while Horae is read, and a run fails if an import
+committed in between.
+
+A run whose job ends without it (cancelled, its lease lost, the process restarted) reads as
+`failed` at once and is closed by the job's cleanup and by the next run's start.
 
 ## `ParityRunSummary`
 
@@ -225,8 +286,12 @@ beside the import ones:
 in `horae-api` beside the import error download. `id` is the run's id or its job's. Columns:
 
 ```text
-layer,entity,harvest_id,horae_id,aggregate_key,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id
+layer,entity,harvest_id,horae_id,aggregate_key,bound,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id
 ```
+
+`bound` is a differing aggregate's sums from its Harvest entries as JSON: `entries`,
+`billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount` (what
+Horae's lines should add up to), `fixed_fee_entries` and `negative_hours_entries`.
 
 One row per differing field (a finding with three fields is three rows; a finding without fields is
 one row with empty field columns). UTF-8, RFC 4180 quoting, values as exact text. The response is

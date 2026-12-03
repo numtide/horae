@@ -882,6 +882,8 @@ harvest-parity-nightly-on = Runs every night at { $time }.
 harvest-parity-nightly-off = The nightly check is off.
 harvest-parity-turn-on = Run every night
 harvest-parity-turn-off = Stop the nightly check
+harvest-parity-nightly-on-toast = Nightly check on
+harvest-parity-nightly-off-toast = Nightly check off
 harvest-parity-snapshot = Compared with the import of { $date }.
 harvest-parity-status = { $status ->
     [running] Running
@@ -914,6 +916,7 @@ harvest-parity-extra = Only in { -brand }
 harvest-parity-different = Different
 harvest-parity-refused = Refused by { -brand }
 harvest-parity-explained = Explained
+harvest-parity-not-compared = Not compared yet
 harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
 harvest-parity-skipped = { $count ->
     [one] 1 change was skipped instead of replayed. The download says why.

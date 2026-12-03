@@ -18,6 +18,7 @@ fn finding(fields: Vec<FieldDiff>) -> ParityFinding {
         class: "different".into(),
         rule: None,
         fields,
+        bound: None,
         confirmed: true,
         first_seen_run_id: Uuid::nil(),
     }
@@ -41,10 +42,10 @@ fn a_finding_is_one_row_per_field_quoted_as_rfc_4180() {
     assert_eq!(
         text,
         format!(
-            "layer,entity,harvest_id,horae_id,aggregate_key,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id\n\
-             records,time_entry,11,,,different,,true,minutes,90,75,{nil}\n\
-             records,time_entry,11,,,different,,true,notes,\"said \"\"hi\"\", twice\",\"line\nbreak\",{nil}\n\
-             records,time_entry,11,,,missing_in_horae,,true,,,,{nil}\n"
+            "layer,entity,harvest_id,horae_id,aggregate_key,bound,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id\n\
+             records,time_entry,11,,,,different,,true,minutes,90,75,{nil}\n\
+             records,time_entry,11,,,,different,,true,notes,\"said \"\"hi\"\", twice\",\"line\nbreak\",{nil}\n\
+             records,time_entry,11,,,,missing_in_horae,,true,,,,{nil}\n"
         )
     );
 }
@@ -89,7 +90,7 @@ async fn only_administrators_download_findings(pool: PgPool) {
             .await
             .unwrap();
         let text = String::from_utf8(body.to_vec()).unwrap();
-        assert!(text.contains("records,time_entry,11,,,different,,false,minutes,90,75,"));
+        assert!(text.contains("records,time_entry,11,,,,different,,false,minutes,90,75,"));
     }
     assert_eq!(
         super::response(&pool, member.org_id, member.user_id, run)

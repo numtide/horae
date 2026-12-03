@@ -83,6 +83,9 @@ pub struct ParityFinding {
     pub class: String,
     pub rule: Option<String>,
     pub fields: Vec<FieldDiff>,
+    /// For an aggregate that differs: what Horae should hold from Harvest's
+    /// entries, the rounding rule's inputs.
+    pub bound: Option<serde_json::Value>,
     pub confirmed: bool,
     pub first_seen_run_id: Uuid,
 }
