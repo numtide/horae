@@ -206,22 +206,23 @@ let restoreSeededStates = () => {};
     await page.locator(`#np-cost-rate-${active}`).fill('');
     await taskSection.getByRole('button', { name: 'Restore task Retained project task', exact: true }).click();
     const requests = [];
+    // One handler sees both requests. A `times: 1` route that expires turns
+    // interception off, and a route added while that is still in flight is
+    // dropped, so the retry would bypass it on a slow machine.
     await page.route('**/api/save_project_editor*', async route => {
       requests.push(route.request().postData());
+      if (requests.length > 1) return route.continue();
       const response = await route.fetch();
       assert.equal(response.status(), 200, await response.text());
       await route.abort('failed');
-    }, { times: 1 });
+    });
     await page.getByRole('button', { name: 'Save changes', exact: true }).click();
     await expect(page.locator('#np-retry')).toBeVisible();
     assert.equal(sql(`SELECT rate_cents FROM projects WHERE id='${project}'`), '0');
     const committedRevision = sql(`SELECT edit_revision FROM projects WHERE id='${project}'`);
-    await page.route('**/api/save_project_editor*', route => {
-      requests.push(route.request().postData());
-      return route.continue();
-    }, { times: 1 });
     await page.locator('#np-retry').click();
     await expect(page).toHaveURL(`${base}/projects/${project}`);
+    await page.unroute('**/api/save_project_editor*');
     assert.equal(requests.length, 2);
     assert.equal(requests[0], requests[1]);
     assert.equal(taskActivity(task), 't');
