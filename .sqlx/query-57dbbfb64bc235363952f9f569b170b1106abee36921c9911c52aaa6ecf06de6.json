@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE invoices SET status = 'void' WHERE id = (\n           SELECT invoice_id FROM harvest_invoices WHERE org_id = $1 AND harvest_invoice_id = 902)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "57dbbfb64bc235363952f9f569b170b1106abee36921c9911c52aaa6ecf06de6"
+}
