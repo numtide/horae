@@ -270,19 +270,23 @@ async fn in_session(
         connection.access_token = refreshed.access_token;
     }
     // A manager sees only some assignments, with no 403 for the rest: the
-    // pass goes on and its report says so.
+    // pass goes on and its report says so. So does an account with its
+    // invoices feature off, whose `/invoices` answers 403 to everyone.
     let (access, account) = (
         connection.access_token.clone(),
         connection.account_id.clone(),
     );
-    let (http, roles) = tokio::task::spawn_blocking(move || {
+    let (http, facts) = tokio::task::spawn_blocking(move || {
         let mut http = http;
-        let roles = http.access_roles(&access, &account);
-        (http, roles)
+        let facts = http.access_roles(&access, &account).and_then(|roles| {
+            let company = http.company(&access, &account, || false)?;
+            Ok((super::limited(&roles), !company.invoice_feature))
+        });
+        (http, facts)
     })
     .await
     .map_err(|e| anyhow::anyhow!("Harvest HTTP task failed: {e}"))?;
-    report.limited_access = super::limited(&roles?);
+    (report.limited_access, report.invoices_off) = facts?;
     let currency = sqlx::query_scalar!(
         "SELECT default_currency FROM organizations WHERE id = $1",
         org_id
@@ -303,12 +307,13 @@ async fn in_session(
         },
         marks: connection.watermark,
         scope,
-        report,
         cache: RunCache::default(),
+        report,
         projects: HashMap::new(),
         default_rates: HashMap::new(),
         floor: Floor::default(),
     };
+    pass.cache.invoices_off = pass.report.invoices_off;
     pass.run().await?;
     Ok(pass.report)
 }
@@ -653,6 +658,22 @@ impl<'c> Pass<'c> {
         let started = Utc::now();
         self.seed_cache().await?;
         let mut counts = MirrorEntityCounts::new(entity);
+        if self.report.invoices_off {
+            // Nothing to read. Without a mark, the pass that finds the
+            // feature back on reads every invoice and links their time, and
+            // parity's snapshot (the oldest mark) does not wait on this one.
+            super::invoices::forget_invoice_mark(&mut *self.conn, self.org_id)
+                .await
+                .map_err(anyhow::Error::from)?;
+            if let Some(marks) = self.marks.as_object_mut() {
+                marks.remove(entity.as_str());
+            }
+            self.report.entities.push(counts);
+            return Ok(EntryRead {
+                in_full: false,
+                invoice_mark: None,
+            });
+        }
         let mut fetch = self
             .harvest
             .fetch::<ApiInvoice>("invoices", self.since(entity))?;

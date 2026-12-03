@@ -54,10 +54,30 @@ impl Server {
     }
 
     /// A fixture that answers `GET /users/me` with `me`, as `start_as` does.
+    /// It answers `GET /company` the same way, with the invoices feature on.
     pub fn start_with_me(
         me: Response,
+        response: impl FnMut(&Url) -> Response + Send + 'static,
+    ) -> Self {
+        let company = serde_json::json!({ "invoice_feature": true });
+        Self::serve(me, company, response)
+    }
+
+    /// An administrator's fixture that answers `GET /company` with `company`.
+    pub fn start_with_company(
+        company: serde_json::Value,
+        response: impl FnMut(&Url) -> Response + Send + 'static,
+    ) -> Self {
+        let me = Response::json(serde_json::json!({ "id": 1, "access_roles": ["administrator"] }));
+        Self::serve(me, company, response)
+    }
+
+    fn serve(
+        me: Response,
+        company: serde_json::Value,
         mut response: impl FnMut(&Url) -> Response + Send + 'static,
     ) -> Self {
+        let company = serde_json::to_vec(&company).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
         let base = Url::parse(&format!("http://{address}/v2/")).unwrap();
@@ -102,6 +122,12 @@ impl Server {
                         status: me.status,
                         headers: vec![],
                         body: me.body.clone(),
+                    }
+                } else if url.path().ends_with("/company") {
+                    Response {
+                        status: 200,
+                        headers: vec![],
+                        body: company.clone(),
                     }
                 } else {
                     worker_count.fetch_add(1, Ordering::Release);

@@ -474,6 +474,9 @@ pub(crate) struct Scope {
     /// their share of an amount is compared apart.
     pub fixed_fee: BTreeSet<i64>,
     pub approvals: bool,
+    /// The account's invoices feature: off, there are no invoices or invoice
+    /// links to compare.
+    pub invoices: bool,
 }
 
 impl Scope {
@@ -629,6 +632,7 @@ async fn compare(
             .map(|project| project.id)
             .collect(),
         approvals: records.company.approval_feature,
+        invoices: records.company.invoice_feature,
         snapshot,
         today,
         months,

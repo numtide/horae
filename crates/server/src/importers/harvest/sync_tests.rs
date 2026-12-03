@@ -125,7 +125,7 @@ async fn apply_api_data_in_session(
         currency,
         mode,
         capture_started_at,
-        false,
+        (false, false),
         move |pages| {
             pages.blocking_send(streaming::Page::Catalog(catalog))?;
             for page in entries.chunks(100) {

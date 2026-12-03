@@ -514,16 +514,20 @@ async fn run_api_import_with_http(
     let (connection, conn) = load_connection(connection, org_id, cfg).await?;
 
     // A manager sees only some assignments, with no 403 for the rest: the
-    // run goes on and its report says so.
+    // run goes on and its report says so. An account with its invoices
+    // feature off answers 403 to `/invoices` whoever asks: the run skips them.
     let (access, account) = (conn.access_token.clone(), conn.account_id.clone());
-    let (connection, (http, roles)) = blocking_import_call(connection, move || {
+    let (connection, (http, facts)) = blocking_import_call(connection, move || {
         let mut http = http;
-        let roles = http.access_roles(&access, &account);
-        (http, roles)
+        let facts = http.access_roles(&access, &account).and_then(|roles| {
+            let company = http.company(&access, &account, || false)?;
+            Ok((limited(&roles), !company.invoice_feature))
+        });
+        (http, facts)
     })
     .await?;
-    let limited_access = match roles {
-        Ok(roles) => limited(&roles),
+    let (limited_access, invoices_off) = match facts {
+        Ok(facts) => facts,
         Err(error) => {
             release_import(connection).await?;
             return Err(error.into());
@@ -535,7 +539,13 @@ async fn run_api_import_with_http(
         SyncScope::Full => None,
         SyncScope::Incremental => conn.watermark_for(EntityType::TimeEntry),
     };
-    let invoice_mark = conn.watermark_for(EntityType::Invoice);
+    // With invoices off there is nothing to link, so the entries need no full
+    // read (`api_source::entry_scan`) for want of an invoice mark.
+    let invoice_mark = if invoices_off {
+        since
+    } else {
+        conn.watermark_for(EntityType::Invoice)
+    };
 
     // A bounded queue joins blocking HTTP pages to the async row pipeline.
     let capture_started_at = Utc::now();
@@ -551,6 +561,7 @@ async fn run_api_import_with_http(
                 invoice_mark,
                 captured_at: capture_started_at,
                 limited_access,
+                invoices_off,
             },
             mode,
             conn.access_token,
@@ -575,8 +586,17 @@ async fn run_api_import_with_http(
         default_currency,
         mode,
         capture_started_at,
-        limited_access,
-        move |pages| streaming::fetch(http, &conn.access_token, &conn.account_id, window, pages),
+        (limited_access, invoices_off),
+        move |pages| {
+            streaming::fetch(
+                http,
+                &conn.access_token,
+                &conn.account_id,
+                window,
+                invoices_off,
+                pages,
+            )
+        },
         lease,
     )
     .await

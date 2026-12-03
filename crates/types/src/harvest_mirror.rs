@@ -153,6 +153,9 @@ pub struct MirrorPassReport {
     /// some assignments, so memberships and rates may be incomplete.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub limited_access: bool,
+    /// The Harvest account has its invoices feature off: the pass read none.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub invoices_off: bool,
     /// The time entries the pass replayed through Horae's operations.
     #[serde(default)]
     pub operations: ReplayCounts,
@@ -195,6 +198,7 @@ impl MirrorPassReport {
             omitted_deferred: 0,
             idle: None,
             limited_access: false,
+            invoices_off: false,
             operations: ReplayCounts::default(),
         }
     }

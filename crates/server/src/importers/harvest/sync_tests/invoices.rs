@@ -1240,16 +1240,26 @@ struct Account {
 }
 
 /// A Harvest stub over `account` that filters entries by `updated_since`, as
-/// Harvest does, so an incremental job reads only what changed.
+/// Harvest does, so an incremental job reads only what changed. With the
+/// invoices feature off it answers 403 to `/invoices`, as Harvest does.
 fn account_server(
     account: std::sync::Arc<std::sync::Mutex<Account>>,
+    invoice_feature: bool,
 ) -> super::super::api_source::http::test_server::Server {
     use super::super::api_source::http::test_server::{Response, Server};
     let catalog = valid_data();
-    Server::start(move |url| {
+    let company = json!({ "invoice_feature": invoice_feature });
+    Server::start_with_company(company, move |url| {
         let collection = url.path().rsplit('/').next().unwrap();
         let account = account.lock().unwrap();
         let items = match collection {
+            "invoices" if !invoice_feature => {
+                return Response {
+                    status: 403,
+                    headers: vec![],
+                    body: vec![],
+                };
+            }
             "clients" => serde_json::to_value(&catalog.clients).unwrap(),
             "projects" => serde_json::to_value(&catalog.projects).unwrap(),
             "tasks" => serde_json::to_value(&catalog.tasks).unwrap(),
@@ -1367,7 +1377,7 @@ async fn jobs_void_drafts_bring_them_back_and_free_deleted_numbers(pool: PgPool)
         entries: vec![entry(10, 10, Some(100)), entry(11, 11, Some(101)), newest],
         entries_fail: false,
     }));
-    let server = account_server(account.clone());
+    let server = account_server(account.clone(), true);
     let first = job(&pool, org, &server, SyncScope::Full).await.unwrap();
     assert_eq!(first.error_count(), 0, "{:?}", first.row_errors);
     assert!(invoice_mark(&pool, org).await.is_some());
@@ -1495,4 +1505,108 @@ async fn an_inline_run_refused_a_collection_names_it(pool: PgPool) {
         };
         assert_eq!(named, Some(refused), "{result:?}");
     }
+}
+
+/// An account with its invoices feature off answers 403 to `/invoices`
+/// whoever asks: the run reads no invoices and says so.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_inline_run_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
+    use super::super::api_source::http::test_server::{Response, Server};
+    let org = setup(&pool).await;
+    let server = Server::start_with_company(json!({"invoice_feature": false}), |url| {
+        if url.path().ends_with("/invoices") {
+            return Response {
+                status: 403,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        fixture_page(url, FirstEntry::Valid)
+    });
+    let report = run_api_import_with_http(
+        &pool,
+        org,
+        "USD",
+        &config(),
+        ImportMode::Commit,
+        SyncScope::Full,
+        super::super::api_source::http::ApiHttp::local(server.base.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(report.invoices_off);
+    assert_eq!(report.summary.time_entries.created, 2);
+}
+
+/// An account that turns invoicing off still marks its old entries billed on
+/// their invoices. A run that cannot list invoices leaves those links alone,
+/// and forgets the invoice mark.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn turning_invoices_off_keeps_the_links_already_imported(pool: PgPool) {
+    let org = setup(&pool).await;
+    let account = std::sync::Arc::new(std::sync::Mutex::new(Account {
+        invoices: vec![invoice(
+            100,
+            "1001",
+            "open",
+            &["300.00"],
+            "300.00",
+            "300.00",
+        )],
+        entries: vec![entry(10, 10, Some(100))],
+        entries_fail: false,
+    }));
+    let on = account_server(account.clone(), true);
+    job(&pool, org, &on, SyncScope::Full).await.unwrap();
+    assert_eq!(
+        billed_on(&pool, org, 10).await,
+        (EntryState::Invoiced, Some("1001".into()))
+    );
+    let off = account_server(account, false);
+    let report = job(&pool, org, &off, SyncScope::Full).await.unwrap();
+    assert!(report.invoices_off);
+    assert_eq!(report.error_count(), 0, "{:?}", report.row_errors);
+    assert_eq!(
+        billed_on(&pool, org, 10).await,
+        (EntryState::Invoiced, Some("1001".into()))
+    );
+    assert_eq!(invoice_mark(&pool, org).await, None);
+}
+
+/// Entries imported while invoices were off are billed with no invoice. When
+/// the feature comes back on, an incremental run reads them all again and
+/// links them, though the entries themselves have not changed.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn turning_invoices_back_on_links_the_time(pool: PgPool) {
+    let org = setup(&pool).await;
+    // The newest entry sets the incremental mark past entry 10.
+    let mut newest = entry(17, 17, None);
+    newest["updated_at"] = json!(day(4));
+    let account = std::sync::Arc::new(std::sync::Mutex::new(Account {
+        invoices: vec![invoice(
+            100,
+            "1001",
+            "open",
+            &["300.00"],
+            "300.00",
+            "300.00",
+        )],
+        entries: vec![entry(10, 10, Some(100)), newest],
+        entries_fail: false,
+    }));
+    let off = account_server(account.clone(), false);
+    let report = job(&pool, org, &off, SyncScope::Full).await.unwrap();
+    assert_eq!(report.error_count(), 0, "{:?}", report.row_errors);
+    assert_eq!(
+        billed_on(&pool, org, 10).await,
+        (EntryState::Invoiced, None)
+    );
+    let on = account_server(account, true);
+    let report = job(&pool, org, &on, SyncScope::Incremental).await.unwrap();
+    assert_eq!(report.invoice_scan, Some(EntryScan::Full));
+    assert_eq!(
+        billed_on(&pool, org, 10).await,
+        (EntryState::Invoiced, Some("1001".into()))
+    );
 }

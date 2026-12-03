@@ -231,6 +231,11 @@ pub(super) fn RunPanel(
                                 {tr.harvest_run_limited_access()}
                             }
                         }
+                        if report.as_ref().is_some_and(|report| report.invoices_off) {
+                            p { class: "text-sm text-secondary", "data-testid": "invoices-off",
+                                {tr.harvest_invoices_off()}
+                            }
+                        }
                         if report.as_ref().is_some_and(|report| report.summary.people.created > 0) {
                             p { class: "text-sm text-secondary",
                                 {tr.harvest_run_new_people()}

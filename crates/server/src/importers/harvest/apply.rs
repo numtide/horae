@@ -480,6 +480,11 @@ async fn link_entry(
             LinkAction::MarkBilled if current != Current::Unbilled => LinkAction::Keep,
             action => action,
         },
+        // Invoices off, Harvest lists none: an entry an earlier run put on
+        // an imported invoice stays there.
+        Some(_) if cache.invoices_off && matches!(current, Current::OnImported(_)) => {
+            LinkAction::Keep
+        }
         Some(_) => link::decide(billing(cache, row), current),
     };
     let target = match action {

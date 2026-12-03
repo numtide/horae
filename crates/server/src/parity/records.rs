@@ -949,12 +949,14 @@ async fn time_entries(
                 entry.is_billed.to_string(),
                 (row.state == "invoiced").to_string(),
             ),
-            (
+        ];
+        if scope.invoices {
+            fields.push((
                 "invoice",
                 opt(entry.invoice.as_ref().map(|invoice| invoice.id)),
                 opt(row.harvest_invoice_id),
-            ),
-        ];
+            ));
+        }
         if entry.billable {
             let bill_by = bill_by.get(&entry.project.id).copied().flatten();
             let horae = horae_rate(row.rate_cents, harvest_rate.is_none(), bill_by);

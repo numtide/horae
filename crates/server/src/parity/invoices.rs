@@ -24,6 +24,13 @@ pub(super) async fn compare(
     provenance: &Provenance,
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
+    if !scope.invoices {
+        out.counts
+            .entry(Layer::Invoices)
+            .or_default()
+            .not_applicable = true;
+        return Ok(());
+    }
     let rows = sqlx::query!(
         r#"SELECT i.id, hi.harvest_invoice_id, i.number, i.client_id, i.status::text AS "status!",
                   i.issued_on AS "issued_on: chrono::NaiveDate", i.due_on AS "due_on: chrono::NaiveDate",

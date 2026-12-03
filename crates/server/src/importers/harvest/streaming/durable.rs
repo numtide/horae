@@ -40,6 +40,10 @@ pub(in crate::importers::harvest) struct Request {
     /// every attempt; a resumed report keeps it once set).
     #[serde(default)]
     pub limited_access: bool,
+    /// The account's invoices feature was off when the run started; a
+    /// resumed attempt keeps it, whatever Harvest says by then.
+    #[serde(default)]
+    pub invoices_off: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -257,6 +261,11 @@ pub(in crate::importers::harvest) async fn run(
         }
     };
     checkpoint.report.limited_access |= limited_access;
+    // The attempt that started the run decides: its catalog, cursor and
+    // invoice pages all follow that one read of the feature.
+    let invoices_off = checkpoint.request.invoices_off;
+    checkpoint.report.invoices_off = invoices_off;
+    checkpoint.cache.invoices_off = invoices_off;
     let download = checkpoint.download.clone();
     let account = checkpoint.request.account_id.clone();
     let voided = match super::super::invoices::voided_versions(&mut connection, org_id).await {
@@ -277,7 +286,17 @@ pub(in crate::importers::harvest) async fn run(
         connection,
         org_id,
         Settings::Durable(Box::new(checkpoint)),
-        move |pages| fetch(http, &access, &account, window, download, pages),
+        move |pages| {
+            fetch(
+                http,
+                &access,
+                &account,
+                window,
+                download,
+                invoices_off,
+                pages,
+            )
+        },
         Some(lease),
     )
     .await
@@ -289,6 +308,7 @@ fn fetch(
     account: &str,
     mut window: EntryWindow,
     mut download: Download,
+    invoices_off: bool,
     pages: &mpsc::Sender<Page>,
 ) -> anyhow::Result<()> {
     loop {
@@ -335,6 +355,7 @@ fn fetch(
                 pages,
                 Rows::UserAssignments,
             )?,
+            Collection::Invoices if invoices_off => {}
             Collection::Invoices => {
                 fetch_pages(&mut http, (access, account), &mut download, pages, |page| {
                     window.see(&page);
