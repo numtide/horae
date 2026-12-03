@@ -206,6 +206,10 @@ pub(crate) async fn run_pass(
         }
         other => other,
     };
+    // Project manager flags the pass committed, applied under the access gate.
+    if result.is_ok() {
+        super::managers::apply(&mut connection, org_id).await?;
+    }
     super::release_import(connection).await?;
     result
 }

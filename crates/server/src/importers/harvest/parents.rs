@@ -273,6 +273,8 @@ async fn resolve_person(
         field: "timezone",
         reason,
     }));
+    let (_, left_out) = resolve::follow_harvest_rates(conn, org.org_id, horae_id, user).await?;
+    skipped.extend(left_out);
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -312,10 +314,19 @@ async fn resolve_assignment(
         .get(&project)
         .is_some_and(|p| p.bill_by.as_deref() == Some("People"));
     // The failed project or person is reported already.
-    if (!assignment.is_active && !by_person)
-        || cache.parent_failed(EntityType::Project, project)
+    if cache.parent_failed(EntityType::Project, project)
         || cache.parent_failed(EntityType::Person, person)
     {
+        return Ok(Applied::Assignment);
+    }
+    if !assignment.is_active && !by_person {
+        // Adds nobody, but may end the person's management of the project.
+        if let (Some(project_id), Some(user_id)) = (
+            project_id(conn, cache, org, project).await?,
+            super::provenance::lookup(&mut *conn, org.org_id, EntityType::Person, person).await?,
+        ) {
+            follow_manager(conn, org.org_id, assignment, project_id, user_id).await?;
+        }
         return Ok(Applied::Assignment);
     }
     let project_id = project_id(conn, cache, org, project).await?;
@@ -326,6 +337,7 @@ async fn resolve_assignment(
             "project {project} or person {person} of the assignment was not imported"
         )));
     };
+    follow_manager(conn, org.org_id, assignment, project_id, user_id).await?;
     let by_person = by_person && billing::created_by_import(conn, org.org_id, project_id).await?;
     if !assignment.is_active && !by_person {
         return Ok(Applied::Assignment);
@@ -345,6 +357,23 @@ async fn resolve_assignment(
     }
     billing::add_member(conn, project_id, user_id, rate).await?;
     Ok(Applied::Assignment)
+}
+
+/// Records Harvest's project manager flag where it follows Harvest
+/// (`managers.rs`); the run applies it once it commits.
+async fn follow_manager(
+    conn: &mut sqlx::PgConnection,
+    org_id: uuid::Uuid,
+    assignment: &ApiUserAssignment,
+    project_id: uuid::Uuid,
+    user_id: uuid::Uuid,
+) -> sqlx::Result<()> {
+    if super::managers::follows(conn, org_id, project_id, user_id).await? {
+        let manager = assignment.is_active && assignment.is_project_manager;
+        super::managers::record(conn, org_id, assignment.id, (project_id, user_id), manager)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn project_id(

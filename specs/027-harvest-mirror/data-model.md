@@ -118,8 +118,9 @@ so do their schedules: PR 4 creates only `harvest_mirror_pass`. A `CHECK` ties `
 ### `harvest_mirror_differences` (PR 4)
 
 What Harvest says that the mirror never applies because it changes access (spec 015: imported
-people never bring Harvest privileges): a user assignment's project manager flag, and a person's
-email and active flag. The pass records each difference and deletes it once Horae and Harvest agree;
+people never bring Harvest privileges): a user assignment's project manager flag where the import
+did not create both the project and the person (see `harvest_project_managers` below), and a
+person's email and active flag. The pass records each difference and deletes it once Horae and Harvest agree;
 `ops::harvest_mirror::status` lists them for an administrator to settle by hand.
 
 Project membership is not one of them. A user assignment becomes an `assignments` row (created when
@@ -138,6 +139,21 @@ audit entry listing the changes. Deleted assignments are PR 5's reconciliation.
 | `project_id` | uuid, null | Set for `member` and `manager` only (`CHECK`); FK to `projects` |
 | `harvest_value`, `horae_value` | text | `true`/`false`, or the two emails |
 | `seen_at` | timestamptz | When the values last changed |
+
+### `harvest_project_managers` and `harvest_permission_grants` (decided 2026-12-03)
+
+`harvest_project_managers` holds the last project manager flag (active and `is_project_manager`)
+each user assignment gave, on a project and a person the import or the mirror created, keyed by
+`(org_id, harvest_assignment_id)`. A run sets `applied = false` when the flag changes and, after it
+commits, applies it under the access gate: it adds a designation (remembered in `designation_id`)
+or removes the one the flag made. `harvest_permission_grants` lists, per person, the grants a flag
+added (managed project read and write, those the person lacked); they are taken back once the
+person manages no project, and an administrator's save of the person's permissions deletes the row.
+Migration 0029; `importers::harvest::managers`.
+
+`harvest_import_map.harvest_seen` (jsonb, migration 0028) holds the last value Harvest gave each
+followed field of a record (`project_type`, `timezone`), so those follow Harvest only when it
+changes them.
 
 ### Watermarks
 

@@ -415,9 +415,9 @@ pub async fn link_task(
 
 /// The rate of a person's assignment: its own when it does not use the
 /// person's default rates. When it does, on a project billed by person, the
-/// person's default billable rate, because people's rates stay off their
-/// accounts (spec 019 FR-011) and the assignment is where Horae can price
-/// their time. Otherwise none.
+/// person's default billable rate, kept on the assignment (harvest-parity
+/// D-021) whether or not the account also carries it (D-024). Otherwise
+/// none.
 pub fn assignment_rate(
     assignment: &ApiUserAssignment,
     default_rate: Option<&serde_json::Number>,

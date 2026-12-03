@@ -10,9 +10,10 @@
 //! difference for an administrator. Membership follows
 //! Harvest because, while mirrored, Horae is read only: it only lets people
 //! see the projects Harvest already gives them (decided 2026-12-01). The
-//! project manager flag is a designation, access beyond the project, so it
-//! never follows Harvest: a difference is recorded for an administrator and
-//! counted as unsupported (spec 015).
+//! project manager flag follows Harvest on a project and a person the import
+//! or the mirror created, designation and grants included (`managers.rs`,
+//! decided 2026-12-03); elsewhere a difference is recorded for an
+//! administrator.
 
 use chrono::Utc;
 use horae_core::importers::harvest::convert;
@@ -28,6 +29,7 @@ use super::super::api_source::{
     ApiProject, ApiTaskAssignment, ApiUser, ApiUserAssignment, decimal,
 };
 use super::super::billing::{self, RateWrite, Skipped};
+use super::super::managers;
 use super::super::resolve::RowFailure;
 use super::catalog::finish_record;
 use super::{Applied, Billing, Pass, Seen, count, differences, known, remember};
@@ -463,9 +465,15 @@ async fn user_assignment(
             }
         }
     };
-    // A designation is access beyond the project: it stays Horae's.
+    // On a project and a person the import or the mirror created, the flag
+    // follows Harvest (managers.rs); elsewhere it stays Horae's, recorded as
+    // a difference.
     let manager = assignment.is_active && assignment.is_project_manager;
-    let differs = manager != state.designated;
+    let follows = managers::follows(conn, org_id, project_id, user_id).await?;
+    if follows {
+        managers::record(conn, org_id, assignment.id, (project_id, user_id), manager).await?;
+    }
+    let differs = !follows && manager != state.designated;
     differences::note(
         conn,
         org_id,

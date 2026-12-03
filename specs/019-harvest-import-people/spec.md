@@ -32,6 +32,7 @@ addressable page: a reload loses the result and the preview cannot be committed 
 - Q: Should accounts created by an import be active or deactivated? → A: Deactivated. Harvest's
   active flag is recorded in the report only and never applied.
 - Q: Should Harvest `default_hourly_rate` / `cost_rate` be imported onto accounts? → A: No.
+  (Reversed on 2026-12-03 for accounts the import creates; see FR-011 and harvest-parity D-024.)
 - Q: How is Harvest's active state reported for created and matched people? → A: A bounded people
   list on the report (one row per resolved Harvest person: email, name, outcome, Harvest active).
 - Q: Does an import emit the "user created" plugin event, and how is it marked? → A: Yes, with no
@@ -199,6 +200,11 @@ add a missing person, and commit a succeeded preview into a new run.
   `default_hourly_rate` as its rate (`assignments.rate_cents`), so the time prices as in Harvest
   while the account stays without rates. See 004
   [contracts/harvest-api.md](../004-harvest-importer/contracts/harvest-api.md#project-billing).*
+  *Superseded (2026-12-03, user decision, [harvest-parity D-024](../harvest-parity.md)): an account
+  the import or the mirror created takes Harvest's `default_hourly_rate` (`billable_rate_cents`)
+  and `cost_rate` (`cost_rate_cents`), each when Harvest's value changes from the last one a run
+  read, so a rate set in Horae stays until Harvest changes it. An account matched by email keeps
+  its own (FR-003). The assignment keeps carrying the default rate as D-021 describes.*
 - **FR-012**: A CSV import MUST create a missing person the same way when the row carries an email,
   named from the row's first and last name (the email when both are blank). Rows with no email keep
   the current unique-name match and error when no single account matches; the CSV path never creates

@@ -944,8 +944,9 @@ fn ambiguous_person(email: &str, name: &str) -> RowFailure {
 /// first time a run reads them (harvest-parity D-022). An account they
 /// matched by email keeps its own state (spec 019 FR-003). The person running
 /// the import or the mirror, and the organization's last active
-/// administrator, are never archived. Nothing else about the account
-/// changes: no sign-in binding, no rates. Returns whether the state changed.
+/// administrator, are never archived. No sign-in binding changes; rates and
+/// the zone follow their own functions below. Returns whether the state
+/// changed.
 pub async fn follow_harvest_active(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -1034,6 +1035,66 @@ pub async fn follow_harvest_timezone(
     .await?
     .rows_affected();
     Ok((moved > 0, None))
+}
+
+/// A person the import or the mirror created takes Harvest's default
+/// billable rate and cost rate, each when it differs from the last one a run
+/// read, so a rate set in Horae stays until Harvest changes it
+/// (harvest-parity D-024). An account they matched keeps its own (spec 019
+/// FR-003). A rate Horae cannot keep exactly is left out and returned with
+/// its field. Returns whether the account changed.
+pub async fn follow_harvest_rates(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    user: &super::api_source::ApiUser,
+) -> sqlx::Result<(bool, Vec<super::billing::Skipped>)> {
+    let mut changed = false;
+    let mut skipped = Vec::new();
+    for (field, value) in [
+        ("default_hourly_rate", user.default_hourly_rate.as_ref()),
+        ("cost_rate", user.cost_rate.as_ref()),
+    ] {
+        let cents = match super::billing::rate(value) {
+            Ok(cents) => cents,
+            Err(reason) => {
+                skipped.push(super::billing::Skipped { field, reason });
+                continue;
+            }
+        };
+        if !super::provenance::harvest_changed(
+            &mut *conn,
+            org_id,
+            EntityType::Person,
+            user_id,
+            field,
+            &cents.into(),
+        )
+        .await?
+        {
+            continue;
+        }
+        let moved = sqlx::query!(
+            "UPDATE users u
+                SET billable_rate_cents = CASE WHEN $3 THEN $4 ELSE u.billable_rate_cents END,
+                    cost_rate_cents = CASE WHEN $3 THEN u.cost_rate_cents ELSE $4 END
+               FROM harvest_import_map m
+              WHERE u.id = $2 AND u.org_id = $1
+                AND m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                AND m.horae_id = u.id AND m.created_at = u.created_at
+                AND (CASE WHEN $3 THEN u.billable_rate_cents ELSE u.cost_rate_cents END)
+                    IS DISTINCT FROM $4",
+            org_id,
+            user_id,
+            field == "default_hourly_rate",
+            cents,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        changed |= moved > 0;
+    }
+    Ok((changed, skipped))
 }
 
 /// Applies a due change under the account's lock. Returns whether the

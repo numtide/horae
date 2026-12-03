@@ -244,13 +244,14 @@ async fn each_project_prices_by_its_harvest_billing_method(pool: PgPool) {
     .into_iter()
     .map(|row| (row.email, row.billable_rate_cents, row.cost_rate_cents))
     .collect::<Vec<_>>();
-    // People's rates stay off their accounts (spec 019 FR-011); the
-    // assignment that uses the default rate carries it instead.
+    // A created person takes Harvest's rates (harvest-parity D-024); the
+    // matched account keeps its own (spec 019 FR-003). The assignment that
+    // uses the default rate carries it too.
     assert_eq!(
         people,
         [
             ("known@example.com".to_owned(), None, None),
-            ("second@example.com".to_owned(), None, None),
+            ("second@example.com".to_owned(), Some(6_000), None),
         ]
     );
     assert_eq!(

@@ -251,9 +251,13 @@ async fn run_inner(
     // Wake a backpressured producer on every SQL/error path before joining it.
     drop(receive);
     let fetched = worker.await.context("Harvest HTTP task failed");
-    let connection = Arc::try_unwrap(session)
+    let mut connection = Arc::try_unwrap(session)
         .map_err(|_| anyhow::anyhow!("Harvest session is still in use"))?
         .into_inner();
+    // Project manager flags the run committed, applied under the access gate.
+    if result.is_ok() && matches!(fetched, Ok(Ok(()))) {
+        super::managers::apply(&mut connection, org_id).await?;
+    }
     super::release_import(connection).await?;
     // Preserve the download failure rather than the consumer's missing-complete
     // error. A producer cancelled by a SQL failure must not hide that SQL error.

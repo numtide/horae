@@ -117,7 +117,20 @@ beyond the project, so it is never applied: it is counted as unsupported and rec
 015: imported people never bring Harvest privileges). *Update 2026-12-02 (harvest-parity D-022):*
 changes to the active flag are applied to people the import or the mirror created (compared with
 the last value read, `harvest_import_map.harvest_active`), and the flag stays a recorded
-difference only for accounts matched by email. The last active administrator and the mirror's
+difference only for accounts matched by email. *Update 2026-12-03 (user decision):* project
+manager flags now follow Harvest on a project and a person the import or the mirror created,
+including the access they imply. The parity audit found 344 manager assignments (278 active, 22
+people) with no designation in Horae, so after the cutover those managers could not see or
+approve their projects' time. The user chose to give each such person the designation and
+managed project read and write (`ProjectReadManaged`, `ProjectWriteManaged`), the managed-project
+part of Harvest's project manager role, and nothing else: no profile change, no time or expense
+grants. The flag follows Harvest only when it changes (as D-022 does for the active flag), the
+change is applied after the run commits under the access gate, and each designation and grant
+change is audited (`harvest.*` in `audit_log`). When Harvest takes the flag away, the designation
+it made goes; an administrator's designation stays. Once the person manages no project, the grants
+Harvest added go, but not grants the person had before, nor any once an administrator has saved the
+person's permissions. Accounts matched by email, and projects made in Horae, keep their own
+(019 FR-003); there the flag stays a recorded difference (`importers::harvest::managers`). The last active administrator and the mirror's
 authority stay active. A pass whose connection is not a Harvest administrator still runs, and
 its report and the status say `limited_access`. The import lock stays, so a pass and a manual
 import can never run together.
@@ -137,7 +150,8 @@ rate, and the project follows its client's currency while none of its time is in
 this applies only to projects the import created; a Horae project matched by code or name keeps
 its own. Each active user assignment becomes an `assignments` row whose rate is the assignment's
 `hourly_rate` when it does not use the default rates. People's own rates stay off their accounts
-(019 FR-011). On a project billed by person, an assignment that uses the default rates instead
+(019 FR-011; *since 2026-12-03, harvest-parity D-024, an account the import or the mirror created
+takes them when Harvest changes them*). On a project billed by person, an assignment that uses the default rates instead
 carries the person's `default_hourly_rate`, and a person whose assignment is inactive but who has
 time on the project keeps the membership at the assignment's rate (harvest-parity D-021). The
 mirror reuses this on every pass, so a changed default rate moves to those assignments. A pass that

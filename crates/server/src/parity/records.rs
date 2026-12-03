@@ -124,8 +124,12 @@ async fn people(
     out: &mut Comparison,
 ) -> anyhow::Result<()> {
     let rows = sqlx::query!(
-        "SELECT id, email, name, active, timezone, billable_rate_cents, cost_rate_cents
-           FROM users WHERE org_id = $1",
+        r#"SELECT u.id, u.email, u.name, u.active, u.timezone, u.billable_rate_cents,
+                  u.cost_rate_cents,
+                  EXISTS(SELECT 1 FROM harvest_import_map m
+                          WHERE m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                            AND m.horae_id = u.id AND m.created_at = u.created_at) AS "created!"
+             FROM users u WHERE u.org_id = $1"#,
         org_id
     )
     .fetch_all(&mut **tx)
@@ -147,14 +151,10 @@ async fn people(
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
-        let fields = diff_fields([
-            ("name", user.full_name(), row.name.trim().to_owned()),
-            (
-                "email",
-                trimmed(user.email.as_deref()).to_lowercase(),
-                row.email.trim().to_lowercase(),
-            ),
-            ("active", user.is_active.to_string(), row.active.to_string()),
+        // A person the import created follows Harvest's zone and rates
+        // (D-024); an account it matched keeps its own, so there they stay
+        // listed as not imported.
+        let followed = [
             (
                 "timezone",
                 // As the importer stores it: the IANA name.
@@ -163,8 +163,6 @@ async fn people(
                 })),
                 opt(row.timezone.as_ref()),
             ),
-        ]);
-        let not_imported = diff_fields([
             (
                 "default_hourly_rate",
                 money(user.default_hourly_rate.as_ref().and_then(cents)),
@@ -175,8 +173,25 @@ async fn people(
                 money(user.cost_rate.as_ref().and_then(cents)),
                 money(row.cost_rate_cents),
             ),
-        ])
-        .into_iter()
+        ];
+        let mut fields = vec![
+            ("name", user.full_name(), row.name.trim().to_owned()),
+            (
+                "email",
+                trimmed(user.email.as_deref()).to_lowercase(),
+                row.email.trim().to_lowercase(),
+            ),
+            ("active", user.is_active.to_string(), row.active.to_string()),
+        ];
+        let mut not_imported = Vec::new();
+        if row.created {
+            fields.extend(followed);
+        } else {
+            not_imported.extend(followed);
+        }
+        let fields = diff_fields(fields);
+        let not_imported = diff_fields(not_imported)
+            .into_iter()
         .map(|field| {
             let changes_amount = field.field == "default_hourly_rate";
             (field, changes_amount)
@@ -646,6 +661,19 @@ async fn user_assignments(
     .into_iter()
     .map(|row| (row.project_id, row.manager_id))
     .collect();
+    // Projects and people the import or the mirror created: there the
+    // manager flag follows Harvest (`managers.rs`).
+    let created: HashSet<Uuid> = sqlx::query_scalar!(
+        r#"SELECT m.horae_id FROM harvest_import_map m
+             LEFT JOIN projects p ON m.harvest_entity_type = 'project' AND p.id = m.horae_id
+             LEFT JOIN users u ON m.harvest_entity_type = 'person' AND u.id = m.horae_id
+            WHERE m.org_id = $1 AND m.created_at = COALESCE(p.created_at, u.created_at)"#,
+        org_id
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .into_iter()
+    .collect();
     let budgets: HashMap<(Uuid, Uuid), i64> = sqlx::query!(
         "SELECT project_id, user_id, budget_minutes FROM project_member_budgets WHERE org_id = $1",
         org_id
@@ -723,22 +751,27 @@ async fn user_assignments(
                 fields.push(("rate", money(rate), money(*member)));
             }
         }
-        // A manager and a budget: the importer carries neither yet.
-        let not_imported = diff_fields([
-            (
-                "project_manager",
-                assignment.is_project_manager.to_string(),
-                managers.contains(&key).to_string(),
-            ),
-            (
-                "budget",
-                opt(assignment.budget.as_ref().and_then(minutes)),
-                opt(budgets.get(&key)),
-            ),
-        ])
-        .into_iter()
-        .map(|field| (field, false))
-        .collect();
+        // A manager, on a project and a person the import created; elsewhere
+        // the manager stays Horae's. The importer does not carry the budget.
+        let manager = (
+            "project_manager",
+            (assignment.is_active && assignment.is_project_manager).to_string(),
+            managers.contains(&key).to_string(),
+        );
+        let mut not_imported = vec![(
+            "budget",
+            opt(assignment.budget.as_ref().and_then(minutes)),
+            opt(budgets.get(&key)),
+        )];
+        if created.contains(&key.0) && created.contains(&key.1) {
+            fields.push(manager);
+        } else {
+            not_imported.push(manager);
+        }
+        let not_imported = diff_fields(not_imported)
+            .into_iter()
+            .map(|field| (field, false))
+            .collect();
         out.add_record(
             "user_assignment",
             ids,

@@ -30,8 +30,8 @@ Data base host: Harvest's API v2 data host (`api.harvestapp.com/v2`).
 | 1 | `GET /clients` | `clients` |
 | 2 | `GET /projects` | `projects` (references `client`) |
 | 3 | `GET /tasks` and `GET /task_assignments` | `tasks` + `project_tasks`: on a project the import created, each assignment, active or not, sets the link's `billable` and `rate_cents` (`hourly_rate`); a new link is active when the assignment and the task are |
-| 4 | `GET /users` | match or create each person (FR-010, superseded by spec 019); rates stay off accounts (019 FR-011); a created person takes `timezone` (below) |
-| 5 | `GET /user_assignments` | `assignments` with `rate_cents`: the assignment's `hourly_rate` when `use_default_rates` is false; else, on a project billed by person, the person's `default_hourly_rate`; else none. Active assignments only, except on a project billed by person (below); an inactive assignment removes nothing |
+| 4 | `GET /users` | match or create each person (FR-010, superseded by spec 019); a created person takes `default_hourly_rate` (`billable_rate_cents`), `cost_rate` (`cost_rate_cents`) and `timezone` (below), each when Harvest changes it (harvest-parity D-024); a matched account keeps its own |
+| 5 | `GET /user_assignments` | `assignments` with `rate_cents`: the assignment's `hourly_rate` when `use_default_rates` is false; else, on a project billed by person, the person's `default_hourly_rate`; else none. Active assignments only, except on a project billed by person (below); an inactive assignment removes nothing. On a project and a person the import created, `is_project_manager` (on an active assignment) designates the person and adds managed project read and write, when Harvest's flag changes (harvest-parity D-023; 027 research R-3) |
 | 6 | `GET /time_entries` | `time_entries` (references user/client/project/task by id) |
 
 ### Project billing
@@ -66,7 +66,8 @@ A Horae project the import matched by code or name, rather than created, keeps i
 mode, project rate, task rates and currency. A project counts as created by the import when its
 provenance was recorded in the transaction that inserted it.
 
-**People.** People's default and cost rates stay off their accounts (spec 019 FR-011). On a project
+**People.** An account the import created carries Harvest's default and cost rates, followed when
+Harvest changes them (harvest-parity D-024; an account it matched keeps its own). On a project
 the import created that bills by person ([harvest-parity D-021](../../harvest-parity.md)):
 
 - An assignment that uses the person's default rates gets the person's `default_hourly_rate` as

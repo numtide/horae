@@ -31,9 +31,9 @@ impl Pass<'_> {
                 let mut sp = tx.begin().await.map_err(anyhow::Error::from)?;
                 let result = person(&mut sp, self.org_id, user).await;
                 finish_record(sp, &result).await?;
-                let result = result.map(|(applied, left_out)| {
-                    if let Some(reason) = left_out {
-                        let location = format!("person {} timezone", user.id);
+                let result = result.map(|(applied, skipped)| {
+                    for Skipped { field, reason } in skipped {
+                        let location = format!("person {} {field}", user.id);
                         super::error(&mut self.report, entity, location, reason);
                     }
                     applied
@@ -200,16 +200,16 @@ fn outcome(resolved: &resolve::Resolved) -> bool {
     matches!(resolved.outcome, Some(RowOutcome::Created))
 }
 
-/// The person's name follows Harvest, and so does the zone of a person the
-/// import or the mirror created, when Harvest changes it. Email and active
-/// change who can sign in, so they never follow it: a difference is recorded
-/// for an administrator instead (spec 015). Returns, too, why Harvest's zone
-/// was left out.
+/// The person's name follows Harvest, and so do the zone and the default and
+/// cost rates of a person the import or the mirror created, when Harvest
+/// changes them. Email and active change who can sign in, so they never
+/// follow it: a difference is recorded for an administrator instead (spec
+/// 015). Returns, too, the values left out.
 async fn person(
     conn: &mut PgConnection,
     org_id: Uuid,
     user: &ApiUser,
-) -> Result<(Applied, Option<String>), RowFailure> {
+) -> Result<(Applied, Vec<Skipped>), RowFailure> {
     let email = user.email.as_deref().map(keys::trim_ws).unwrap_or_default();
     let full_name = user.full_name();
     let name = keys::trim_ws(&full_name);
@@ -250,6 +250,11 @@ async fn person(
     let active_changed = resolve::follow_harvest_active(conn, org_id, id, user.is_active).await?;
     let (zone_changed, left_out) =
         resolve::follow_harvest_timezone(conn, org_id, id, user.timezone.as_deref()).await?;
+    let (rates_changed, mut skipped) = resolve::follow_harvest_rates(conn, org_id, id, user).await?;
+    skipped.extend(left_out.map(|reason| Skipped {
+        field: "timezone",
+        reason,
+    }));
     let current = sqlx::query!("SELECT name, email, active FROM users WHERE id = $1", id)
         .fetch_one(&mut *conn)
         .await?;
@@ -287,12 +292,15 @@ async fn person(
         user.updated_at,
     )
     .await?;
-    let applied = match (created, renamed || active_changed || zone_changed) {
+    let applied = match (
+        created,
+        renamed || active_changed || zone_changed || rates_changed,
+    ) {
         (true, _) => Applied::Created,
         (false, true) => Applied::Updated,
         (false, false) => Applied::Skipped,
     };
-    Ok((applied, left_out))
+    Ok((applied, skipped))
 }
 
 async fn client(
