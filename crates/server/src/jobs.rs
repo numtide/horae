@@ -435,23 +435,35 @@ fn sync_scope(kind: &str, payload: &serde_json::Value) -> Option<SyncScope> {
 
 /// `horae_jobs.error_kind`, whose CHECK constraint lists the same values.
 fn error_kind_column(kind: crate::models::JobErrorKind) -> &'static str {
-    use crate::models::JobErrorKind;
+    use crate::models::{HarvestCollection, JobErrorKind};
     match kind {
         JobErrorKind::ReconnectRequired => "reconnect_required",
         JobErrorKind::Forbidden => "forbidden",
+        JobErrorKind::CollectionForbidden(collection) => match collection {
+            HarvestCollection::Clients => "clients_forbidden",
+            HarvestCollection::Projects => "projects_forbidden",
+            HarvestCollection::Tasks => "tasks_forbidden",
+            HarvestCollection::TaskAssignments => "task_assignments_forbidden",
+            HarvestCollection::Users => "users_forbidden",
+            HarvestCollection::UserAssignments => "user_assignments_forbidden",
+            HarvestCollection::TimeEntries => "time_entries_forbidden",
+        },
         JobErrorKind::InvoicesForbidden => "invoices_forbidden",
         JobErrorKind::Unavailable => "unavailable",
     }
 }
 
 fn error_kind(column: Option<&str>) -> Option<crate::models::JobErrorKind> {
-    use crate::models::JobErrorKind;
+    use crate::models::{HarvestCollection, JobErrorKind};
     match column? {
         "reconnect_required" => Some(JobErrorKind::ReconnectRequired),
         "forbidden" => Some(JobErrorKind::Forbidden),
         "invoices_forbidden" => Some(JobErrorKind::InvoicesForbidden),
         "unavailable" => Some(JobErrorKind::Unavailable),
-        _ => None,
+        other => other
+            .strip_suffix("_forbidden")
+            .and_then(HarvestCollection::from_name)
+            .map(JobErrorKind::CollectionForbidden),
     }
 }
 
@@ -1040,6 +1052,29 @@ mod tests {
             ),
             RetryAvailability::Available
         );
+    }
+
+    #[test]
+    fn each_error_kind_reads_back_from_its_column() {
+        use crate::models::{HarvestCollection, JobErrorKind};
+        let kinds = [
+            JobErrorKind::ReconnectRequired,
+            JobErrorKind::Forbidden,
+            JobErrorKind::InvoicesForbidden,
+            JobErrorKind::Unavailable,
+        ]
+        .into_iter()
+        .chain(
+            HarvestCollection::ALL
+                .into_iter()
+                .map(JobErrorKind::CollectionForbidden),
+        );
+        for kind in kinds {
+            assert_eq!(
+                super::error_kind(Some(super::error_kind_column(kind))),
+                Some(kind)
+            );
+        }
     }
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]

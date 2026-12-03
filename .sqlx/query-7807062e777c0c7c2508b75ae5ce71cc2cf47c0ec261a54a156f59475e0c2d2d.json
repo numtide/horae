@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_import_map SET harvest_active = $3\n          WHERE org_id = $1 AND harvest_entity_type = 'person' AND horae_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7807062e777c0c7c2508b75ae5ce71cc2cf47c0ec261a54a156f59475e0c2d2d"
+}

@@ -400,8 +400,6 @@ pub(crate) struct Line {
     pub uninvoiced: bool,
     /// The entry's line amount, as the reports and the uninvoiced view sum it.
     pub cents: i64,
-    /// On a project Harvest bills by person.
-    pub by_person: bool,
     /// On a project Harvest bills a fixed fee for.
     pub fixed_fee: bool,
 }
@@ -467,9 +465,6 @@ pub(crate) struct Scope {
     /// The report groups records changed after the snapshot belong to,
     /// before and after the change: only those aggregates are stale.
     pub touched: Touched,
-    /// Harvest projects billed by person, whose rates Horae cannot represent
-    /// yet: their share of an amount is compared apart.
-    pub by_person: BTreeSet<i64>,
     /// Harvest projects with a fixed fee. The reports are read without
     /// fixed fees, so Harvest leaves their time out of its amounts, and the
     /// importer does not carry the fee, so Horae prices the time hourly:
@@ -624,12 +619,6 @@ async fn compare(
     let windows = harvest::windows(earliest.unwrap_or(today), today);
     let mut scope = Scope {
         touched: touched(&records, snapshot),
-        by_person: records
-            .projects
-            .iter()
-            .filter(|project| project.bill_by.as_deref() == Some("People"))
-            .map(|project| project.id)
-            .collect(),
         fixed_fee: records
             .projects
             .iter()

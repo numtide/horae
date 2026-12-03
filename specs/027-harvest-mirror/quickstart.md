@@ -85,7 +85,7 @@ connection and a committed full import; the mirror can stay off.
    ```
 
    Sort by `class` and `rule`. Rows with `class = known` are explained (`rounding`, `unsupported`
-   for the share of projects billed by person and draft invoices, `not_imported` and
+   for draft invoices, `not_imported` and
    `created_in_horae`, one row per field or entity with the number of records) or not compared yet
    (`in_flight`, `stale`). The others are the differences to look at: `missing_in_horae`,
    `extra_in_horae` (with the mirror off this includes records deleted in Harvest since the import)

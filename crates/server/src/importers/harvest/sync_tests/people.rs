@@ -185,6 +185,267 @@ async fn people_are_matched_or_created_and_their_entries_import(pool: PgPool) {
     assert_eq!(queued_user_events(&pool, org).await, 1);
 }
 
+/// A person the import created is active or archived as Harvest has them, on
+/// every import; an account it matched keeps its own state (FR-003).
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_harvest_active_on_every_import(pool: PgPool) {
+    let org = setup(&pool).await;
+    // Archived in Horae, active in Harvest (person 6): stays archived.
+    add_old_account(&pool, org).await;
+    let mut data = people_data();
+    data.users[1].is_active = true;
+    let active = |email: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar!(
+                "SELECT active FROM users WHERE org_id = $1 AND email = $2",
+                org,
+                email
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    for (harvest_active, day_number) in [(true, 4), (false, 5), (true, 6)] {
+        data.users[1].is_active = harvest_active;
+        apply_api_data(
+            &pool,
+            org,
+            "USD",
+            ImportMode::Commit,
+            &data,
+            day(day_number),
+        )
+        .await
+        .unwrap();
+        assert_eq!(active("new@example.com").await, harvest_active);
+        assert!(!active("old@example.com").await);
+    }
+    // Following Harvest binds no sign-in and sets no rate.
+    let created = sqlx::query!(
+        "SELECT oidc_subject, billable_rate_cents FROM users
+          WHERE org_id = $1 AND email = 'new@example.com'",
+        org,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (created.oidc_subject, created.billable_rate_cents),
+        (None, None)
+    );
+    // The account matched by email (person 4, the organization's own
+    // account) stays active even when Harvest archives the person.
+    data.users[0].is_active = false;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(7))
+        .await
+        .unwrap();
+    let admin = sqlx::query_scalar!("SELECT active FROM users WHERE id = $1", org)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(admin);
+}
+
+async fn active(pool: &PgPool, org: Uuid, email: &str) -> bool {
+    sqlx::query_scalar!(
+        "SELECT active FROM users WHERE org_id = $1 AND email = $2",
+        org,
+        email
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn set_active(pool: &PgPool, org: Uuid, email: &str, active: bool) {
+    sqlx::query!(
+        "UPDATE users SET active = $3 WHERE org_id = $1 AND email = $2",
+        org,
+        email,
+        active
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// An archive or an activation done in Horae stays until Harvest changes the
+/// person's value; then Harvest's new value applies.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_change_in_horae_stays_until_harvest_changes(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    let import = |data: HarvestData, run: u32| {
+        let pool = pool.clone();
+        async move {
+            apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(run))
+                .await
+                .unwrap();
+        }
+    };
+    data.users[1].is_active = true;
+    import(data.clone(), 4).await;
+    assert!(active(&pool, org, "new@example.com").await);
+    // Archived in Horae while Harvest keeps them active: stays archived.
+    set_active(&pool, org, "new@example.com", false).await;
+    import(data.clone(), 5).await;
+    assert!(!active(&pool, org, "new@example.com").await);
+    // Harvest archives, then reactivates them: the reactivation applies.
+    data.users[1].is_active = false;
+    import(data.clone(), 6).await;
+    data.users[1].is_active = true;
+    import(data.clone(), 7).await;
+    assert!(active(&pool, org, "new@example.com").await);
+    // The other way: archived in Harvest, activated in Horae, stays active.
+    data.users[1].is_active = false;
+    import(data.clone(), 8).await;
+    assert!(!active(&pool, org, "new@example.com").await);
+    set_active(&pool, org, "new@example.com", true).await;
+    import(data.clone(), 9).await;
+    assert!(active(&pool, org, "new@example.com").await);
+}
+
+/// A created person who became the organization's last active administrator
+/// is not archived by Harvest; a matched member is not archived either.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn harvest_never_archives_the_last_administrator_or_a_matched_member(pool: PgPool) {
+    let org = setup(&pool).await;
+    sqlx::query!(
+        "INSERT INTO users (id, org_id, email, name) VALUES ($1, $2, 'member@example.com', 'Member')",
+        Uuid::now_v7(),
+        org,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut data = people_data();
+    data.users[1].is_active = true;
+    data.users.extend(
+        serde_json::from_value::<Vec<_>>(json!([
+            {"id":10,"email":"member@example.com","is_active":false}
+        ]))
+        .unwrap(),
+    );
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    assert!(active(&pool, org, "member@example.com").await);
+    let created = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE org_id = $1 AND email = 'new@example.com'",
+        org
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    crate::ops::testing::assign_profile(&pool, org, created, BuiltInProfile::Administrator).await;
+    // The organization's own administrator leaves; the created one is the last.
+    set_active(&pool, org, "known@example.com", false).await;
+    data.users[1].is_active = false;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert!(active(&pool, org, "new@example.com").await);
+    // The refused archive was not taken as seen: once another administrator
+    // is back, the next import applies it with Harvest unchanged.
+    set_active(&pool, org, "known@example.com", true).await;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert!(!active(&pool, org, "new@example.com").await);
+}
+
+/// A created person who requested the running import is not archived by it;
+/// the archive applies on a later run, once their import has finished.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn harvest_never_archives_the_person_running_the_import(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    data.users[1].is_active = true;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    let created = sqlx::query_scalar!(
+        "SELECT id FROM users WHERE org_id = $1 AND email = 'new@example.com'",
+        org
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let job = Uuid::now_v7();
+    let set_job = |kind: &'static str, status: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query!(
+                "INSERT INTO horae_jobs (id, org_id, kind, payload, status, original_requester_id)
+                 VALUES ($1, $2, $3, '{}', $4, $5)
+                 ON CONFLICT (id) DO UPDATE SET kind = $3, status = $4",
+                job,
+                org,
+                kind,
+                status,
+                created,
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    data.users[1].is_active = false;
+    set_job("harvest_api_import", "running").await;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert!(active(&pool, org, "new@example.com").await);
+    // A running job of another kind does not protect them.
+    set_job("export", "running").await;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert!(!active(&pool, org, "new@example.com").await);
+}
+
+/// A connection that is not a Harvest administrator still imports, and the
+/// report says its assignments, and so rates, may be incomplete.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_manager_connection_imports_and_says_it_may_be_incomplete(pool: PgPool) {
+    let org = setup(&pool).await;
+    let server = Server::start_as(&["manager", "project_creator"], |url| {
+        super::checkpoints::fixture_page(url, super::checkpoints::FirstEntry::Valid)
+    });
+    let report = run_api_import_with_http(
+        &pool,
+        org,
+        "USD",
+        &super::checkpoints::config(),
+        ImportMode::Commit,
+        SyncScope::Full,
+        ApiHttp::local(server.base.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(report.limited_access);
+    assert!(report.summary.time_entries.created > 0);
+    let admin = Server::start(|url| {
+        super::checkpoints::fixture_page(url, super::checkpoints::FirstEntry::Valid)
+    });
+    let report = run_api_import_with_http(
+        &pool,
+        org,
+        "USD",
+        &super::checkpoints::config(),
+        ImportMode::Commit,
+        SyncScope::Full,
+        ApiHttp::local(admin.base.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(!report.limited_access);
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_second_commit_creates_nobody_and_follows_the_harvest_identity(pool: PgPool) {
     let org = setup(&pool).await;
@@ -294,7 +555,7 @@ fn paged_people(url: &openidconnect::url::Url) -> Response {
         "users" => {
             json!([{"id":5,"email":"new@example.com","first_name":"New","last_name":"Person"}])
         }
-        "invoices" => json!([]),
+        "task_assignments" | "user_assignments" | "invoices" => json!([]),
         "time_entries" => json!([{
             "id":if second {11} else {10}, "spent_date":"2026-01-01", "hours":1,
             "project":{"id":2}, "task":{"id":3}, "user":{"id":5}, "updated_at":day(3)

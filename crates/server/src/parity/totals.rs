@@ -75,7 +75,6 @@ struct Entry<'a> {
     entry: &'a ApiTimeEntry,
     groups: [String; 4],
     currency: String,
-    by_person: bool,
     fixed_fee: bool,
     /// Refused by the importer for its negative hours.
     refused: bool,
@@ -125,7 +124,6 @@ fn entries<'a>(records: &'a Records, scope: &Scope) -> Vec<Entry<'a>> {
             let groups = entry_groups(entry, records);
             Entry {
                 currency: currencies.get(&groups[0]).cloned().unwrap_or_default(),
-                by_person: scope.by_person.contains(&entry.project.id),
                 fixed_fee: scope.fixed_fee.contains(&entry.project.id),
                 refused: super::negative_hours(entry),
                 entry,
@@ -141,14 +139,13 @@ type GroupKey = (String, String);
 
 /// Harvest's entries behind one group, summed exactly: the hours of all of
 /// them, the hours and amounts of the billable ones, and the amounts of the
-/// billable ones on projects billed by person or for a fixed fee. Entries
-/// the importer refused are summed apart (`refused_*`): Horae cannot hold
-/// them, and only Harvest's side counts them.
+/// billable ones on fixed-fee projects. Entries the importer refused are
+/// summed apart (`refused_*`): Horae cannot hold them, and only Harvest's
+/// side counts them.
 #[derive(Default, Clone, Copy)]
 struct Expected {
     all: EntrySums,
     billable: EntrySums,
-    by_person: EntrySums,
     fixed_fee: EntrySums,
     refused_all: EntrySums,
     refused_billable: EntrySums,
@@ -176,13 +173,6 @@ impl Expected {
                 self.fixed_fee
                     .add_amount(&hours, entry.rate(), &entry.currency);
             }
-            if entry.by_person {
-                // Counted, so `amount` sees the share even where Horae
-                // priced it at 0.
-                self.by_person.add_hours(&hours);
-                self.by_person
-                    .add_amount(&hours, entry.rate(), &entry.currency);
-            }
         }
     }
 
@@ -194,28 +184,23 @@ impl Expected {
             "expected_minutes": self.all.minutes,
             "expected_billable_minutes": self.billable.minutes,
             "expected_amount": money_text(self.billable.amount_of_lines),
-            "by_person_amount": money_text(self.by_person.amount_per_entry),
             "fixed_fee_entries": self.fixed_fee.entries,
             "negative_hours_entries": self.refused_all.entries,
         })
     }
 }
 
-/// Horae's billable line amounts of one group, and the shares of them on
-/// projects Harvest bills by person or for a fixed fee.
+/// Horae's billable line amounts of one group, and the share of them on
+/// projects Harvest bills for a fixed fee.
 #[derive(Default, Clone, Copy)]
 struct Lines {
     cents: i64,
-    by_person: i64,
     fixed_fee: i64,
 }
 
 impl Lines {
     fn add(&mut self, line: &Line) {
         self.cents += line.cents;
-        if line.by_person {
-            self.by_person += line.cents;
-        }
         if line.fixed_fee {
             self.fixed_fee += line.cents;
         }
@@ -226,8 +211,6 @@ impl Lines {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Explained {
     Rounding,
-    /// Only the share of projects billed by person differs.
-    Unsupported,
     /// Only the share of fixed-fee projects differs: the importer does not
     /// carry the fee.
     NotImported,
@@ -239,10 +222,9 @@ fn facts(explained: &[Explained], stale: bool) -> Facts {
     let all = |allowed: &[Explained]| {
         !explained.is_empty() && explained.iter().all(|e| allowed.contains(e))
     };
-    use Explained::{NotImported, Rounding, Unsupported};
+    use Explained::{NotImported, Rounding};
     Facts {
         rounding: all(&[Rounding]),
-        unsupported: explained.contains(&Unsupported) && all(&[Rounding, Unsupported, NotImported]),
         not_imported: all(&[Rounding, NotImported]),
         stale,
         ..Facts::default()
@@ -252,8 +234,8 @@ fn facts(explained: &[Explained], stale: bool) -> Facts {
 /// How a differing amount is explained: by rounding; by entries the
 /// importer refused (counted on Harvest's side only); by the share of
 /// fixed-fee projects alone (Harvest's amount leaves it out, so it is taken
-/// out of Horae's and the rest agrees); by the share of projects billed by
-/// person alone (taken out of both sides); or not at all.
+/// out of Horae's and the rest agrees); or not at all. Time billed by person
+/// is priced on both sides since Horae carries people's rates (#499).
 fn amount(
     harvest: i64,
     horae: i64,
@@ -282,22 +264,7 @@ fn amount(
             return Explained::NotImported;
         }
     }
-    if expected.by_person.entries == 0 && lines.by_person == 0 {
-        return Explained::No;
-    }
-    let rest = sums.less_amounts(&expected.by_person);
-    if amount_explained(
-        harvest - expected.by_person.amount_per_entry,
-        horae - lines.by_person,
-        own - lines.by_person,
-        rows,
-        &rest,
-        step,
-    ) {
-        Explained::Unsupported
-    } else {
-        Explained::No
-    }
+    Explained::No
 }
 
 /// How a differing hours total is explained: by rounding, by entries the
@@ -622,7 +589,6 @@ pub(super) async fn compare(
     )
     .await?;
     uninvoiced(tx, actor, scope, reports, provenance, &entries, lines, out).await?;
-    billing_by_person(scope, reports, out);
     Ok(())
 }
 
@@ -917,50 +883,6 @@ fn row_minutes(rows: &[String]) -> i64 {
         .sum()
 }
 
-/// Each project billed by person, once per run, with its billable amounts
-/// over the compared months: Horae cannot represent per-person rates yet.
-fn billing_by_person(scope: &Scope, reports: &Reports, out: &mut Comparison) {
-    for project in &scope.by_person {
-        let mut amounts: BTreeMap<String, i64> = BTreeMap::new();
-        for month in &reports.months {
-            for row in month
-                .projects
-                .iter()
-                .filter(|row| row.project_id == Some(*project))
-            {
-                *amounts
-                    .entry(row.currency.clone().unwrap_or_default())
-                    .or_default() += row
-                    .billable_amount
-                    .as_ref()
-                    .and_then(cents)
-                    .unwrap_or_default();
-            }
-        }
-        let mut fields = vec![FieldDiff::new("bill_by", "People", "")];
-        fields.extend(amounts.into_iter().map(|(currency, cents)| {
-            FieldDiff::new(
-                &format!("billable_amount {currency}"),
-                money_text(cents),
-                "",
-            )
-        }));
-        out.add(
-            Layer::Totals,
-            "billing_mode",
-            Ids {
-                harvest_id: Some(*project),
-                ..Ids::default()
-            },
-            Outcome::Different(fields),
-            Facts {
-                unsupported: true,
-                ..Facts::default()
-            },
-        );
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -977,35 +899,6 @@ mod tests {
 
     fn explain(harvest: i64, horae: i64, lines: Lines, expected: &Expected) -> Explained {
         amount(harvest, horae, lines, expected, 1, "EUR")
-    }
-
-    #[test]
-    fn time_billed_by_person_is_unsupported_even_where_horae_priced_it_at_zero() {
-        // A person row made only of People-billed time: 10 h at 100.00 in
-        // Harvest, nothing in Horae.
-        let share = billed(&[("10", 10_000)]);
-        let expected = Expected {
-            all: share,
-            billable: share,
-            by_person: share,
-            ..Expected::default()
-        };
-        assert_eq!(
-            explain(100_000, 0, Lines::default(), &expected),
-            Explained::Unsupported
-        );
-        // Beside it, an hour of other time Horae lacks is still a difference.
-        let both = billed(&[("10", 10_000), ("1", 10_000)]);
-        let expected = Expected {
-            all: both,
-            billable: both,
-            by_person: share,
-            ..Expected::default()
-        };
-        assert_eq!(
-            explain(110_000, 0, Lines::default(), &expected),
-            Explained::No
-        );
     }
 
     #[test]

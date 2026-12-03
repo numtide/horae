@@ -104,6 +104,7 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
   the four before, and the week's approval when the account uses approvals.
 - Projects billed by person (`bill_by = People`) are one known `unsupported` finding per project per
   run, with their amounts; amount differences on aggregates that include them are known too.
+  (Superseded by #499, see FR-031.)
 - Fields the importer does not carry yet are compared and classified `not_imported`, one finding per
   field, with a per-field summary on the run saying how many records each affects and whether it can
   change an amount. Amounts never hide behind this rule: they also show in the totals layer.
@@ -132,7 +133,8 @@ maintainer approved these corrections, which supersede the bullets above where t
   missing or extra entry is never rounding. Horae is held to that even when both sides print the
   same figure, since an entry only Horae has can close the gap between the two.
 - Projects billed by person: their share is taken out of an aggregate's amount on both sides, and
-  the aggregate is `unsupported` only when the rest agrees.
+  the aggregate is `unsupported` only when the rest agrees. (Superseded once #499 imported people's
+  rates: these projects are now compared like any other.)
 - A report amount one side withholds is a difference. Records that differ only in fields the
   importer does not carry are counted, with one finding per field. Horae records without
   provenance are counted per entity (`created_in_horae`), not listed one by one.
@@ -558,7 +560,17 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   A user assignment is project membership in Horae (`assignments`, with its rate); a project
   manager flag, and a person's email and active flag, are never applied and are recorded for an
   administrator (decided 2026-12-01, research R-3). Invoices are read before time entries, which
-  link to them (the import's order).
+  link to them (the import's order). *Billing (decided 2026-12-02, harvest-parity D-021):* a pass
+  applies Harvest's billing (rate mode, project rate, task rates, currency) with the importer's
+  `billing.rs`, and only to projects the import or the mirror created. A Horae project they matched
+  keeps its own billing, and a `billing` difference is recorded for an administrator when Harvest
+  bills it otherwise. On a project billed by person, an assignment that uses the default rates
+  carries the person's default rate, and a pass that reads a person updates it. When Harvest marks
+  an assignment inactive, the membership stays, re-rated, for a person with time on the project,
+  and is removed otherwise, as decided on 2026-12-01. *Active flag (decided 2026-12-02,
+  harvest-parity D-022):* a person the import or the mirror created follows changes to Harvest's
+  `is_active`. An account they matched by email keeps its own state, and the difference is
+  recorded, as before.
 - **FR-013**: Each entity MUST have one stored watermark. When an entity's step finishes, a pass
   MUST store its watermark at the time the step started minus a safety margin, or one second before
   the oldest record the step failed or deferred when that is earlier, so those records are read
@@ -654,8 +666,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
     and pricing give for the aggregate's own Harvest entries (and, for amounts, the sum of its own
     lines), and whose Harvest value is those entries' exact sum to within half the report's last
     digit (for hours, plus what converting each entry to whole minutes moved it);
-  - unsupported: what Horae does not model (the share of projects billed by person, when the rest
-    of the aggregate agrees, in every dimension; Harvest's draft invoices);
+  - unsupported: what Horae does not model (Harvest's draft invoices). Projects billed by person
+    are compared like any other since the import carries people's rates (#499);
   - not imported: a field the importer does not carry yet (FR-028); in a report amount the
     share of fixed-fee projects, when the rest of the aggregate agrees; and Harvest entries with
     negative hours, which the importer refuses, with the totals they explain;

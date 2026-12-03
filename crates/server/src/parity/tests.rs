@@ -137,11 +137,19 @@ impl World {
                 assignment(32, 7, "120"),
                 assignment(33, 8, "100"),
             ],
-            user_assignments: vec![json!({
-                "id": 40, "project": {"id": 2}, "user": {"id": 4}, "is_active": true,
-                "is_project_manager": false, "use_default_rates": true, "hourly_rate": null,
-                "budget": null, "updated_at": OLD,
-            })],
+            user_assignments: vec![
+                json!({
+                    "id": 40, "project": {"id": 2}, "user": {"id": 4}, "is_active": true,
+                    "is_project_manager": false, "use_default_rates": true, "hourly_rate": null,
+                    "budget": null, "updated_at": OLD,
+                }),
+                // The rate the project billed by person bills entry 13 at.
+                json!({
+                    "id": 41, "project": {"id": 7}, "user": {"id": 4}, "is_active": true,
+                    "is_project_manager": false, "use_default_rates": false, "hourly_rate": 120,
+                    "budget": null, "updated_at": OLD,
+                }),
+            ],
             entries: vec![
                 billed,
                 entry(11, today, "1.5", 2, "100"),
@@ -491,11 +499,9 @@ async fn an_untouched_import_has_nothing_unexplained(pool: PgPool) {
     assert_eq!(summary.status, "succeeded");
     let unexplained: Vec<_> = findings.iter().filter(|f| f.class != "known").collect();
     assert!(unexplained.is_empty(), "{unexplained:#?}");
-    // The project billed by person is reported once, with its amounts.
-    let billing = find(&findings, "billing_mode", |f| f.harvest_id == Some(7));
-    assert_eq!(class(billing), ("known", Some("unsupported")));
-    assert_eq!(field(billing, "bill_by"), ("People", ""));
-    assert_eq!(findings.len(), 1, "{findings:#?}");
+    // The project billed by person (7) is priced from its people's rates on
+    // both sides since the import carries them: no finding at all.
+    assert!(findings.is_empty(), "{findings:#?}");
     assert!(summary.counts["records"].equal > 0);
     assert!(summary.counts["totals"].equal > 0);
     assert_eq!(summary.counts["invoices"].equal, 2);
@@ -915,6 +921,45 @@ async fn a_queued_check_runs_through_the_worker(pool: PgPool) {
     let runs = store::runs(pool, harness.org, None, None, 5).await.unwrap();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].status, "succeeded");
+}
+
+/// A project billed by person is compared like any other now that the
+/// import carries people's rates (#499): a wrong rate on the membership
+/// shows on it, on the entry and on every total the entry is in.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_wrong_person_rate_is_a_difference(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let entry = harness.horae_entry(13).await;
+    sqlx::query!(
+        "UPDATE assignments a SET rate_cents = 15000
+           FROM time_entries te
+          WHERE te.id = $1 AND a.project_id = te.project_id AND a.user_id = te.user_id",
+        entry
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+
+    let membership = find(&findings, "user_assignment", |f| f.harvest_id == Some(41));
+    assert_eq!(class(membership), ("different", None));
+    assert_eq!(field(membership, "rate"), ("120.00", "150.00"));
+    let priced = find(&findings, "time_entry", |f| f.harvest_id == Some(13));
+    assert_eq!(field(priced, "rate"), ("120.00", "150.00"));
+    let month = today().format("%Y-%m").to_string();
+    for (entity, key, id) in [
+        ("report_project", "project", 7),
+        ("report_person", "person", 4),
+        ("report_client", "client", 1),
+        ("report_task", "task", 3),
+    ] {
+        let total = find(&findings, entity, |f| {
+            f.aggregate_key
+                .as_ref()
+                .is_some_and(|k| k[key] == id && k["month"] == month)
+        });
+        assert_eq!(class(total), ("different", None), "{entity}");
+    }
 }
 
 /// A fixed-fee project's time leaves Harvest's report amounts (they are read

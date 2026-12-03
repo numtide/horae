@@ -245,7 +245,7 @@ made a token, approved or acted. A replay treats them as active.
 | `harvest_id` | bigint, null | Records and invoices |
 | `horae_id` | uuid, null | |
 | `aggregate_key` | jsonb, null | Names the aggregate and nothing it measures. Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}`. Task and user assignments: `{"project": …, "task" or "person": …}`. A per-field `not_imported` finding: `{"field": …}`; a `created_in_horae` count: `{"source": "horae"}` |
-| `bound` | jsonb, null | A differing aggregate's sums from its Harvest entries, the rounding rule's inputs: `entries`, `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount`, `by_person_amount`, `fixed_fee_entries`, `negative_hours_entries`. Outside the fingerprint. Added by `0023_harvest_parity_bounds.sql`, with the `created_in_horae` rule |
+| `bound` | jsonb, null | A differing aggregate's sums from its Harvest entries, the rounding rule's inputs: `entries`, `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount`, `fixed_fee_entries`, `negative_hours_entries`. Outside the fingerprint. Added by `0026_harvest_parity_bounds.sql`, with the `created_in_horae` rule |
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
 | `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale`, `created_in_horae` |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |

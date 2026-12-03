@@ -12,6 +12,7 @@ fn kind_text(kind: DifferenceKind) -> &'static str {
         DifferenceKind::Manager => "manager",
         DifferenceKind::Email => "email",
         DifferenceKind::Active => "active",
+        DifferenceKind::Billing => "billing",
     }
 }
 
@@ -20,6 +21,7 @@ pub(crate) fn kind_of(text: &str) -> DifferenceKind {
         "member" => DifferenceKind::Member,
         "manager" => DifferenceKind::Manager,
         "email" => DifferenceKind::Email,
+        "billing" => DifferenceKind::Billing,
         _ => DifferenceKind::Active,
     }
 }
@@ -31,7 +33,7 @@ pub(super) async fn note(
     conn: &mut PgConnection,
     org_id: Uuid,
     (kind, harvest_id): (DifferenceKind, i64),
-    (user_id, project_id): (Uuid, Option<Uuid>),
+    (user_id, project_id): (Option<Uuid>, Option<Uuid>),
     values: Option<(String, String)>,
 ) -> sqlx::Result<()> {
     let kind = kind_text(kind);

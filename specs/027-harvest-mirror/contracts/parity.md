@@ -24,15 +24,14 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | --- | --- | --- | --- | --- |
 | records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; not imported yet: timezone, default rate, cost rate |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
-| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active; not imported yet: billable, fixed fee, fee, budget kind, budget hours |
+| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: billable, fixed fee, fee, budget kind, budget hours |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
-| records | user_assignment | `/v2/user_assignments` | `project_management_assignments`, `project_member_budgets` | not imported yet: project manager, budget |
+| records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | an active assignment: membership and rate (its own, or with default rates the person's default rate on a project billed by person); not imported yet: project manager, budget |
 | records | time_entry | `/v2/time_entries` | `time_entries` | date, person, project, task, minutes, billable, rate, notes, invoiced, invoice; approval (not imported yet) only when the account uses approvals |
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
 | totals | uninvoiced | `/v2/reports/uninvoiced` in 365-day windows from the first entry to today, `include_fixed_fee=false` | the uninvoiced view behind Invoices (`ops::invoices::uninvoiced::list`) | uninvoiced minutes per client, uninvoiced amount per client and currency |
-| totals | billing_mode | `/v2/projects` with `bill_by = People` | none | once per run per project: its billable amounts over the compared months |
 | totals | rounding_setting | `rounded_hours` against `hours` on the entries | `organizations.round_minutes`, `round_dir` | the rule, when the two differ |
 | invoices | invoice | `/v2/invoices`, only when the account's `invoice_feature` is on | `invoices` with `source = 'harvest'` | number, client, state, issue and due dates, subtotal, discount, taxes, total, due amount, line count, linked entries |
 
@@ -91,15 +90,10 @@ so a configuration difference is one finding, not one per aggregate.
 
 ### Projects billed by person
 
-Horae cannot represent per-person rates yet. Each project with `bill_by = People` is one known
-`billing_mode` finding per run (`unsupported`) with its billable amounts, and its entries' rates
-are not compared. In an aggregate that includes its entries, their share is taken out of both
-sides (Harvest's per-entry amounts, Horae's lines) and the rest is compared under the normal
-rules: the aggregate is `unsupported` only when the rest agrees, so a by-person project never
-hides a difference elsewhere in the same client, task or person. This holds in every dimension,
-including a row made only of that time and one where Horae priced it at 0. Once the importer maps
-`bill_by` and per-person rates to Horae's rate modes, this class narrows to the modes Horae cannot
-express.
+The import carries `bill_by = People` as the person rate mode and each person's rate as their
+membership's (#499), so these projects are compared like any other: the project's rate mode,
+each active membership's rate, the entries' rates and every total they are in. A wrong person
+rate is a difference on the membership, on its entries and on their totals.
 
 ### Fixed-fee projects
 
@@ -129,8 +123,8 @@ lines) and of the expected sums, and the rest is compared under the normal rules
     (each entry's whole minutes at its rate), and Harvest's is `Σ rate × hours` to within half a
     step per row, or `Σ per-entry amounts`. A missing or extra entry changes Horae's side, so it is
     never rounding. All in integers;
-  - `unsupported`: the difference comes from something Horae does not model (the share of projects
-    billed by person, Harvest's draft invoices, which the importer leaves out by design);
+  - `unsupported`: the difference comes from something Horae does not model (Harvest's draft
+    invoices, which the importer leaves out by design);
   - `not_imported`: a record that differs only in fields the importer does not carry yet. Counted
     per record, stored as one finding per entity and field with the number of records, and listed
     in the run's `not_imported` summary with whether the field can change an amount. Amounts it
@@ -295,7 +289,7 @@ layer,entity,harvest_id,horae_id,aggregate_key,bound,class,rule,confirmed,field,
 
 `bound` is a differing aggregate's sums from its Harvest entries as JSON: `entries`,
 `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount` (what
-Horae's lines should add up to) and `by_person_amount`.
+Horae's lines should add up to), `fixed_fee_entries` and `negative_hours_entries`.
 
 One row per differing field (a finding with three fields is three rows; a finding without fields is
 one row with empty field columns). UTF-8, RFC 4180 quoting, values as exact text. The response is
