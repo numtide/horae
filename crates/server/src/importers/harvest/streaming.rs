@@ -34,6 +34,7 @@ enum Settings<'a> {
         mode: ImportMode,
         captured_at: DateTime<Utc>,
         limited_access: bool,
+        invoices_off: bool,
     },
     Durable(Box<durable::Checkpoint>),
 }
@@ -47,6 +48,7 @@ pub(super) fn fetch(
     access: &str,
     account: &str,
     mut window: super::api_source::EntryWindow,
+    invoices_off: bool,
     pages: &mpsc::Sender<Page>,
 ) -> anyhow::Result<()> {
     let mut catalog = HarvestData::default();
@@ -124,18 +126,20 @@ pub(super) fn fetch(
     .map_err(ApiImportError::reading("user_assignments"))?;
     // Every state, every run: drafts tell which billed time stays open, and an
     // unchanged invoice costs a comparison, not a write.
-    http.pages::<ApiInvoice>(
-        access,
-        account,
-        "invoices",
-        None,
-        || pages.is_closed(),
-        |page| {
-            catalog.invoices.extend(page);
-            Ok(())
-        },
-    )
-    .map_err(ApiImportError::reading("invoices"))?;
+    if !invoices_off {
+        http.pages::<ApiInvoice>(
+            access,
+            account,
+            "invoices",
+            None,
+            || pages.is_closed(),
+            |page| {
+                catalog.invoices.extend(page);
+                Ok(())
+            },
+        )
+        .map_err(ApiImportError::reading("invoices"))?;
+    }
     window.see(&catalog.invoices);
     let (scan, since) = window.scan();
     catalog.entry_scan = Some(scan);
@@ -169,7 +173,7 @@ pub(super) async fn run(
     currency: &str,
     mode: ImportMode,
     captured_at: DateTime<Utc>,
-    limited_access: bool,
+    (limited_access, invoices_off): (bool, bool),
     fetch: impl FnOnce(&mpsc::Sender<Page>) -> anyhow::Result<()> + Send + 'static,
     lease: Option<&crate::jobs::JobLease>,
 ) -> anyhow::Result<ImportReport> {
@@ -181,6 +185,7 @@ pub(super) async fn run(
             mode,
             captured_at,
             limited_access,
+            invoices_off,
         },
         fetch,
         lease,
@@ -213,13 +218,14 @@ async fn run_inner(
                     mode,
                     captured_at,
                     limited_access,
+                    invoices_off,
                 } => {
                     apply(
                         &mut guard,
                         org_id,
                         currency,
                         mode,
-                        (captured_at, limited_access),
+                        (captured_at, limited_access, invoices_off),
                         &mut receive,
                         lease,
                     )
@@ -266,7 +272,7 @@ async fn apply(
     org_id: Uuid,
     currency: &str,
     mode: ImportMode,
-    (captured_at, limited_access): (DateTime<Utc>, bool),
+    (captured_at, limited_access, invoices_off): (DateTime<Utc>, bool, bool),
     pages: &mut mpsc::Receiver<Page>,
     lease: Option<&crate::jobs::JobLease>,
 ) -> anyhow::Result<ImportReport> {
@@ -282,6 +288,7 @@ async fn apply(
     let mut report = ImportReport::new(SourceKind::HarvestApi, mode);
     report.invoice_scan = catalog.entry_scan;
     report.limited_access = limited_access;
+    report.invoices_off = invoices_off;
     parents::apply(&mut tx, &mut cache, org, &catalog, &mut report).await?;
     let lookup = RowLookup::new(&catalog);
     let mut high_water = None;

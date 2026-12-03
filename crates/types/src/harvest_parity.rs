@@ -25,6 +25,10 @@ pub struct LayerCounts {
     pub skipped: i64,
     /// By rule name (`rounding`, `unsupported`, …).
     pub known: BTreeMap<String, i64>,
+    /// Nothing to compare: the invoices layer of an account with its
+    /// invoices feature off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub not_applicable: bool,
 }
 
 /// A field the importer does not carry, and how many records it differs on.

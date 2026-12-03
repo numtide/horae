@@ -45,51 +45,53 @@ fn serve(harvest: Shared) -> Server {
 
 /// A Harvest whose connected user has `roles`.
 fn serve_as(harvest: Shared, roles: &[&str]) -> Server {
-    Server::start_as(roles, move |url| {
-        let collection = url.path().rsplit('/').next().unwrap().to_owned();
-        let since = url
-            .query_pairs()
-            .find(|(key, _)| key == "updated_since")
-            .map(|(_, value)| {
-                DateTime::parse_from_rfc3339(&value)
-                    .unwrap()
-                    .with_timezone(&Utc)
-            });
-        let mut harvest = harvest.lock().unwrap();
-        *harvest.requests.entry(collection.clone()).or_default() += 1;
-        if let Some(&status) = harvest.refuse.get(&collection) {
-            return Response {
-                status,
-                headers: vec![],
-                body: vec![],
-            };
-        }
-        let records: Vec<Value> = harvest
-            .records
-            .get(&collection)
-            .into_iter()
-            .flatten()
-            .filter(|record| {
-                since.is_none_or(|since| {
-                    record["updated_at"]
-                        .as_str()
-                        .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
-                        .is_some_and(|at| at > since)
-                })
+    Server::start_as(roles, move |url| answer(&harvest, url))
+}
+
+fn answer(harvest: &Shared, url: &openidconnect::url::Url) -> Response {
+    let collection = url.path().rsplit('/').next().unwrap().to_owned();
+    let since = url
+        .query_pairs()
+        .find(|(key, _)| key == "updated_since")
+        .map(|(_, value)| {
+            DateTime::parse_from_rfc3339(&value)
+                .unwrap()
+                .with_timezone(&Utc)
+        });
+    let mut harvest = harvest.lock().unwrap();
+    *harvest.requests.entry(collection.clone()).or_default() += 1;
+    if let Some(&status) = harvest.refuse.get(&collection) {
+        return Response {
+            status,
+            headers: vec![],
+            body: vec![],
+        };
+    }
+    let records: Vec<Value> = harvest
+        .records
+        .get(&collection)
+        .into_iter()
+        .flatten()
+        .filter(|record| {
+            since.is_none_or(|since| {
+                record["updated_at"]
+                    .as_str()
+                    .and_then(|at| DateTime::parse_from_rfc3339(at).ok())
+                    .is_some_and(|at| at > since)
             })
-            .cloned()
-            .collect();
-        let total = harvest.totals.get(&collection).copied();
-        let mut page = json!({ collection: records, "links": {"next": null} });
-        if let Some(total) = total {
-            page["total_entries"] = total.into();
-        }
-        let mut response = Response::json(page);
-        response
-            .headers
-            .extend(harvest.date.clone().map(|date| ("Date", date)));
-        response
-    })
+        })
+        .cloned()
+        .collect();
+    let total = harvest.totals.get(&collection).copied();
+    let mut page = json!({ collection: records, "links": {"next": null} });
+    if let Some(total) = total {
+        page["total_entries"] = total.into();
+    }
+    let mut response = Response::json(page);
+    response
+        .headers
+        .extend(harvest.date.clone().map(|date| ("Date", date)));
+    response
 }
 
 /// Whole seconds, as Harvest writes them: PostgreSQL keeps microseconds, so a
@@ -628,6 +630,48 @@ async fn a_refused_collection_pauses_the_mirror_and_names_it(pool: PgPool) {
     assert_eq!(
         (mirror.state.as_str(), mirror.pause_reason.as_deref()),
         ("paused", Some("connection_refused"))
+    );
+}
+
+/// An account with its invoices feature off answers 403 to `/invoices`
+/// whoever asks: the pass reads none, says so, and still moves the invoice
+/// mark that parity's snapshot waits on.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
+    let (org, harvest, _) = mirrored(&pool).await;
+    harvest
+        .lock()
+        .unwrap()
+        .refuse
+        .insert("invoices".into(), 403);
+    let shared = harvest.clone();
+    let server = Server::start_with_company(json!({"invoice_feature": false}), move |url| {
+        answer(&shared, url)
+    });
+    let before = stored_mark(&pool, &org, "invoice").await;
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.invoices_off);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(harvest.lock().unwrap().requests.get("invoices"), None);
+    assert!(stored_mark(&pool, &org, "invoice").await > before);
+}
+
+/// With the feature on, a 403 on invoices is the connected user's, and
+/// still pauses the mirror.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_refused_invoice_read_with_the_feature_on_is_an_error(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    harvest
+        .lock()
+        .unwrap()
+        .refuse
+        .insert("invoices".into(), 403);
+    let result = pass(&pool, &org, &server, PassScope::Incremental).await;
+    assert!(
+        matches!(result, Err(ApiImportError::InvoicesForbidden)),
+        "{result:?}"
     );
 }
 

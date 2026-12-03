@@ -183,7 +183,7 @@ records (FR-016).
 | `months` | date[] | First days of the months layer 2 covered |
 | `weeks` | date[] | First days of the weeks the person-week layer covered |
 | `harvest_rounding`, `horae_rounding` | text | Harvest's inferred time rounding (`off`, `ambiguous`, `unknown`, or `<direction> <minutes>`) and Horae's setting |
-| `counts` | jsonb | Per layer and class: `{"records": {"equal": n, "missing_in_horae": n, …, "known": {"rounding": n, …}}, …}` |
+| `counts` | jsonb | Per layer and class: `{"records": {"equal": n, "missing_in_horae": n, …, "known": {"rounding": n, …}}, …}`. The invoices layer of an account with Harvest's invoices feature off is `{"not_applicable": true, …}` with zero counts |
 | `not_imported` | jsonb | `[{"entity", "field", "records", "changes_amount"}]`: fields the importer does not carry yet |
 | `expenses_excluded` | jsonb | `[{"from", "to", "currency", "cents"}]`: expense amounts left out of the uninvoiced comparison |
 | `unexplained` | integer | Confirmed findings without a rule |

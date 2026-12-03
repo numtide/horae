@@ -319,7 +319,6 @@ impl World {
             .query_pairs()
             .any(|(key, value)| key == "include_fixed_fee" && value == "true");
         match path {
-            "company" => Response::json(self.company.clone()),
             "users" => page(path, self.users.clone()),
             "clients" => page(path, self.clients.clone()),
             "projects" => page(path, self.projects.clone()),
@@ -327,6 +326,11 @@ impl World {
             "task_assignments" => page(path, self.task_assignments.clone()),
             "user_assignments" => page(path, self.user_assignments.clone()),
             "time_entries" => page(path, self.entries.clone()),
+            "invoices" if self.company["invoice_feature"] != json!(true) => Response {
+                status: 403,
+                headers: vec![],
+                body: vec![],
+            },
             "invoices" => page(path, self.invoices.clone()),
             "reports/uninvoiced" => page(
                 "results",
@@ -394,9 +398,11 @@ impl Harness {
         )
         .await
         .unwrap();
+        let company = world.company.clone();
         let world = Arc::new(Mutex::new(world));
         let served = world.clone();
-        let server = Server::start(move |url| served.lock().unwrap().answer(url));
+        let server =
+            Server::start_with_company(company, move |url| served.lock().unwrap().answer(url));
         let started = Utc::now();
         let report = crate::importers::harvest::import_from_for_test(
             &pool,
@@ -508,6 +514,25 @@ async fn an_untouched_import_has_nothing_unexplained(pool: PgPool) {
     assert_eq!((summary.pending, summary.unexplained), (0, 0));
     assert_eq!(summary.months.len(), 4, "{:?}", summary.months);
     assert_eq!(summary.weeks.len(), 5);
+}
+
+/// An account with its invoices feature off has no invoices to compare: the
+/// layer is not applicable rather than a failure.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_account_without_invoices_has_no_invoice_layer(pool: PgPool) {
+    let mut world = World::new();
+    world.company["invoice_feature"] = json!(false);
+    world.invoices.clear();
+    for entry in &mut world.entries {
+        entry["is_billed"] = json!(false);
+        entry["invoice"] = Value::Null;
+    }
+    let harness = Harness::import(pool, world).await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded", "{:?}", summary.error);
+    assert!(findings.is_empty(), "{findings:#?}");
+    assert!(summary.counts["invoices"].not_applicable);
+    assert_eq!(summary.counts["invoices"].equal, 0);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

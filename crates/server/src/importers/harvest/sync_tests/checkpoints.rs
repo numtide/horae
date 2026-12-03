@@ -618,6 +618,57 @@ async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgP
     }
 }
 
+/// An account with its invoices feature off answers 403 to `/invoices`
+/// whoever asks: the job reads no invoices, succeeds and says so.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_job_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
+    let org = setup(&pool).await;
+    let id = jobs::enqueue(
+        &pool,
+        org,
+        &jobs::JobPayload::HarvestApi {
+            mode: ImportMode::Commit,
+            sync: SyncScope::Full,
+        },
+        "invoices-off",
+        crate::config::JobPolicy { max_attempts: 5 },
+    )
+    .await
+    .unwrap();
+    let server = Server::start_with_company(json!({"invoice_feature": false}), |url| {
+        if url.path().ends_with("/invoices") {
+            return Response {
+                status: 403,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        fixture_page(url, FirstEntry::Valid)
+    });
+    let (lease, stop) = jobs::claim_lease_for_test(&pool).await;
+    jobs::run_claimed(&pool, &lease, stop, async {
+        let report = run_api_import_with_http(
+            &pool,
+            org,
+            "USD",
+            &config(),
+            ImportMode::Commit,
+            SyncScope::Full,
+            ApiHttp::local(server.base.clone()),
+            Some(&lease),
+        )
+        .await?;
+        job_report(&report)
+    })
+    .await
+    .unwrap();
+    let job = jobs::status(&pool, org, id).await.unwrap().unwrap();
+    assert_eq!(job.status, "succeeded", "{:?}", job.last_error);
+    let report: ImportReport = serde_json::from_value(job.report.unwrap()).unwrap();
+    assert!(report.invoices_off);
+    assert_eq!(report.summary.time_entries.created, 2);
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn failed_api_commit_publishes_its_last_confirmed_page_report(pool: PgPool) {
     failed_api_report(pool, ImportMode::Commit).await;

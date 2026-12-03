@@ -1496,3 +1496,35 @@ async fn an_inline_run_refused_a_collection_names_it(pool: PgPool) {
         assert_eq!(named, Some(refused), "{result:?}");
     }
 }
+
+/// An account with its invoices feature off answers 403 to `/invoices`
+/// whoever asks: the run reads no invoices and says so.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_inline_run_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
+    use super::super::api_source::http::test_server::{Response, Server};
+    let org = setup(&pool).await;
+    let server = Server::start_with_company(json!({"invoice_feature": false}), |url| {
+        if url.path().ends_with("/invoices") {
+            return Response {
+                status: 403,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        fixture_page(url, FirstEntry::Valid)
+    });
+    let report = run_api_import_with_http(
+        &pool,
+        org,
+        "USD",
+        &config(),
+        ImportMode::Commit,
+        SyncScope::Full,
+        super::super::api_source::http::ApiHttp::local(server.base.clone()),
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(report.invoices_off);
+    assert_eq!(report.summary.time_entries.created, 2);
+}

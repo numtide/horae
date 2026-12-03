@@ -244,6 +244,11 @@ fn Facts(mirror: MirrorStatus) -> Element {
                     p { class: "text-sm m-0", "data-testid": "mirror-last-pass",
                         {tr.harvest_mirror_last_pass_summary(took, started, outcome)}
                     }
+                    if pass.report.as_ref().is_some_and(|report| report.invoices_off) {
+                        p { class: "text-sm text-secondary m-0", "data-testid": "mirror-invoices-off",
+                            {tr.harvest_invoices_off()}
+                        }
+                    }
                     if let Some(report) = pass.report {
                         div { class: "table-wrap",
                             table { class: "table table-compact",

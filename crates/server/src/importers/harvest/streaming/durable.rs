@@ -40,6 +40,9 @@ pub(in crate::importers::harvest) struct Request {
     /// every attempt; a resumed report keeps it once set).
     #[serde(default)]
     pub limited_access: bool,
+    /// The account's invoices feature is off (checked again on every attempt).
+    #[serde(default)]
+    pub invoices_off: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -198,7 +201,7 @@ pub(in crate::importers::harvest) async fn run(
     http: ApiHttp,
     lease: &JobLease,
 ) -> anyhow::Result<ImportReport> {
-    let limited_access = request.limited_access;
+    let (limited_access, invoices_off) = (request.limited_access, request.invoices_off);
     let loaded = async {
         lease.check_organization(org_id)?;
         if let Some(saved) = lease.load_checkpoint(&mut connection).await? {
@@ -257,6 +260,7 @@ pub(in crate::importers::harvest) async fn run(
         }
     };
     checkpoint.report.limited_access |= limited_access;
+    checkpoint.report.invoices_off = invoices_off;
     let download = checkpoint.download.clone();
     let account = checkpoint.request.account_id.clone();
     let voided = match super::super::invoices::voided_versions(&mut connection, org_id).await {
@@ -277,7 +281,17 @@ pub(in crate::importers::harvest) async fn run(
         connection,
         org_id,
         Settings::Durable(Box::new(checkpoint)),
-        move |pages| fetch(http, &access, &account, window, download, pages),
+        move |pages| {
+            fetch(
+                http,
+                &access,
+                &account,
+                window,
+                download,
+                invoices_off,
+                pages,
+            )
+        },
         Some(lease),
     )
     .await
@@ -289,6 +303,7 @@ fn fetch(
     account: &str,
     mut window: EntryWindow,
     mut download: Download,
+    invoices_off: bool,
     pages: &mpsc::Sender<Page>,
 ) -> anyhow::Result<()> {
     loop {
@@ -335,6 +350,7 @@ fn fetch(
                 pages,
                 Rows::UserAssignments,
             )?,
+            Collection::Invoices if invoices_off => {}
             Collection::Invoices => {
                 fetch_pages(&mut http, (access, account), &mut download, pages, |page| {
                     window.see(&page);

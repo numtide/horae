@@ -243,6 +243,11 @@ fn LatestRun(run: ParityRunSummary) -> Element {
                     }
                 }
                 Counts { run: run.clone() }
+                if run.counts.get("invoices").is_some_and(|counts| counts.not_applicable) {
+                    p { class: "text-sm text-secondary m-0", "data-testid": "parity-invoices-off",
+                        {tr.harvest_invoices_off()}
+                    }
+                }
                 p { class: "text-sm text-secondary m-0",
                     {tr.harvest_parity_rounding(run.harvest_rounding.clone(), run.horae_rounding.clone())}
                 }
@@ -306,7 +311,7 @@ fn Counts(run: ParityRunSummary) -> Element {
                     }
                 }
                 tbody {
-                    for (layer, counts) in run.counts.iter() {
+                    for (layer, counts) in run.counts.iter().filter(|(_, counts)| !counts.not_applicable) {
                         tr { key: "{layer}",
                             th { scope: "row", class: "font-normal", {layer_name(tr, layer)} }
                             td { class: "text-right text-mono", "{counts.equal}" }

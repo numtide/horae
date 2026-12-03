@@ -122,6 +122,13 @@ authority stay active. A pass whose connection is not a Harvest administrator st
 its report and the status say `limited_access`. The import lock stays, so a pass and a manual
 import can never run together.
 
+*Update 2026-12-03:* Harvest answers 403 to `/invoices` whoever asks when the account's invoices
+feature is off. An import run, a pass and a parity run read `/v2/company` first; with
+`invoice_feature` false they read no invoices, link no entries to Harvest invoices, and say so
+(`invoices_off` on the import and pass reports, a `not_applicable` invoices layer in parity). The
+pass still stores its invoice mark, since parity's snapshot is the oldest mark. With the feature
+on, a 403 stays `invoices_forbidden`.
+
 *Update 2026-12-01:* the import now brings how each project bills
 (`importers/harvest/billing.rs`, shared with the mirror). `bill_by` becomes the project's rate mode
 (`Project` → `project` with `hourly_rate` as the project rate, `Tasks` → `task`, `People` → `person`,

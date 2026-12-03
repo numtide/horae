@@ -270,19 +270,23 @@ async fn in_session(
         connection.access_token = refreshed.access_token;
     }
     // A manager sees only some assignments, with no 403 for the rest: the
-    // pass goes on and its report says so.
+    // pass goes on and its report says so. So does an account with its
+    // invoices feature off, whose `/invoices` answers 403 to everyone.
     let (access, account) = (
         connection.access_token.clone(),
         connection.account_id.clone(),
     );
-    let (http, roles) = tokio::task::spawn_blocking(move || {
+    let (http, facts) = tokio::task::spawn_blocking(move || {
         let mut http = http;
-        let roles = http.access_roles(&access, &account);
-        (http, roles)
+        let facts = http.access_roles(&access, &account).and_then(|roles| {
+            let company = http.company(&access, &account, || false)?;
+            Ok((super::limited(&roles), !company.invoice_feature))
+        });
+        (http, facts)
     })
     .await
     .map_err(|e| anyhow::anyhow!("Harvest HTTP task failed: {e}"))?;
-    report.limited_access = super::limited(&roles?);
+    (report.limited_access, report.invoices_off) = facts?;
     let currency = sqlx::query_scalar!(
         "SELECT default_currency FROM organizations WHERE id = $1",
         org_id
@@ -653,6 +657,15 @@ impl<'c> Pass<'c> {
         let started = Utc::now();
         self.seed_cache().await?;
         let mut counts = MirrorEntityCounts::new(entity);
+        if self.report.invoices_off {
+            // Nothing to read, but the mark still moves: parity's snapshot
+            // is the oldest mark.
+            self.finish_step(counts, started).await?;
+            return Ok(EntryRead {
+                in_full: false,
+                invoice_mark: None,
+            });
+        }
         let mut fetch = self
             .harvest
             .fetch::<ApiInvoice>("invoices", self.since(entity))?;
