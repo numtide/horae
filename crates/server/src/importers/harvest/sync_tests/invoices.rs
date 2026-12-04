@@ -256,13 +256,12 @@ async fn a_commit_imports_invoices_and_links_the_time_they_billed(pool: PgPool) 
                 report.summary.invoices.created,
                 report.summary.invoices.errored
             ),
-            (3, 2)
+            (4, 2)
         );
-        assert_eq!(report.invoices_skipped_drafts, 1);
         assert_eq!(
             report.summary.links,
             LinkCounts {
-                linked: 3,
+                linked: 4,
                 unlinked: 0,
                 billed_without_invoice: 3,
                 conflicts: 0
@@ -305,7 +304,7 @@ async fn a_commit_imports_invoices_and_links_the_time_they_billed(pool: PgPool) 
             (10, billed("1001")),
             (11, billed("1002")),
             (12, billed("1003")),
-            (13, open.clone()),
+            (13, billed("1004")),
             (14, without.clone()),
             (15, without.clone()),
             (16, without),
@@ -389,7 +388,8 @@ async fn a_commit_imports_invoices_and_links_the_time_they_billed(pool: PgPool) 
         [
             ("1001", InvoiceStatus::Sent),
             ("1002", InvoiceStatus::Paid),
-            ("1003", InvoiceStatus::Closed)
+            ("1003", InvoiceStatus::Closed),
+            ("1004", InvoiceStatus::Draft)
         ]
     );
     let events = sqlx::query_scalar!(
@@ -500,7 +500,7 @@ async fn an_unchanged_rerun_skips_every_invoice_and_writes_nothing(pool: PgPool)
         ),
         (0, 0)
     );
-    assert_eq!(again.summary.invoices.skipped, 3);
+    assert_eq!(again.summary.invoices.skipped, 4);
     assert_eq!(again.summary.links, LinkCounts::default());
     assert_eq!(snapshot(&pool, org).await, first);
 }
@@ -543,7 +543,7 @@ async fn entries_imported_before_invoices_are_linked_by_a_full_scan(pool: PgPool
         .await
         .unwrap();
     assert_eq!(report.summary.time_entries.skipped, 8);
-    assert_eq!(report.summary.links.linked, 3);
+    assert_eq!(report.summary.links.linked, 4);
     // 104 is no longer listed, 105 does not add up, 999 never was.
     assert_eq!(report.summary.links.billed_without_invoice, 3);
     // The invoice error holds the watermarks back (Q10), and the report says so.
@@ -657,7 +657,7 @@ async fn reimports_follow_harvest_and_keep_what_horae_billed(pool: PgPool) {
 
     // In Harvest: 1001 is paid; a new invoice bills 17; 12 is no longer
     // billed (its invoice was deleted). In Horae: 1002 was voided, which
-    // reopened 11, and 13 (on a Harvest draft) went on a Horae invoice.
+    // reopened 11, and 13 was moved from the draft 1004 to a Horae invoice.
     let mut next = source.clone();
     next.invoices[0].state = "paid".into();
     next.invoices[0].due_amount = "0".parse().unwrap();
@@ -722,7 +722,7 @@ async fn reimports_follow_harvest_and_keep_what_horae_billed(pool: PgPool) {
             report.summary.invoices.updated,
             report.summary.invoices.skipped
         ),
-        (1, 1, 1)
+        (1, 1, 2)
     );
     assert_eq!(report.invoices_no_longer_listed, 1);
     assert_eq!(
@@ -775,6 +775,7 @@ async fn reimports_follow_harvest_and_keep_what_horae_billed(pool: PgPool) {
             ("1001", InvoiceStatus::Paid, 0),
             ("1002", InvoiceStatus::Void, 0),
             ("1003", InvoiceStatus::Closed, 5000),
+            ("1004", InvoiceStatus::Draft, 7000),
             ("1007", InvoiceStatus::Sent, 2000),
         ]
     );
@@ -881,15 +882,182 @@ async fn provenance_current(pool: &PgPool, org: Uuid, harvest_id: i64) -> bool {
     .unwrap()
 }
 
-/// An imported invoice Harvest turns back into a draft reopens its time even
-/// when the run does not read the entries (review M-C).
+/// One Harvest draft, 1001, whose single line someone edited by hand: it
+/// bills 8 hours at 70.00 where its one entry, 10, holds 1.25 hours.
+fn draft_data() -> HarvestData {
+    let mut data = valid_data();
+    let mut draft = invoice(100, "1001", "draft", &["560.00"], "560.00", "560.00");
+    draft["line_items"][0]["quantity"] = num("8.0");
+    draft["line_items"][0]["unit_price"] = num("70.00");
+    data.invoices = serde_json::from_value(json!([draft])).unwrap();
+    let mut billed = entry(10, 10, Some(100));
+    billed["billable"] = json!(true);
+    data.time_entries = serde_json::from_value(json!([billed])).unwrap();
+    data
+}
+
+/// The minutes Uninvoiced offers for billing, over every client.
+async fn uninvoiced_minutes(pool: &PgPool, org: Uuid) -> i64 {
+    let mut read = crate::ops::begin_read(pool, crate::ops::Caller::session(org, org))
+        .await
+        .unwrap();
+    let clients = crate::ops::invoices::uninvoiced::list(&mut read.tx, &read.actor).await;
+    let clients = read.finish(clients).await.unwrap();
+    clients.iter().map(|client| client.unbilled_minutes).sum()
+}
+
+async fn invoice_id(pool: &PgPool, org: Uuid, number: &str) -> Uuid {
+    sqlx::query_scalar!(
+        "SELECT id FROM invoices WHERE org_id = $1 AND number = $2",
+        org,
+        number,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A Harvest draft is imported as a Horae draft with Harvest's lines, not
+/// lines made from its time, and bills its time: Uninvoiced no longer offers
+/// it. Issued in Harvest, the same invoice is sent and keeps its time.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn an_invoice_back_to_draft_reopens_its_time(pool: PgPool) {
+async fn a_draft_bills_its_time_and_is_sent_once_harvest_issues_it(pool: PgPool) {
+    let org = setup(&pool).await;
+    let source = draft_data();
+    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
+        .await
+        .unwrap();
+    assert_eq!(report.error_count(), 0, "{:?}", report.row_errors);
+    assert_eq!(
+        (report.summary.invoices.created, report.summary.links.linked),
+        (1, 1)
+    );
+    assert_eq!(
+        invoice_status(&pool, org, "1001").await,
+        InvoiceStatus::Draft
+    );
+    let line = sqlx::query!(
+        r#"SELECT l.quantity::text AS "quantity!", l.unit_price::text AS "unit_price!",
+                  l.amount_cents, i.total_cents
+           FROM harvest_invoice_lines l JOIN invoices i ON i.id = l.invoice_id
+           WHERE i.org_id = $1"#,
+        org,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        (
+            line.quantity.as_str(),
+            line.unit_price.as_str(),
+            line.amount_cents,
+            line.total_cents
+        ),
+        ("8.0", "70.00", 56_000, 56_000)
+    );
+    let on_draft = (10, EntryState::Invoiced, Some("1001".to_owned()), Some(75));
+    assert_eq!(billing(&pool, org).await, std::slice::from_ref(&on_draft));
+    assert_eq!(uninvoiced_minutes(&pool, org).await, 0);
+
+    let draft = invoice_id(&pool, org, "1001").await;
+    let mut issued = source.clone();
+    issued.invoices[0].state = "open".into();
+    issued.invoices[0].updated_at = day(5);
+    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &issued, day(6))
+        .await
+        .unwrap();
+    assert_eq!(
+        (
+            report.summary.invoices.created,
+            report.summary.invoices.updated
+        ),
+        (0, 1)
+    );
+    assert_eq!(report.summary.links, LinkCounts::default());
+    assert_eq!(invoice_id(&pool, org, "1001").await, draft);
+    assert_eq!(
+        invoice_status(&pool, org, "1001").await,
+        InvoiceStatus::Sent
+    );
+    assert_eq!(billing(&pool, org).await, [on_draft]);
+}
+
+/// A draft deleted in Harvest is removed as soon as Harvest no longer lists
+/// it, and its time reopens, even when the run reads none of its entries
+/// (Harvest may not move their versions).
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_deleted_draft_is_removed_and_reopens_its_time(pool: PgPool) {
+    let org = setup(&pool).await;
+    let source = draft_data();
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
+        .await
+        .unwrap();
+
+    let mut deleted = source.clone();
+    deleted.invoices.clear();
+    deleted.time_entries.clear();
+    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &deleted, day(6))
+        .await
+        .unwrap();
+    assert_eq!(report.drafts_removed, ["1001"]);
+    assert_eq!(report.summary.links.unlinked, 1);
+    assert_eq!(report.invoices_no_longer_listed, 0);
+    assert_eq!(
+        billing(&pool, org).await,
+        [(10, EntryState::Open, None, None)]
+    );
+    assert!(provenance_current(&pool, org, 10).await);
+    assert_eq!(
+        sqlx::query_scalar!("SELECT count(*) FROM invoices WHERE org_id = $1", org)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        Some(0)
+    );
+    assert_eq!(uninvoiced_minutes(&pool, org).await, 75);
+}
+
+/// An issued invoice Harvest no longer lists is left as it is, its time
+/// still billed, and reported (FR-014).
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_issued_invoice_no_longer_listed_is_kept_and_reported(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut source = draft_data();
+    source.invoices[0].state = "open".into();
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
+        .await
+        .unwrap();
+
+    let mut missing = source.clone();
+    missing.invoices.clear();
+    missing.time_entries.clear();
+    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &missing, day(6))
+        .await
+        .unwrap();
+    assert!(report.drafts_removed.is_empty());
+    assert_eq!(report.invoices_no_longer_listed, 1);
+    assert_eq!(report.summary.links, LinkCounts::default());
+    assert_eq!(
+        invoice_status(&pool, org, "1001").await,
+        InvoiceStatus::Sent
+    );
+    assert_eq!(
+        billing(&pool, org).await,
+        [(10, EntryState::Invoiced, Some("1001".to_owned()), Some(75))]
+    );
+}
+
+/// An imported invoice Harvest turns back into a draft stays the same
+/// invoice, now a draft, and keeps its time; issued again, it is sent.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_invoice_back_to_draft_keeps_its_time(pool: PgPool) {
     let org = setup(&pool).await;
     let source = fixture();
     apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
         .await
         .unwrap();
+    let linked = billing(&pool, org).await;
+    let id = invoice_id(&pool, org, "1001").await;
 
     let mut next = source.clone();
     next.invoices[0].state = "draft".into();
@@ -898,75 +1066,27 @@ async fn an_invoice_back_to_draft_reopens_its_time(pool: PgPool) {
     let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &next, day(6))
         .await
         .unwrap();
-    assert_eq!(report.summary.links.unlinked, 1);
-    assert_eq!(report.invoices_voided_drafts, 1);
-    assert_eq!(report.invoices_skipped_drafts, 1);
-    let ten = billing(&pool, org)
-        .await
-        .into_iter()
-        .find(|(id, ..)| *id == 10);
-    assert_eq!(ten, Some((10, EntryState::Open, None, None)));
-    assert!(provenance_current(&pool, org, 10).await);
+    assert_eq!(report.summary.invoices.updated, 1);
+    assert_eq!(report.summary.links, LinkCounts::default());
+    assert_eq!(invoice_id(&pool, org, "1001").await, id);
     assert_eq!(
         invoice_status(&pool, org, "1001").await,
-        InvoiceStatus::Void
+        InvoiceStatus::Draft
     );
-    // The draft's version is kept, so only a later change in Harvest has
-    // the next run read every entry again.
-    let mut conn = pool.acquire().await.unwrap();
-    let voided = super::super::invoices::voided_versions(&mut conn, org)
-        .await
-        .unwrap();
-    assert_eq!(voided, [(100, day(5))]);
+    assert_eq!(billing(&pool, org).await, linked);
 
-    // A full read of the same entries finds nothing left to do.
-    let mut full = source.clone();
-    full.invoices[0].state = "draft".into();
-    full.invoices[0].updated_at = day(5);
-    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &full, day(7))
-        .await
-        .unwrap();
-    assert_eq!(report.summary.links.unlinked, 0);
-    assert_eq!(report.invoices_voided_drafts, 0);
-    assert_eq!(report.invoices_skipped_drafts, 2);
-    assert!(
-        report
-            .row_errors
-            .iter()
-            .all(|error| !error.reason.contains("changed in Horae")),
-        "{:?}",
-        report.row_errors
-    );
-    assert_eq!(
-        invoice_status(&pool, org, "1001").await,
-        InvoiceStatus::Void
-    );
-
-    // Issued again, it comes back as a changed invoice and bills its time.
     let mut issued = source.clone();
-    issued.invoices[0].updated_at = day(8);
-    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &issued, day(9))
+    issued.invoices[0].updated_at = day(7);
+    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &issued, day(8))
         .await
         .unwrap();
     assert_eq!(report.summary.invoices.updated, 1);
+    assert_eq!(report.summary.links, LinkCounts::default());
     assert_eq!(
         invoice_status(&pool, org, "1001").await,
         InvoiceStatus::Sent
     );
-    let linked = billing(&pool, org).await;
-    assert!(linked.iter().any(|(id, state, number, _)| {
-        *id == 10 && *state == EntryState::Invoiced && number.as_deref() == Some("1001")
-    }));
-    let report = apply_api_data(&pool, org, "USD", ImportMode::Commit, &issued, day(10))
-        .await
-        .unwrap();
-    assert_eq!(report.summary.invoices.updated, 0);
-    assert_eq!(report.summary.links.unlinked, 0);
     assert_eq!(billing(&pool, org).await, linked);
-    assert_eq!(
-        invoice_status(&pool, org, "1001").await,
-        InvoiceStatus::Sent
-    );
 }
 
 async fn invoice_status(pool: &PgPool, org: Uuid, number: &str) -> InvoiceStatus {
@@ -1358,12 +1478,13 @@ async fn billed_on(pool: &PgPool, org: Uuid, entry: i64) -> (EntryState, Option<
     (state, number)
 }
 
-/// Q13 and Q14 on the job path, which production runs: a draft voids its
-/// invoice; the job that brings it back stops before its entries, and the
-/// next job still reads them all and bills them again (review 3, M1); then a
-/// deleted invoice gives its number to a new one.
+/// Drafts and Q13 on the job path, which production runs: a draft bills its
+/// time; an invoice voided in Horae comes back when Harvest changes it, the
+/// job that brings it back stops before its entries, and the next job still
+/// reads them all and bills them again (review 3, M1); then a deleted
+/// invoice gives its number to a new one.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn jobs_void_drafts_bring_them_back_and_free_deleted_numbers(pool: PgPool) {
+async fn jobs_import_drafts_bring_voids_back_and_free_deleted_numbers(pool: PgPool) {
     let org = setup(&pool).await;
     // The newest entry sets the incremental mark, so entries 10 and 11 are read
     // only by a full read or once Harvest moves them.
@@ -1372,7 +1493,7 @@ async fn jobs_void_drafts_bring_them_back_and_free_deleted_numbers(pool: PgPool)
     let account = std::sync::Arc::new(std::sync::Mutex::new(Account {
         invoices: vec![
             invoice(100, "1001", "open", &["300.00"], "300.00", "300.00"),
-            invoice(101, "1002", "open", &["50.00"], "50.00", "50.00"),
+            invoice(101, "1002", "draft", &["50.00"], "50.00", "50.00"),
         ],
         entries: vec![entry(10, 10, Some(100)), entry(11, 11, Some(101)), newest],
         entries_fail: false,
@@ -1385,28 +1506,33 @@ async fn jobs_void_drafts_bring_them_back_and_free_deleted_numbers(pool: PgPool)
         billed_on(&pool, org, 10).await,
         (EntryState::Invoiced, Some("1001".into()))
     );
+    assert_eq!(
+        billed_on(&pool, org, 11).await,
+        (EntryState::Invoiced, Some("1002".into()))
+    );
+    assert_eq!(
+        invoice_status(&pool, org, "1002").await,
+        InvoiceStatus::Draft
+    );
 
-    // Back to draft: voided, its time reopened without reading the entry.
-    {
-        let mut account = account.lock().unwrap();
-        account.invoices[0]["state"] = json!("draft");
-        account.invoices[0]["updated_at"] = json!(day(5));
-    }
-    let report = job(&pool, org, &server, SyncScope::Incremental)
+    // Voided in Horae, which reopens its time.
+    let voided = invoice_id(&pool, org, "1001").await;
+    sqlx::query!("UPDATE invoices SET status = 'void' WHERE id = $1", voided)
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(report.invoices_voided_drafts, 1);
-    assert_eq!(report.invoice_scan, Some(EntryScan::Incremental));
-    assert_eq!(
-        invoice_status(&pool, org, "1001").await,
-        InvoiceStatus::Void
-    );
-    assert_eq!(billed_on(&pool, org, 10).await, (EntryState::Open, None));
+    sqlx::query!(
+        "UPDATE time_entries SET invoice_id = NULL, state = 'open', rounded_minutes = NULL
+          WHERE invoice_id = $1",
+        voided
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
 
-    // Issued again, and the job stops before its entries.
+    // Changed in Harvest, and the job stops before its entries.
     {
         let mut account = account.lock().unwrap();
-        account.invoices[0]["state"] = json!("open");
         account.invoices[0]["updated_at"] = json!(day(6));
         account.entries_fail = true;
     }

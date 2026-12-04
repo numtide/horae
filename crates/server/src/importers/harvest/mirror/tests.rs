@@ -27,6 +27,8 @@ struct Harvest {
     totals: HashMap<String, u64>,
     /// The `Date` header of every response.
     date: Option<String>,
+    /// Records per page, following `links.next`; one page when unset.
+    page_size: Option<usize>,
 }
 
 type Shared = Arc<Mutex<Harvest>>;
@@ -82,8 +84,32 @@ fn answer(harvest: &Shared, url: &openidconnect::url::Url) -> Response {
         })
         .cloned()
         .collect();
+    let (records, next) = match harvest.page_size {
+        Some(size) => {
+            let number: usize = url
+                .query_pairs()
+                .find(|(key, _)| key == "page")
+                .map_or(1, |(_, value)| value.parse().unwrap());
+            let next = (records.len() > number * size).then(|| {
+                let kept: Vec<_> = url
+                    .query_pairs()
+                    .filter(|(key, _)| key != "page")
+                    .map(|(key, value)| (key.into_owned(), value.into_owned()))
+                    .collect();
+                let mut next = url.clone();
+                next.query_pairs_mut()
+                    .clear()
+                    .extend_pairs(kept)
+                    .append_pair("page", &(number + 1).to_string());
+                next.to_string()
+            });
+            let page = records.into_iter().skip((number - 1) * size).take(size);
+            (page.collect::<Vec<_>>(), next)
+        }
+        None => (records, None),
+    };
     let total = harvest.totals.get(&collection).copied();
-    let mut page = json!({ collection: records, "links": {"next": null} });
+    let mut page = json!({ collection: records, "links": {"next": next} });
     if let Some(total) = total {
         page["total_entries"] = total.into();
     }
@@ -674,6 +700,199 @@ async fn an_entry_moved_on_an_unchanged_invoice_keeps_its_link(pool: PgPool) {
     assert_eq!(
         entry_invoice(&pool, &org).await,
         ("invoiced".into(), Some("1001".into()))
+    );
+}
+
+/// An entry Harvest edits on an older draft the pass does not re-read stays
+/// on the imported Horae draft, not billed without an invoice.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_entry_edited_on_an_unchanged_draft_stays_on_it(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", json!({"id":50,"client":{"id":1},"number":"1001","amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
+        harvest.put("time_entries", billed_entry("kickoff", &old));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    edit_entry(&harvest, 50);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::Invoice).updated, 0);
+    let (notes, minutes, _, state, number) = stored_entry(&pool, &org).await;
+    assert_eq!(
+        (notes, minutes, state, number),
+        (
+            Some("kickoff call".into()),
+            96,
+            "invoiced".into(),
+            Some("1001".into())
+        )
+    );
+    let status = sqlx::query_scalar!(
+        "SELECT status::text FROM invoices WHERE org_id = $1 AND number = '1001'",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(status.as_deref(), Some("draft"));
+}
+
+/// A pass lists every invoice over all of Harvest's pages. A draft Harvest
+/// deleted is removed and its time reopened, though its entry's version did
+/// not move; a draft on a later page stays.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_removes_a_deleted_draft_from_a_listing_over_pages(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    let draft = |id: i64, number: &str| {
+        json!({"id":id,"client":{"id":1},"number":number,"amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":id * 10,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]})
+    };
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.page_size = Some(1);
+        harvest.put("invoices", draft(50, "1001"));
+        harvest.put("invoices", draft(51, "1002"));
+        harvest.put("invoices", draft(52, "1003"));
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"billable":true,"is_billed":true,"invoice":{"id":51},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":old}));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1002".into()))
+    );
+
+    harvest
+        .lock()
+        .unwrap()
+        .records
+        .get_mut("invoices")
+        .unwrap()
+        .retain(|invoice| invoice["id"] != 51);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(report.drafts_removed, ["1002"]);
+    assert_eq!(entry_invoice(&pool, &org).await, ("open".into(), None));
+    let numbers = sqlx::query_scalar!(
+        "SELECT number FROM invoices WHERE org_id = $1 ORDER BY number",
+        org.id
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(numbers, ["1001", "1003"]);
+}
+
+/// Harvest lists a manager only the invoices that manager may see, so a
+/// draft missing from that listing may still exist: it stays, its time stays
+/// billed, and the pass says drafts were not checked.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_manager_s_listing_removes_no_draft(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", json!({"id":51,"client":{"id":1},"number":"1002","amount":150.0,"due_amount":150.0,
+            "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":510,"kind":"Service","description":"Design","quantity":1.5,"unit_price":100,"amount":150.0,"project":{"id":2}}]}));
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"billable":true,"is_billed":true,"invoice":{"id":51},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":100,"updated_at":old}));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1002".into()))
+    );
+
+    // The same account, connected as a manager who cannot see the draft.
+    harvest
+        .lock()
+        .unwrap()
+        .records
+        .get_mut("invoices")
+        .unwrap()
+        .clear();
+    let manager = serve_as(harvest.clone(), &["manager"]);
+    let report = pass(&pool, &org, &manager, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert!(report.limited_access);
+    assert!(report.drafts_unchecked);
+    assert!(report.drafts_removed.is_empty());
+    assert_eq!(
+        entry_invoice(&pool, &org).await,
+        ("invoiced".into(), Some("1002".into()))
+    );
+}
+
+/// A Harvest draft comes in as a read-only draft that bills its time, and
+/// the pass after Harvest issues it sends the same invoice.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_imports_a_draft_and_sends_it_once_harvest_does(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let now = at(Utc::now());
+    let draft = json!({"id":50,"client":{"id":1},"number":"1001","amount":180.0,"due_amount":180.0,
+        "currency":"USD","state":"draft","issue_date":"2026-11-03","updated_at":now,
+        "line_items":[{"id":1,"kind":"Service","description":"Design","quantity":1.5,"unit_price":120,"amount":180.0,"project":{"id":2}}]});
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", draft.clone());
+        harvest.put("time_entries", json!({"id":10,"spent_date":"2026-11-02","hours":1.5,"billable":true,"is_billed":true,"invoice":{"id":50},"client":{"id":1},"project":{"id":2},"task":{"id":3},"user":{"id":4},"billable_rate":120,"updated_at":now}));
+    }
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::Invoice).created, 1);
+    let stored = || async {
+        sqlx::query!(
+            r#"SELECT i.id, i.status::text AS "status!", te.state::text AS "state!"
+                 FROM time_entries te JOIN invoices i ON i.id = te.invoice_id
+                WHERE te.org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .map(|row| (row.id, row.status, row.state))
+        .unwrap()
+    };
+    let (id, status, state) = stored().await;
+    assert_eq!((status.as_str(), state.as_str()), ("draft", "invoiced"));
+
+    let mut write = crate::ops::begin(&pool, crate::ops::Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    let refused = crate::ops::invoices::set_status(
+        &mut write.tx,
+        &write.actor,
+        id,
+        horae_core::types::InvoiceStatus::Void,
+    )
+    .await;
+    assert!(refused.is_err(), "the mirror keeps the draft read only");
+    drop(write);
+
+    let mut issued = draft;
+    issued["state"] = json!("open");
+    issued["updated_at"] = json!(at(Utc::now() + Duration::minutes(1)));
+    harvest.lock().unwrap().put("invoices", issued);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(counts(&report, MirrorEntity::Invoice).updated, 1);
+    assert_eq!(
+        stored().await,
+        (id, "sent".to_owned(), "invoiced".to_owned())
     );
 }
 

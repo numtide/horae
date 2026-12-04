@@ -36,10 +36,10 @@ pub(super) fn BillingTable(report: ImportReport) -> Element {
     let full_scan =
         report.invoice_scan == Some(EntryScan::Full) && report.source == SourceKind::HarvestApi;
     let held = report.watermarks_held();
-    let notes = report.invoices_skipped_drafts > 0
-        || report.invoices_no_longer_listed > 0
-        || report.invoices_voided_drafts > 0
+    let notes = report.invoices_no_longer_listed > 0
         || !report.invoices_removed.is_empty()
+        || !report.drafts_removed.is_empty()
+        || report.drafts_unchecked
         || !report.link_conflicts.is_empty();
     rsx! {
         Card { title, id: "billing-title", flush: true, class: "mt-6",
@@ -72,25 +72,23 @@ pub(super) fn BillingTable(report: ImportReport) -> Element {
             }
             if notes {
                 div { class: "px-6 py-4 border-t flex flex-col gap-4",
-                    if report.invoices_skipped_drafts > 0 {
-                        p { class: "text-sm text-secondary",
-                            {tr.harvest_billing_drafts(report.invoices_skipped_drafts as i64)}
-                        }
-                    }
                     if report.invoices_no_longer_listed > 0 {
                         p { class: "text-sm text-secondary",
                             {tr.harvest_billing_no_longer_listed(report.invoices_no_longer_listed as i64)}
-                        }
-                    }
-                    if report.invoices_voided_drafts > 0 {
-                        p { class: "text-sm text-secondary",
-                            {tr.harvest_billing_voided_drafts(report.invoices_voided_drafts as i64)}
                         }
                     }
                     if !report.invoices_removed.is_empty() {
                         p { class: "text-sm text-secondary",
                             {tr.harvest_billing_removed(report.invoices_removed.len() as i64, report.invoices_removed.join(", "))}
                         }
+                    }
+                    if !report.drafts_removed.is_empty() {
+                        p { class: "text-sm text-secondary",
+                            {tr.harvest_drafts_removed(report.drafts_removed.len() as i64, report.drafts_removed.join(", "))}
+                        }
+                    }
+                    if report.drafts_unchecked {
+                        p { class: "text-sm text-secondary", {tr.harvest_drafts_unchecked()} }
                     }
                     if !report.link_conflicts.is_empty() {
                         ul { class: "data-list text-sm",
