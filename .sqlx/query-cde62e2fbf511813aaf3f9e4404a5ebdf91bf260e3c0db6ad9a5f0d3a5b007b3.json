@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM assignments a USING harvest_import_map m\n          WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'\n            AND m.harvest_import_id = 7 AND a.project_id = m.horae_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cde62e2fbf511813aaf3f9e4404a5ebdf91bf260e3c0db6ad9a5f0d3a5b007b3"
+}
