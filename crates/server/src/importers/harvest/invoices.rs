@@ -138,6 +138,7 @@ pub(super) async fn apply_batch(
             report.drafts_unchecked = true;
         } else if !cache.invoices_off {
             remove_unlisted_drafts(tx, org_id, listed, report).await?;
+            mark_unlisted(tx, org_id, listed).await?;
         }
         report.invoices_no_longer_listed = no_longer_listed(tx, org_id, listed).await?;
     }
@@ -341,12 +342,12 @@ async fn no_longer_listed(
 /// Marks the imported invoices a complete listing no longer names, and
 /// clears the mark of those it names again. A marked invoice stays as it is
 /// (FR-014) but no longer counts toward a fee's balance (D-025).
-pub(super) async fn mark_unlisted(
+async fn mark_unlisted(
     conn: &mut PgConnection,
     org_id: Uuid,
-    data: &HarvestData,
+    listed: &HashSet<i64>,
 ) -> sqlx::Result<()> {
-    let listed: Vec<i64> = data.invoices.iter().map(|invoice| invoice.id).collect();
+    let listed: Vec<i64> = listed.iter().copied().collect();
     sqlx::query!(
         "UPDATE harvest_invoices SET unlisted = NOT (harvest_invoice_id = ANY($2))
           WHERE org_id = $1 AND unlisted <> NOT (harvest_invoice_id = ANY($2))",

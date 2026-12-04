@@ -2068,6 +2068,67 @@ async fn a_project_follows_harvest_fixed_fee(pool: PgPool) {
     assert_eq!(billing(&pool, &org).await.3, 15_000);
 }
 
+/// An issued invoice a pass no longer lists was deleted in Harvest: it stays
+/// imported but no longer counts toward the project's fee, and counts again
+/// once Harvest lists it again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_pass_stops_counting_a_deleted_invoice_toward_the_fee(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    let paid = |id: i64, number: &str, amount: f64| {
+        json!({"id":id,"client":{"id":1},"number":number,"amount":amount,"due_amount":0,
+            "currency":"USD","state":"paid","issue_date":"2026-11-03","paid_date":"2026-11-04",
+            "updated_at":old,
+            "line_items":[{"id":id * 10,"kind":"Service","description":"Fee","quantity":1,"unit_price":amount,"amount":amount,"project":{"id":2}}]})
+    };
+    let invoices = [paid(51, "1001", 300.0), paid(52, "1002", 100.0)];
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"bill_by":"Tasks","is_fixed_fee":true,"fee":1000,"updated_at":old}));
+        for invoice in &invoices {
+            harvest.put("invoices", invoice.clone());
+        }
+    }
+    let invoiced = || async {
+        sqlx::query_scalar!(
+            r#"SELECT harvest_invoiced_cents(id) AS "cents!" FROM projects WHERE org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(invoiced().await, 40_000);
+
+    harvest
+        .lock()
+        .unwrap()
+        .records
+        .get_mut("invoices")
+        .unwrap()
+        .retain(|invoice| invoice["id"] != 51);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(invoiced().await, 10_000);
+    let kept = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM invoices WHERE org_id = $1"#,
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(kept, 2);
+
+    harvest.lock().unwrap().put("invoices", invoices[0].clone());
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(invoiced().await, 40_000);
+}
+
 /// On a project billed by person, an assignment that uses the default rates
 /// carries the person's rate, and follows it when only the person changes.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
