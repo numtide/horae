@@ -32,7 +32,7 @@ mod replay;
 mod tests;
 mod upstream;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Duration, Utc};
 use horae_core::importers::harvest::types::{EntityType, ImportMode, SourceKind};
@@ -341,6 +341,9 @@ struct Fetch<T> {
 /// How far Harvest's clock may be from Horae's before marks stop moving: the
 /// margin covers less than its 5 minutes beyond it (research R-2).
 const MAX_SKEW_SECS: i64 = 120;
+
+/// Changed invoices applied per transaction: one of Harvest's pages.
+const INVOICE_BATCH: usize = 2000;
 
 impl Harvest {
     fn fetch<T: DeserializeOwned + Send + 'static>(
@@ -674,31 +677,47 @@ impl<'c> Pass<'c> {
                 invoice_mark: None,
             });
         }
-        let mut fetch = self
-            .harvest
-            .fetch::<ApiInvoice>("invoices", self.since(entity))?;
+        // Every invoice, every pass: only the full listing shows which ones
+        // Harvest deleted, and only the changed ones are applied.
+        let since = self.since(entity);
+        let mut listed = HashSet::new();
+        let mut changed = Vec::new();
+        let mut fetch = self.harvest.fetch::<ApiInvoice>("invoices", None)?;
         while let Some(page) = fetch.pages.recv().await {
-            let versions: HashMap<i64, DateTime<Utc>> = page
-                .iter()
-                .map(|invoice| (invoice.id, invoice.updated_at))
-                .collect();
-            let data = HarvestData {
-                invoices: page,
-                ..HarvestData::default()
-            };
+            for invoice in page {
+                listed.insert(invoice.id);
+                if since.is_none_or(|since| invoice.updated_at >= since) {
+                    changed.push(invoice);
+                }
+            }
+        }
+        self.harvest.finish(fetch).await?;
+        let versions: HashMap<i64, DateTime<Utc>> = changed
+            .iter()
+            .map(|invoice| (invoice.id, invoice.updated_at))
+            .collect();
+        let data = HarvestData {
+            invoices: changed,
+            ..HarvestData::default()
+        };
+        // One transaction per batch, as per page before; the last one, empty
+        // when nothing changed, removes the drafts Harvest deleted.
+        let mut start = 0;
+        loop {
+            let end = (start + INVOICE_BATCH).min(data.invoices.len());
             let mut imported = ImportReport::new(SourceKind::HarvestApi, ImportMode::Commit);
+            imported.limited_access = self.report.limited_access;
             let mut tx = super::begin_import_transaction(self.conn, self.org_id).await?;
             super::invoices::apply_batch(
                 &mut tx,
                 &mut self.cache,
                 self.org_id,
-                &data,
+                (&data, &listed),
                 &mut imported,
-                0..data.invoices.len(),
+                start..end,
             )
             .await?;
             tx.commit().await.map_err(anyhow::Error::from)?;
-            counts.skipped += imported.invoices_skipped_drafts + imported.invoices_voided_drafts;
             fold(
                 &mut self.report,
                 &mut counts,
@@ -707,8 +726,13 @@ impl<'c> Pass<'c> {
                 EntityType::Invoice,
                 |id| versions.get(&id).copied(),
             );
+            self.report.drafts_removed.extend(imported.drafts_removed);
+            self.report.drafts_unchecked |= imported.drafts_unchecked;
+            if end == data.invoices.len() {
+                break;
+            }
+            start = end;
         }
-        self.harvest.finish(fetch).await?;
         // The invoice code drops the mark when a voided invoice comes back.
         let stored = sqlx::query_scalar!(
             "SELECT synced_watermark FROM harvest_credentials WHERE org_id = $1",

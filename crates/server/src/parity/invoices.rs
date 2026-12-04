@@ -1,10 +1,9 @@
-//! Layer 3: each Harvest invoice against its imported copy (FR-030).
-//! Harvest's drafts are not imported by design, so a missing draft is known
-//! (`unsupported`).
+//! Layer 3: each Harvest invoice, drafts included, against its imported copy
+//! (FR-030).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use horae_core::importers::harvest::invoice::{Mapped, map_state};
+use horae_core::importers::harvest::invoice::map_state;
 use horae_core::money::amount_step;
 use horae_core::parity::{Facts, Layer, Outcome, rounding_explains};
 use uuid::Uuid;
@@ -82,14 +81,12 @@ pub(super) async fn compare(
             ..Ids::default()
         };
         let Some(row) = ours.get(&invoice.id) else {
-            let draft = matches!(map_state(&invoice.state), Ok(Mapped::Skip));
             out.add(
                 Layer::Invoices,
                 "invoice",
                 ids,
                 Outcome::MissingInHorae,
                 Facts {
-                    unsupported: draft,
                     in_flight,
                     ..Facts::default()
                 },
@@ -104,10 +101,8 @@ pub(super) async fn compare(
             .iter()
             .map(|line| cents(&line.amount).unwrap_or(0))
             .sum();
-        let state = match map_state(&invoice.state) {
-            Ok(Mapped::Import(status)) => status.to_string(),
-            _ => invoice.state.clone(),
-        };
+        let state = map_state(&invoice.state)
+            .map_or_else(|_| invoice.state.clone(), |status| status.to_string());
         let join = |set: Option<&BTreeSet<String>>| {
             set.map(|ids| ids.iter().cloned().collect::<Vec<_>>().join(" "))
                 .unwrap_or_default()
