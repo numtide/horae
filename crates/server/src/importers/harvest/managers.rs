@@ -16,7 +16,9 @@
 //!
 //! Only an active person manages: a flag on an inactive one waits, and a
 //! person who stops being active loses what Harvest gave until they are
-//! active again. A run that reads every user assignment ends the management
+//! active again. Reactivation gives back only what Harvest took at
+//! deactivation: a grant an administrator removed stays removed until
+//! Harvest sets a manager flag again. A run that reads every user assignment ends the management
 //! of each assignment it no longer sees, which Harvest deleted
 //! ([`end_unseen`]).
 //!
@@ -25,7 +27,7 @@
 //! designations and grants change who may see what, and the import's
 //! transaction holds the gate shared for its whole length.
 
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::{BTreeMap, BTreeSet, btree_map::Entry};
 
 use horae_core::permissions::catalog::Permission;
 use sqlx::{Connection, PgConnection};
@@ -86,7 +88,7 @@ pub async fn record(
           WHERE $5 OR EXISTS (SELECT 1 FROM harvest_project_managers
                                WHERE org_id = $1 AND harvest_assignment_id = $2)
          ON CONFLICT (org_id, harvest_assignment_id) DO UPDATE
-           SET manager = EXCLUDED.manager, applied = false
+           SET manager = EXCLUDED.manager, applied = false, resumed = false
          WHERE harvest_project_managers.manager <> EXCLUDED.manager",
         org_id,
         harvest_assignment_id,
@@ -106,7 +108,7 @@ pub async fn record(
 /// only some assignments (`limited_access`) must not call this.
 pub async fn end_unseen(conn: &mut PgConnection, org_id: Uuid, seen: &[i64]) -> sqlx::Result<()> {
     sqlx::query!(
-        "UPDATE harvest_project_managers SET manager = false, applied = false
+        "UPDATE harvest_project_managers SET manager = false, applied = false, resumed = false
           WHERE org_id = $1 AND manager AND NOT (harvest_assignment_id = ANY($2))",
         org_id,
         seen,
@@ -157,7 +159,8 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
         )
         .await?;
         sqlx::query!(
-            "UPDATE harvest_project_managers SET applied = false, designation_id = NULL
+            "UPDATE harvest_project_managers
+                SET applied = false, designation_id = NULL, resumed = true
               WHERE org_id = $1 AND harvest_assignment_id = $2",
             org_id,
             flag.harvest_assignment_id,
@@ -169,10 +172,12 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
     // designation is made, so a person whose permissions do not read gets no
     // designation without its grants; their flags wait for the next run.
     let mut designated: BTreeMap<Uuid, Option<PersonPermissions>> = BTreeMap::new();
+    // The people a flag Harvest changed designates; the others only resume.
+    let mut fresh = BTreeSet::new();
     let mut unapplied = Vec::new();
     let pending = sqlx::query!(
         "SELECT h.harvest_assignment_id, h.project_id, h.user_id, h.manager, h.designation_id,
-                u.active
+                h.resumed, u.active
            FROM harvest_project_managers h JOIN users u ON u.id = h.user_id
           WHERE h.org_id = $1 AND NOT h.applied
           ORDER BY h.harvest_assignment_id FOR UPDATE OF h",
@@ -190,6 +195,9 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
             }
             if designated[&flag.user_id].is_none() {
                 continue;
+            }
+            if !flag.resumed {
+                fresh.insert(flag.user_id);
             }
             let id = Uuid::now_v7();
             // A designation already there, Harvest's or an administrator's, stays as it is.
@@ -236,7 +244,7 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
         .execute(&mut *tx)
         .await?;
     }
-    changed |= grant(&mut tx, org_id, designated).await?;
+    changed |= grant(&mut tx, org_id, designated, &fresh).await?;
     changed |= revoke(&mut tx, org_id, &mut unapplied).await?;
     if changed {
         sqlx::query!(
@@ -283,22 +291,54 @@ async fn remove(
     Ok(removed > 0)
 }
 
-/// Gives the [`GRANTS`] to each person a flag Harvest just set designates,
-/// if they lack them, and records what it added. Only a change in Harvest
-/// gives them, so a grant an administrator later takes away stays away. A
+/// Gives the [`GRANTS`] to each person a flag Harvest just set designates
+/// (`fresh`), if they lack them, and records what it added. Only a change in
+/// Harvest gives them, so a grant an administrator later takes away stays
+/// away. A person whose management only resumed, because they are active
+/// again, gets back just what Harvest took when they stopped being active,
+/// and nothing once an administrator has saved their permissions since. A
 /// person whose permissions did not read (`None`) was not designated.
 async fn grant(
     conn: &mut PgConnection,
     org_id: Uuid,
     people: BTreeMap<Uuid, Option<PersonPermissions>>,
+    fresh: &BTreeSet<Uuid>,
 ) -> anyhow::Result<bool> {
     let mut changed = false;
     for (user_id, permissions) in people {
         let Some(mut permissions) = permissions else {
             continue;
         };
+        let taken = if fresh.contains(&user_id) {
+            None
+        } else {
+            Some(
+                sqlx::query_scalar!(
+                    "SELECT grants FROM harvest_permission_grants
+                      WHERE org_id = $1 AND user_id = $2 AND suspended",
+                    org_id,
+                    user_id,
+                )
+                .fetch_optional(&mut *conn)
+                .await?
+                .unwrap_or_default(),
+            )
+        };
+        sqlx::query!(
+            "UPDATE harvest_permission_grants SET suspended = false
+              WHERE org_id = $1 AND user_id = $2",
+            org_id,
+            user_id,
+        )
+        .execute(&mut *conn)
+        .await?;
         let added: Vec<Permission> = GRANTS
             .into_iter()
+            .filter(|&grant| {
+                taken
+                    .as_ref()
+                    .is_none_or(|taken| taken.contains(&id(grant)))
+            })
             .filter(|&grant| !permissions.grants.contains(grant))
             .collect();
         if added.is_empty() {
@@ -327,19 +367,22 @@ async fn grant(
 
 /// Takes back the grants Harvest added from each person who manages no
 /// project any more, or is no longer active. A grant another of the
-/// person's grants requires stays. A person whose permissions do not read
-/// keeps the record, so the next run tries again.
+/// person's grants requires stays. For a person no longer active the record
+/// stays, suspended, so [`grant`] can give back what was taken if they are
+/// active again. A person whose permissions do not read keeps the record as
+/// it was, so the next run tries again.
 async fn revoke(
     conn: &mut PgConnection,
     org_id: Uuid,
     unapplied: &mut Vec<Unapplied>,
 ) -> anyhow::Result<bool> {
     let given = sqlx::query!(
-        "SELECT g.user_id, g.grants FROM harvest_permission_grants g
+        "SELECT g.user_id, g.grants, u.active FROM harvest_permission_grants g
            JOIN users u ON u.id = g.user_id
-          WHERE g.org_id = $1 AND (NOT u.active OR NOT EXISTS (
-            SELECT 1 FROM project_management_assignments d
-             WHERE d.org_id = g.org_id AND d.manager_id = g.user_id))
+          WHERE g.org_id = $1
+            AND ((NOT u.active AND NOT g.suspended) OR (u.active AND NOT EXISTS (
+              SELECT 1 FROM project_management_assignments d
+               WHERE d.org_id = g.org_id AND d.manager_id = g.user_id)))
           ORDER BY g.user_id",
         org_id,
     )
@@ -350,13 +393,24 @@ async fn revoke(
         let Some(mut permissions) = load(conn, org_id, row.user_id, unapplied).await? else {
             continue;
         };
-        sqlx::query!(
-            "DELETE FROM harvest_permission_grants WHERE org_id = $1 AND user_id = $2",
-            org_id,
-            row.user_id,
-        )
-        .execute(&mut *conn)
-        .await?;
+        if row.active {
+            sqlx::query!(
+                "DELETE FROM harvest_permission_grants WHERE org_id = $1 AND user_id = $2",
+                org_id,
+                row.user_id,
+            )
+            .execute(&mut *conn)
+            .await?;
+        } else {
+            sqlx::query!(
+                "UPDATE harvest_permission_grants SET suspended = true
+                  WHERE org_id = $1 AND user_id = $2",
+                org_id,
+                row.user_id,
+            )
+            .execute(&mut *conn)
+            .await?;
+        }
         let mut removed = Vec::new();
         for grant in GRANTS {
             let required = permissions

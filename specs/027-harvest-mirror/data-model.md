@@ -149,8 +149,11 @@ commits, applies it under the access gate: it adds a designation (remembered in 
 or removes the one the flag made. `harvest_permission_grants` lists, per person, the grants a flag
 added (managed project read and write, managed time read and approve, those the person lacked);
 they are taken back once the person manages no project or is no longer active, and an
-administrator's save of the person's permissions deletes the row. A run that reads every
-assignment sets `manager = false` on the rows it did not see.
+administrator's save of the person's permissions deletes the row. For a person no longer active
+the row stays with `suspended = true`, and their flags go pending again with `resumed = true`: when
+they are active again the designations come back and only the suspended grants are given back.
+A flag Harvest changes clears `resumed`. A run that reads every assignment sets `manager = false`
+on the rows it did not see.
 Migration 0029; `importers::harvest::managers`.
 
 `harvest_import_map.harvest_seen` (jsonb, migration 0028) holds the last value Harvest gave each
