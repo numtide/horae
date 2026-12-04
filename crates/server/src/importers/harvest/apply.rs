@@ -19,7 +19,7 @@ use uuid::Uuid;
 
 mod corrections;
 
-pub use corrections::is_correction;
+pub use corrections::{Forgotten, forget, is_correction};
 
 use super::report::ImportReport;
 use super::resolve::{self, InvoiceSlot, OrgDefaults, PendingCache, RowFailure, RunCache};
@@ -667,9 +667,14 @@ async fn apply_time_entry(
                       te.invoice_id,
                       (SELECT i.source = 'harvest' FROM invoices AS i WHERE i.id = te.invoice_id)
                         AS "invoice_imported?",
+                      -- The corrections Harvest still bills like this version
+                      -- of the original; `corrections::settle` unmaps the rest.
                       (SELECT SUM(c.correction_minutes) FROM harvest_import_map AS c
                         WHERE c.org_id = m.org_id AND c.harvest_entity_type = m.harvest_entity_type
-                          AND c.horae_id = m.horae_id) AS corrections
+                          AND c.horae_id = m.horae_id AND c.correction_minutes IS NOT NULL
+                          AND c.harvest_billable = $3 AND c.harvest_invoiced = $4
+                          AND (NOT $3 OR c.harvest_rate_cents IS NULL OR $5::bigint IS NULL
+                               OR c.harvest_rate_cents = $5)) AS corrections
                FROM harvest_import_map AS m
                -- LATERAL starts from the provenance row: without statistics
                -- inside an import, a plain join can start from the entries.
@@ -682,6 +687,9 @@ async fn apply_time_entry(
                  AND m.harvest_import_id = $2"#,
             org.org_id,
             hid,
+            row.billable,
+            row.invoiced,
+            corrections::rate_cents(row),
         )
         .fetch_optional(&mut **sp)
         .await?
@@ -770,14 +778,7 @@ async fn apply_time_entry(
                 .await;
                 let outcome = match written {
                     Ok(()) => {
-                        record_entry(
-                            &mut write,
-                            org.org_id,
-                            hid,
-                            mapped.horae_id,
-                            row.harvest_updated_at,
-                        )
-                        .await?;
+                        record_entry(&mut write, org.org_id, row, hid, mapped.horae_id).await?;
                         write.commit().await?;
                         RowOutcome::Updated
                     }
@@ -858,7 +859,7 @@ async fn apply_time_entry(
             false,
         )
         .await?;
-        record_entry(sp, org.org_id, hid, mapped.horae_id, row.harvest_updated_at).await?;
+        record_entry(sp, org.org_id, row, hid, mapped.horae_id).await?;
         // Only an open entry takes Harvest's edit.
         return Ok(EntryApplied {
             reopened,
@@ -922,7 +923,7 @@ async fn apply_time_entry(
     };
     if let Some(id) = existing {
         if let Some(hid) = row.harvest_time_entry_id {
-            record_entry(sp, org.org_id, hid, id, row.harvest_updated_at).await?;
+            record_entry(sp, org.org_id, row, hid, id).await?;
         }
         return Ok(EntryApplied::new(RowOutcome::Skipped, entry_slot, Some(id)));
     }
@@ -988,7 +989,7 @@ async fn apply_time_entry(
     horae_core::duration::check_daily_change(after - i64::from(minutes), after)
         .map_err(|limit| RowFailure::new(limit.to_string()))?;
     if let Some(hid) = row.harvest_time_entry_id {
-        record_entry(sp, org.org_id, hid, id, row.harvest_updated_at).await?;
+        record_entry(sp, org.org_id, row, hid, id).await?;
     }
     Ok(EntryApplied {
         current: Some(Current::Unbilled),
@@ -1094,31 +1095,39 @@ async fn update_time_entry(
 }
 
 /// Map a Harvest entry to the Horae entry just written or adopted, remembering
-/// that entry's `updated_at` so a later edit made in Horae can be told apart.
+/// that entry's `updated_at` so a later edit made in Horae can be told apart,
+/// and how Harvest bills it, which its corrections must match.
 async fn record_entry(
     sp: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
+    row: &SourceRow,
     harvest_id: i64,
     horae_id: Uuid,
-    harvest_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query!(
         r#"INSERT INTO harvest_import_map
-             (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at, horae_updated_at)
-           SELECT $1, 'time_entry'::harvest_entity_type, $2, te.id, $4, te.updated_at
+             (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at,
+              horae_updated_at, harvest_billable, harvest_invoiced, harvest_rate_cents)
+           SELECT $1, 'time_entry'::harvest_entity_type, $2, te.id, $4, te.updated_at, $5, $6, $7
            FROM time_entries AS te WHERE te.org_id = $1 AND te.id = $3
            ON CONFLICT (org_id, harvest_entity_type, harvest_import_id)
            DO UPDATE SET horae_id = EXCLUDED.horae_id,
                          harvest_updated_at = EXCLUDED.harvest_updated_at,
-                         horae_updated_at = EXCLUDED.horae_updated_at"#,
+                         horae_updated_at = EXCLUDED.horae_updated_at,
+                         harvest_billable = EXCLUDED.harvest_billable,
+                         harvest_invoiced = EXCLUDED.harvest_invoiced,
+                         harvest_rate_cents = EXCLUDED.harvest_rate_cents"#,
         org_id,
         harvest_id,
         horae_id,
-        harvest_updated_at as Option<chrono::DateTime<chrono::Utc>>,
+        row.harvest_updated_at as Option<chrono::DateTime<chrono::Utc>>,
+        row.billable,
+        row.invoiced,
+        corrections::rate_cents(row),
     )
     .execute(&mut **sp)
     .await?;
-    Ok(())
+    corrections::settle(sp, org_id, horae_id, row).await
 }
 
 /// The run-cache key for an id-less entry's natural-key slot: the resolved ids

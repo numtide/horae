@@ -2,15 +2,20 @@
 //!
 //! Harvest cannot edit an entry once it is locked or billed, so hours are
 //! taken off it with a later entry of negative hours, with the same person,
-//! project, task, date and notes. Horae stores no negative time: the import
-//! nets the correction into its original's entry and maps the correction's
-//! Harvest id to that entry with its own minutes
+//! project, task, date, notes and billable flag. Horae stores no negative
+//! time: the import nets the correction into its original's entry and maps
+//! the correction's Harvest id to that entry with its own minutes
 //! (`harvest_import_map.correction_minutes`), so a later change to either
 //! Harvest entry recomputes the net from both.
 //!
-//! The entry takes the net only while the import could write it anyway: open,
-//! or billed by the import alone, and unedited in Horae since. A billed entry
-//! keeps its invoice and state, and its frozen rounding follows the net.
+//! A correction nets only into exactly one such original that Harvest bills
+//! the same way (both unbilled, or both billed) and at the same rate, so no
+//! pending credit or billed hour moves between Harvest's states. The entry
+//! takes the net only while the import could write it anyway: open, or billed
+//! by the import alone, and unedited in Horae since. A billed entry keeps its
+//! invoice and state, and its frozen rounding follows the net. Anything else
+//! changes nothing and is reported; a correction left unnetted is parity's
+//! `negative_hours` known difference.
 
 use chrono::{DateTime, Utc};
 use horae_core::importers::harvest::convert;
@@ -41,6 +46,11 @@ pub fn is_correction(row: &SourceRow) -> bool {
     row.harvest_time_entry_id.is_some() && minutes(&row.hours).is_some()
 }
 
+/// Harvest's billable rate of the row, in cents, when it has a readable one.
+pub(super) fn rate_cents(row: &SourceRow) -> Option<i64> {
+    convert::money_to_cents(row.billable_rate.as_deref()?).ok()
+}
+
 /// An original's minutes with the corrections mapped to its entry.
 pub(super) fn net(minutes: i32, corrections: Option<i64>) -> Result<i32, RowFailure> {
     i32::try_from(i64::from(minutes) + corrections.unwrap_or(0))
@@ -69,11 +79,13 @@ pub(super) async fn apply(
     notes: Option<&str>,
 ) -> Result<EntryApplied, RowFailure> {
     let mapped = sqlx::query!(
-        r#"SELECT horae_id, correction_minutes,
-                  harvest_updated_at AS "harvest_updated_at: DateTime<Utc>"
-             FROM harvest_import_map
-            WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type
-              AND harvest_import_id = $2"#,
+        r#"SELECT m.horae_id, m.correction_minutes,
+                  m.harvest_updated_at AS "harvest_updated_at: DateTime<Utc>",
+                  EXISTS (SELECT 1 FROM time_entries AS te WHERE te.id = m.horae_id)
+                    AS "entry_exists!"
+             FROM harvest_import_map AS m
+            WHERE m.org_id = $1 AND m.harvest_entity_type = 'time_entry'::harvest_entity_type
+              AND m.harvest_import_id = $2"#,
         org_id,
         hid,
     )
@@ -93,6 +105,15 @@ pub(super) async fn apply(
         );
         let corrected = entry(sp, mapped.horae_id).await?;
         let Some(corrected) = corrected.filter(|_| changed) else {
+            if changed && mapped.entry_exists {
+                // The entry holds the correction but is no longer its
+                // original's: nothing can take it back, so the change waits
+                // here, reported, rather than recorded as applied.
+                return Err(refused(
+                    row,
+                    "the entry it corrected is no longer imported from Harvest; not updated",
+                ));
+            }
             // Unchanged, or its entry was deleted in Horae: as for an original.
             super::super::provenance::upsert(
                 &mut **sp,
@@ -105,7 +126,9 @@ pub(super) async fn apply(
             .await?;
             return Ok(EntryApplied::new(RowOutcome::Skipped, None, None));
         };
-        // Taken back out first: Harvest may have moved it to another entry.
+        // Taken back out first: Harvest may have moved it to another entry,
+        // maybe another person's.
+        crate::db::lock_time_entry_write(sp, corrected.user_id).await?;
         write(sp, mapped.horae_id, writable(corrected)? - old).await?;
         remember_version(sp, org_id, mapped.horae_id).await?;
         sqlx::query!(
@@ -145,46 +168,68 @@ async fn correct(
     notes: Option<&str>,
 ) -> Result<EntryApplied, RowFailure> {
     // The original: an entry the import brought from Harvest with the same
-    // person, project, task, date and notes.
-    let candidates = sqlx::query_scalar!(
-        "SELECT te.id FROM time_entries AS te
-          WHERE te.org_id = $1 AND te.user_id = $2 AND te.project_id = $3 AND te.task_id = $4
-            AND te.spent_date = $5 AND COALESCE(te.notes, '') = COALESCE($6, '')
-            AND EXISTS (
-              SELECT 1 FROM harvest_import_map AS m
-               WHERE m.org_id = $1 AND m.harvest_entity_type = 'time_entry'::harvest_entity_type
-                 AND m.horae_id = te.id AND m.correction_minutes IS NULL)
-          ORDER BY te.id
-          LIMIT 2",
+    // person, project, task, date, notes and billable flag.
+    let candidates = sqlx::query!(
+        r#"SELECT te.id,
+                  COALESCE(m.harvest_invoiced, te.state = 'invoiced') AS "invoiced!",
+                  m.harvest_rate_cents
+             FROM time_entries AS te
+             JOIN harvest_import_map AS m
+               ON m.org_id = te.org_id AND m.harvest_entity_type = 'time_entry'::harvest_entity_type
+              AND m.horae_id = te.id AND m.correction_minutes IS NULL
+            WHERE te.org_id = $1 AND te.user_id = $2 AND te.project_id = $3 AND te.task_id = $4
+              AND te.spent_date = $5 AND COALESCE(te.notes, '') = COALESCE($6, '')
+              AND COALESCE(m.harvest_billable, te.billable) = $7
+            ORDER BY te.id
+            LIMIT 2"#,
         org_id,
         user_id,
         project_id,
         task_id,
         row.spent_date as chrono::NaiveDate,
         notes,
+        row.billable,
     )
     .fetch_all(&mut **sp)
     .await?;
-    let id = match candidates[..] {
-        [id] => id,
+    let original = match &candidates[..] {
+        [original] => original,
         [] => {
             return Err(RowFailure {
                 uncorrected: true,
                 ..refused(
                     row,
-                    "no imported entry with the same person, project, task, date and notes \
-                     to correct",
+                    "no imported entry with the same person, project, task, date, notes and \
+                     billable flag to correct",
                 )
             });
         }
-        _ => {
-            return Err(refused(
-                row,
-                "more than one imported entry has the same person, project, task, date and \
-                 notes, so which one it corrects is unclear",
-            ));
-        }
+        _ => return Err(refused(row, AMBIGUOUS)),
     };
+    if original.invoiced != row.invoiced {
+        return Err(refused(
+            row,
+            if row.invoiced {
+                "Harvest bills it but not the entry it corrects; netting it would take billed \
+                 time off unbilled time"
+            } else {
+                "Harvest bills the entry it corrects but not the correction, a credit still to \
+                 invoice; netting it would lose that credit"
+            },
+        ));
+    }
+    let rate = rate_cents(row);
+    if row.billable
+        && let (Some(own), Some(original)) = (rate, original.harvest_rate_cents)
+        && own != original
+    {
+        return Err(refused(
+            row,
+            "its billable rate differs from the entry it corrects, so the net would be priced \
+             at the wrong rate",
+        ));
+    }
+    let id = original.id;
     let corrected = entry(sp, id)
         .await?
         .ok_or_else(|| refused(row, "the entry it corrects is gone"))?;
@@ -193,13 +238,16 @@ async fn correct(
     sqlx::query!(
         "INSERT INTO harvest_import_map
            (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at,
-            correction_minutes)
-         VALUES ($1, 'time_entry'::harvest_entity_type, $2, $3, $4, $5)",
+            correction_minutes, harvest_billable, harvest_invoiced, harvest_rate_cents)
+         VALUES ($1, 'time_entry'::harvest_entity_type, $2, $3, $4, $5, $6, $7, $8)",
         org_id,
         hid,
         id,
         row.harvest_updated_at as Option<DateTime<Utc>>,
         minutes,
+        row.billable,
+        row.invoiced,
+        rate,
     )
     .execute(&mut **sp)
     .await?;
@@ -208,9 +256,164 @@ async fn correct(
     Ok(EntryApplied::new(RowOutcome::Updated, None, None))
 }
 
+const AMBIGUOUS: &str = "more than one imported entry has the same person, project, task, date, \
+                         notes and billable flag, so which one it corrects is unclear";
+
+/// After the import wrote Harvest's version of an original to entry `id`:
+/// unmaps the corrections Harvest no longer bills like it (their minutes are
+/// already out of the net the import wrote), and takes the corrections back
+/// out of any other original that now has the same key, since which one they
+/// correct is no longer clear. What can no longer be netted is left to
+/// parity's `negative_hours`.
+pub(super) async fn settle(
+    sp: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    id: Uuid,
+    row: &SourceRow,
+) -> sqlx::Result<()> {
+    // The negation of the agreement the original's net sums (`apply_time_entry`).
+    sqlx::query!(
+        "DELETE FROM harvest_import_map AS c
+          WHERE c.org_id = $1 AND c.harvest_entity_type = 'time_entry'::harvest_entity_type
+            AND c.horae_id = $2 AND c.correction_minutes IS NOT NULL
+            AND NOT (c.harvest_billable = $3 AND c.harvest_invoiced = $4
+                     AND (NOT $3 OR c.harvest_rate_cents IS NULL OR $5::bigint IS NULL
+                          OR c.harvest_rate_cents = $5))",
+        org_id,
+        id,
+        row.billable,
+        row.invoiced,
+        rate_cents(row),
+    )
+    .execute(&mut **sp)
+    .await?;
+    let twins = sqlx::query_scalar!(
+        "SELECT DISTINCT o.id FROM time_entries AS n
+           JOIN time_entries AS o
+             ON o.org_id = n.org_id AND o.user_id = n.user_id AND o.spent_date = n.spent_date
+            AND o.project_id = n.project_id AND o.task_id = n.task_id
+            AND COALESCE(o.notes, '') = COALESCE(n.notes, '') AND o.id <> n.id
+           JOIN harvest_import_map AS mo
+             ON mo.org_id = o.org_id AND mo.harvest_entity_type = 'time_entry'::harvest_entity_type
+            AND mo.horae_id = o.id AND mo.correction_minutes IS NULL
+          WHERE n.id = $1 AND COALESCE(mo.harvest_billable, o.billable) = $2
+            AND EXISTS (
+              SELECT 1 FROM harvest_import_map AS c
+               WHERE c.org_id = o.org_id AND c.harvest_entity_type = 'time_entry'::harvest_entity_type
+                 AND c.horae_id = o.id AND c.correction_minutes IS NOT NULL)",
+        id,
+        row.billable,
+    )
+    .fetch_all(&mut **sp)
+    .await?;
+    for twin in twins {
+        // An entry Horae changed since keeps them: nothing may write it.
+        take_back(sp, org_id, twin).await?;
+    }
+    Ok(())
+}
+
+/// Take every correction back out of entry `id` and unmap them, when the
+/// import may still write the entry.
+async fn take_back(sp: &mut Transaction<'_, Postgres>, org_id: Uuid, id: Uuid) -> sqlx::Result<()> {
+    let Some(corrected) = entry(sp, id).await? else {
+        return Ok(());
+    };
+    crate::db::lock_time_entry_write(sp, corrected.user_id).await?;
+    let Ok(minutes) = writable(corrected) else {
+        return Ok(());
+    };
+    let taken = sqlx::query_scalar!(
+        "DELETE FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type
+            AND horae_id = $2 AND correction_minutes IS NOT NULL
+          RETURNING correction_minutes",
+        org_id,
+        id,
+    )
+    .fetch_all(&mut **sp)
+    .await?;
+    let taken: i64 = taken.into_iter().flatten().map(i64::from).sum();
+    let restored = i32::try_from(i64::from(minutes) - taken).unwrap_or(i32::MAX);
+    write(sp, id, restored).await?;
+    remember_version(sp, org_id, id).await
+}
+
+/// What forgetting a Harvest entry Harvest deleted did to corrections.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Forgotten {
+    /// Not a correction, nor an original with corrections.
+    Nothing,
+    /// A netted correction: its minutes are back on the entry it corrected.
+    Restored,
+    /// A netted correction whose entry Horae changed since: nothing written.
+    Kept,
+    /// An original: these corrections of it are unmapped, to report. The
+    /// original's entry is the caller's to remove.
+    Original(Vec<i64>),
+}
+
+/// Forget Harvest's deleted time entry `hid` as far as corrections go: for
+/// the reconciliation that finds Harvest's deletions (spec 027 FR-019).
+pub async fn forget(
+    tx: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    hid: i64,
+) -> sqlx::Result<Forgotten> {
+    let Some(mapped) = sqlx::query!(
+        "SELECT horae_id, correction_minutes FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type
+            AND harvest_import_id = $2",
+        org_id,
+        hid,
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    else {
+        return Ok(Forgotten::Nothing);
+    };
+    let Some(old) = mapped.correction_minutes else {
+        let mut unmapped = sqlx::query_scalar!(
+            "DELETE FROM harvest_import_map
+              WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type
+                AND horae_id = $2 AND correction_minutes IS NOT NULL
+              RETURNING harvest_import_id",
+            org_id,
+            mapped.horae_id,
+        )
+        .fetch_all(&mut **tx)
+        .await?;
+        if unmapped.is_empty() {
+            return Ok(Forgotten::Nothing);
+        }
+        unmapped.sort_unstable();
+        return Ok(Forgotten::Original(unmapped));
+    };
+    // Gone in Horae too, there is nothing to restore.
+    if let Some(corrected) = entry(tx, mapped.horae_id).await? {
+        crate::db::lock_time_entry_write(tx, corrected.user_id).await?;
+        let Ok(minutes) = writable(corrected) else {
+            return Ok(Forgotten::Kept);
+        };
+        write(tx, mapped.horae_id, minutes - old).await?;
+        remember_version(tx, org_id, mapped.horae_id).await?;
+    }
+    sqlx::query!(
+        "DELETE FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type
+            AND harvest_import_id = $2",
+        org_id,
+        hid,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(Forgotten::Restored)
+}
+
 /// The corrected entry as its original's provenance last saw it.
 #[derive(Clone, Copy)]
 struct Corrected {
+    user_id: Uuid,
     minutes: i32,
     /// Open, or billed by the import alone (no invoice, or an imported one).
     import_owned: bool,
@@ -221,7 +424,7 @@ struct Corrected {
 
 async fn entry(sp: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<Option<Corrected>> {
     let found = sqlx::query!(
-        r#"SELECT te.minutes,
+        r#"SELECT te.user_id, te.minutes,
                   (te.state = 'open' OR (te.state = 'invoiced' AND (te.invoice_id IS NULL
                     OR EXISTS (SELECT 1 FROM invoices AS i
                                 WHERE i.id = te.invoice_id AND i.source = 'harvest'))))
@@ -243,6 +446,7 @@ async fn entry(sp: &mut Transaction<'_, Postgres>, id: Uuid) -> sqlx::Result<Opt
     .fetch_optional(&mut **sp)
     .await?;
     Ok(found.map(|row| Corrected {
+        user_id: row.user_id,
         minutes: row.minutes,
         import_owned: row.import_owned,
         unedited: row.unedited,

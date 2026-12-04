@@ -254,8 +254,8 @@ async fn later_changes_to_either_entry_recompute_the_net(pool: PgPool) {
     assert_eq!(
         errors(&moved),
         [(
-            "negative hours: -2; no imported entry with the same person, project, task, date \
-             and notes to correct",
+            "negative hours: -2; no imported entry with the same person, project, task, date, \
+             notes and billable flag to correct",
             Some(EntryErrorKind::NegativeHours)
         )]
     );
@@ -375,4 +375,178 @@ async fn a_billed_original_takes_the_net_and_keeps_its_invoice(pool: PgPool) {
     let again = inline(&pool, org, ImportMode::Commit, &data, 100).await;
     assert_eq!(errors(&again), []);
     assert_eq!(minutes(&pool, org).await, [48]);
+}
+
+fn with(mut entry: serde_json::Value, key: &str, value: serde_json::Value) -> serde_json::Value {
+    entry[key] = value;
+    entry
+}
+
+fn invoiced(entries: &[serde_json::Value]) -> HarvestData {
+    let mut data = world(entries);
+    data.invoices = serde_json::from_value(json!([invoice(
+        100,
+        "1001",
+        "open",
+        &["40.00"],
+        "40.00",
+        "40.00"
+    )]))
+    .unwrap();
+    data
+}
+
+fn reasons(report: &ImportReport) -> Vec<&str> {
+    errors(report).into_iter().map(|(why, _)| why).collect()
+}
+
+/// Harvest's billing must agree: an unbilled correction of billed time is a
+/// credit still to invoice, and billed hours off unbilled time would be lost.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_correction_billed_unlike_its_original_changes_nothing(pool: PgPool) {
+    let org = setup(&pool).await;
+    let data = invoiced(&[
+        billed(entry(10, "3", "Credit", 3)),
+        entry(11, "-1", "Credit", 4),
+        entry(20, "3", "Billed", 3),
+        billed(entry(21, "-1", "Billed", 4)),
+    ]);
+    let report = inline(&pool, org, ImportMode::Commit, &data, 100).await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 2, "{why:?}");
+    assert!(
+        why.iter().any(|r| r.contains("lose that credit")),
+        "{why:?}"
+    );
+    assert!(
+        why.iter().any(|r| r.contains("take billed time off")),
+        "{why:?}"
+    );
+    assert_eq!(minutes(&pool, org).await, [180, 180]);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_correction_matches_only_its_billable_flag_and_rate(pool: PgPool) {
+    let org = setup(&pool).await;
+    let billable = |entry: serde_json::Value, rate: f64| {
+        with(
+            with(entry, "billable", json!(true)),
+            "billable_rate",
+            json!(rate),
+        )
+    };
+    let data = world(&[
+        billable(entry(10, "3", "Flag", 3), 100.0),
+        with(entry(11, "-1", "Flag", 4), "billable", json!(false)),
+        billable(entry(20, "3", "Rate", 3), 100.0),
+        billable(entry(21, "-1", "Rate", 4), 120.0),
+        billable(entry(30, "3", "Same", 3), 100.0),
+        billable(entry(31, "-1", "Same", 4), 100.0),
+    ]);
+    let report = inline(&pool, org, ImportMode::Commit, &data, 100).await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 2, "{why:?}");
+    assert!(
+        why.iter().any(|r| r.contains("billable flag to correct")),
+        "{why:?}"
+    );
+    assert!(
+        why.iter().any(|r| r.contains("billable rate differs")),
+        "{why:?}"
+    );
+    assert_eq!(minutes(&pool, org).await, [180, 180, 120]);
+}
+
+/// Harvest bills the original later and leaves its correction unbilled: the
+/// correction comes back out, a credit to invoice again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_original_billed_without_its_correction_takes_it_back(pool: PgPool) {
+    let org = setup(&pool).await;
+    let run = |data: HarvestData| {
+        let pool = pool.clone();
+        async move { inline(&pool, org, ImportMode::Commit, &data, 100).await }
+    };
+    run(world(&[
+        entry(10, "3", "Work", 3),
+        entry(11, "-1", "Work", 4),
+    ]))
+    .await;
+    assert_eq!(minutes(&pool, org).await, [120]);
+
+    let report = run(invoiced(&[
+        billed(entry(10, "3", "Work", 5)),
+        entry(11, "-1", "Work", 4),
+    ]))
+    .await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("lose that credit"), "{why:?}");
+    assert_eq!(minutes(&pool, org).await, [180]);
+    assert_eq!(
+        mapped(&pool, org).await.len(),
+        1,
+        "the correction is unmapped"
+    );
+
+    // Billed in turn, it nets again.
+    let report = run(invoiced(&[
+        billed(entry(10, "3", "Work", 5)),
+        billed(entry(11, "-1", "Work", 6)),
+    ]))
+    .await;
+    assert_eq!(errors(&report), []);
+    assert_eq!(minutes(&pool, org).await, [120]);
+}
+
+/// Two identical originals are ambiguous whichever arrives first.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_second_identical_original_takes_a_netted_correction_back(pool: PgPool) {
+    let org = setup(&pool).await;
+    let first = world(&[entry(10, "3", "Work", 3), entry(11, "-1", "Work", 4)]);
+    inline(&pool, org, ImportMode::Commit, &first, 100).await;
+    assert_eq!(minutes(&pool, org).await, [120]);
+
+    let both = world(&[
+        entry(10, "3", "Work", 3),
+        entry(11, "-1", "Work", 4),
+        entry(12, "3", "Work", 5),
+    ]);
+    let report = inline(&pool, org, ImportMode::Commit, &both, 100).await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("more than one"), "{why:?}");
+    assert_eq!(minutes(&pool, org).await, [180, 180]);
+    assert!(mapped(&pool, org).await.iter().all(|(_, _, c)| c.is_none()));
+}
+
+/// What the reconciliation of Harvest's deletions (FR-019) does with
+/// corrections.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn forgetting_deleted_entries_restores_or_reports_corrections(pool: PgPool) {
+    use super::super::apply::{Forgotten, forget};
+    let org = setup(&pool).await;
+    let data = world(&[
+        entry(10, "3", "Work", 3),
+        entry(11, "-1", "Work", 4),
+        entry(20, "3", "Other", 3),
+        entry(21, "-1", "Other", 4),
+    ]);
+    inline(&pool, org, ImportMode::Commit, &data, 100).await;
+    assert_eq!(minutes(&pool, org).await, [120, 120]);
+
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(forget(&mut tx, org, 11).await.unwrap(), Forgotten::Restored);
+    assert_eq!(
+        forget(&mut tx, org, 20).await.unwrap(),
+        Forgotten::Original(vec![21])
+    );
+    assert_eq!(forget(&mut tx, org, 99).await.unwrap(), Forgotten::Nothing);
+    tx.commit().await.unwrap();
+    assert_eq!(minutes(&pool, org).await, [180, 120]);
+    let left: Vec<_> = mapped(&pool, org)
+        .await
+        .iter()
+        .map(|(id, _, c)| (*id, *c))
+        .collect();
+    assert_eq!(left, [(10, None), (20, None)]);
 }

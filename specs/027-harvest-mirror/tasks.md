@@ -83,7 +83,7 @@ ______________________________________________________________________
 ## Phase 5: PR 5, deletions reconciliation (US6)
 
 - [ ] T044 [US6] Tests first: a deleted time entry is removed; a deleted invoice is removed and its entries reopen; a deleted project with time is archived and reported; a deleted assignment is removed; records without provenance are untouched
-- [ ] T045 [US6] `harvest_mirror_reconcile` handler: list ids per entity (time entries in yearly windows), compare with `harvest_import_map`, apply FR-019, report counts; hourly or daily schedule from `harvest_mirrors.reconcile_cadence`
+- [ ] T045 [US6] `harvest_mirror_reconcile` handler: list ids per entity (time entries in yearly windows), compare with `harvest_import_map`, apply FR-019, report counts; hourly or daily schedule from `harvest_mirrors.reconcile_cadence`. Required for corrections (R-14): every deleted time entry id goes through `importers::harvest::apply::forget` before its own removal, so a deleted correction's minutes return to its original's entry, and a deleted original's corrections are unmapped and reported; T044 covers both
 
 ## Phase 6: PR 6, read only, marking, status page and CLI (US3, US4)
 

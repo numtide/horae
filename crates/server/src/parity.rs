@@ -516,8 +516,9 @@ pub(crate) fn signed_minutes(hours: &serde_json::Number) -> Option<i64> {
 }
 
 /// Whether the entry has negative hours. The importer nets such a
-/// correction into the entry it corrects; one it could not match has no
-/// Horae entry, a known difference, never an unexplained one.
+/// correction into the entry it corrects; one it could not (no single
+/// original, billed or priced unlike it, or a net below zero) has no Horae
+/// entry, a known difference, never an unexplained one.
 pub(crate) fn negative_hours(entry: &ApiTimeEntry) -> bool {
     matches!(
         hours_to_minutes(&crate::importers::harvest::decimal(&entry.hours)),

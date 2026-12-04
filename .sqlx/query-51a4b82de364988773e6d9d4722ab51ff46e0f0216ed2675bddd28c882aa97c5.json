@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_import_map AS c\n          WHERE c.org_id = $1 AND c.harvest_entity_type = 'time_entry'::harvest_entity_type\n            AND c.horae_id = $2 AND c.correction_minutes IS NOT NULL\n            AND NOT (c.harvest_billable = $3 AND c.harvest_invoiced = $4\n                     AND (NOT $3 OR c.harvest_rate_cents IS NULL OR $5::bigint IS NULL\n                          OR c.harvest_rate_cents = $5))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Bool",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "51a4b82de364988773e6d9d4722ab51ff46e0f0216ed2675bddd28c882aa97c5"
+}

@@ -455,8 +455,20 @@ original and map the correction's Harvest id to that same entry, with its own mi
 Horae still stores no negative time.
 
 - The original is the one entry the import brought from Harvest (provenance, not a correction) with
-  the same person, project, task, date and notes. None, more than one, or a net below zero: nothing
-  changes and the row is a `negative_hours` error that says which.
+  the same person, project, task, date, notes and billable flag. None, more than one, or a net below
+  zero: nothing changes and the row is a `negative_hours` error that says which.
+- Billing must agree (user decision, 2026-12-04, after review): a correction nets only when Harvest
+  bills it and its original the same way, both unbilled or both billed, and a billable one only at
+  the same rate. An unbilled correction of billed time is a credit Harvest will still invoice;
+  netting it would lose it. Otherwise nothing changes and the row is a `negative_hours` error naming
+  why. Each imported time entry's provenance keeps Harvest's billable flag, billing state and rate
+  (`harvest_billable`, `harvest_invoiced`, `harvest_rate_cents`) to compare them.
+- When Harvest later bills an original unlike a correction netted into it (or changes its rate or
+  billable flag), the original's new net leaves that correction out and its mapping is removed. A
+  second original with the same key makes netting ambiguous whichever came first: the corrections
+  netted into the first are taken back out and unmapped. A correction left out this way is not on the
+  run's report unless Harvest lists it again (the mirror reads only what changed); parity shows it as
+  `negative_hours`.
 - The entry takes the net only while the import could write it anyway: open, or billed by the import
   alone (no invoice, or an imported one) and unedited in Horae, outside an approval. Otherwise the row
   is a `changed_in_horae` error. A billed entry keeps its invoice and state; its frozen rounding is
@@ -474,6 +486,8 @@ Horae still stores no negative time.
   `negative_hours` known rule stays for corrections with no Horae entry.
 - CSV rows carry no Harvest id, so their negative hours are still refused.
 
-Not covered: Harvest deleting either entry. The import never removes anything; once the
-reconciliation (FR-019) finds a deletion, removing the correction's provenance must take its minutes
-back out of the entry, and removing the original's must leave no correction mapped to it.
+Deletions: the import never removes anything, so deleting either entry in Harvest waits for the
+reconciliation (FR-019, T045). It must pass each deleted time entry id to
+`importers::harvest::apply::forget` first: a deleted correction's minutes go back on its original's
+entry (unless Horae changed the entry since), and a deleted original's corrections are unmapped and
+returned for the report.
