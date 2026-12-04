@@ -1145,15 +1145,6 @@ async fn reactivation_does_not_bring_back_a_grant_an_administrator_removed(pool:
     use horae_core::permissions::catalog::Permission;
     let (org, harvest, server) = mirrored(&pool).await;
     let person = dana(&pool, &org).await;
-    let set_active = |active: bool| {
-        let pool = pool.clone();
-        async move {
-            sqlx::query!("UPDATE users SET active = $2 WHERE id = $1", person, active)
-                .execute(&pool)
-                .await
-                .unwrap();
-        }
-    };
     let without_approve = [true, true, true, false];
     manager_flag(&harvest, true);
     pass(&pool, &org, &server, PassScope::Incremental)
@@ -1163,12 +1154,12 @@ async fn reactivation_does_not_bring_back_a_grant_an_administrator_removed(pool:
     save_permissions(&pool, &org, person, &[Permission::TimeApproveManaged]).await;
     assert_eq!(managed_grants(&pool, &org, person).await, without_approve);
 
-    set_active(false).await;
+    set_active(&pool, person, false).await;
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert_eq!(designations(&pool, &org).await, 0);
-    set_active(true).await;
+    set_active(&pool, person, true).await;
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
@@ -1181,6 +1172,103 @@ async fn reactivation_does_not_bring_back_a_grant_an_administrator_removed(pool:
         .await
         .unwrap();
     manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// Sets the person's active flag in Horae.
+async fn set_active(pool: &PgPool, person: Uuid, active: bool) {
+    sqlx::query!("UPDATE users SET active = $2 WHERE id = $1", person, active)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// An administrator removes Harvest's designation, the person is
+/// deactivated and activated again: the designation and the grants stay
+/// gone. `pass_between` runs a pass between the removal and the
+/// deactivation.
+async fn designation_removed_then_reactivated(pool: PgPool, pass_between: bool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    sqlx::query!(
+        "DELETE FROM project_management_assignments WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    if pass_between {
+        pass(&pool, &org, &server, PassScope::Incremental)
+            .await
+            .unwrap();
+    }
+    set_active(&pool, person, false).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    set_active(&pool, person, true).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_does_not_bring_back_a_removed_designation(pool: PgPool) {
+    designation_removed_then_reactivated(pool, false).await;
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_does_not_bring_back_a_removed_designation_after_a_pass(pool: PgPool) {
+    designation_removed_then_reactivated(pool, true).await;
+}
+
+/// A person whose Harvest flag rests on a designation an administrator
+/// made gets Harvest's grants back when active again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_restores_grants_under_an_administrators_designation(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    let project = sqlx::query_scalar!(
+        "SELECT horae_id FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'project' AND harvest_import_id = 2",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO project_management_assignments (id, org_id, project_id, manager_id)
+         VALUES ($1, $2, $3, $4)",
+        Uuid::now_v7(),
+        org.id,
+        project,
+        person
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+    set_active(&pool, person, false).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+    assert_eq!(designations(&pool, &org).await, 1);
+    set_active(&pool, person, true).await;
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();

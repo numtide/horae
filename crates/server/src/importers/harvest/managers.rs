@@ -150,7 +150,7 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
     .fetch_all(&mut *tx)
     .await?;
     for flag in suspended {
-        changed |= remove(
+        let removed = remove(
             &mut tx,
             org_id,
             flag.designation_id,
@@ -158,12 +158,16 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
             flag.project_id,
         )
         .await?;
+        changed |= removed;
+        // Only a designation this removed comes back on reactivation: one an
+        // administrator already removed stays removed, its flag applied.
         sqlx::query!(
             "UPDATE harvest_project_managers
-                SET applied = false, designation_id = NULL, resumed = true
+                SET applied = NOT $3, designation_id = NULL, resumed = $3
               WHERE org_id = $1 AND harvest_assignment_id = $2",
             org_id,
             flag.harvest_assignment_id,
+            removed,
         )
         .execute(&mut *tx)
         .await?;
@@ -243,6 +247,28 @@ pub async fn apply(conn: &mut PgConnection, org_id: Uuid) -> anyhow::Result<Vec<
         )
         .execute(&mut *tx)
         .await?;
+    }
+    // An active person whose Harvest flags rest on a designation an
+    // administrator made had no flag to resume; their suspended grants
+    // come back all the same.
+    let resuming = sqlx::query_scalar!(
+        "SELECT g.user_id FROM harvest_permission_grants g JOIN users u ON u.id = g.user_id
+          WHERE g.org_id = $1 AND g.suspended AND u.active
+            AND EXISTS (SELECT 1 FROM harvest_project_managers h
+                          JOIN project_management_assignments d
+                            ON d.org_id = h.org_id AND d.project_id = h.project_id
+                           AND d.manager_id = h.user_id
+                         WHERE h.org_id = g.org_id AND h.user_id = g.user_id
+                           AND h.manager AND h.applied)
+          ORDER BY g.user_id",
+        org_id,
+    )
+    .fetch_all(&mut *tx)
+    .await?;
+    for user_id in resuming {
+        if let Entry::Vacant(entry) = designated.entry(user_id) {
+            entry.insert(load(&mut tx, org_id, user_id, &mut unapplied).await?);
+        }
     }
     changed |= grant(&mut tx, org_id, designated, &fresh).await?;
     changed |= revoke(&mut tx, org_id, &mut unapplied).await?;

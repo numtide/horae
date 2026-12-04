@@ -132,7 +132,8 @@ inactive one waits, and a person who stops being active (in Harvest or in Horae)
 designations and grants Harvest gave at the next run, and gets them back once active again.
 Reactivation gives back only what Harvest took at deactivation, and nothing once an administrator
 has saved the person's permissions: a grant an administrator removed stays removed until Harvest
-sets a manager flag again (the change-only rule; user decision 2026-12-04). The catalog has no project-only time
+sets a manager flag again (the change-only rule; user decision 2026-12-04). The same holds for a
+designation an administrator removed: deactivation and reactivation do not bring it back. The catalog has no project-only time
 grant: `TimeReadManaged` and `TimeApproveManaged` also cover the time of people the person
 manages (`person_management_assignments`). Those relationships exist only when an administrator
 creates them, and the user accepted the wider reach (2026-12-03); when Harvest's last management
