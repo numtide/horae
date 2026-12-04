@@ -38,10 +38,25 @@ As built in PR 4:
   memberships only Horae has is kept and recorded as a `member` difference.
 - `resume` after `connection_refused` needs renewed credentials; a pause because no OAuth client is
   configured is resumed the same way, once the client is configured and Harvest reconnected.
-- Access beyond that never follows Harvest: a user assignment's project manager flag and a person's
-  email and active flag are counted as unsupported and recorded in `harvest_mirror_differences`
-  (data-model.md), which `status` lists as `differences` for an administrator to settle by hand.
-  People's names follow Harvest.
+- Project managers (decided 2026-12-03, research R-3): on a project and a person the import or the
+  mirror created, an active assignment flagged `is_project_manager` designates the person
+  (`project_management_assignments`) and gives them managed project read and write and managed
+  time read and approve if they lack them, when Harvest's flag changes from the last one read.
+  Only an active person is designated; one who stops being active loses what Harvest gave until
+  active again. When the flag goes, or a full pass no longer sees the assignment (not under
+  `limited_access`), the designation it made goes; once the person manages no project, the grants
+  Harvest added go too, unless an administrator has saved the person's permissions since. A person
+  whose stored permissions do not read is reported in the pass's errors and retried next pass. The pass applies these after it commits,
+  under the access gate, and audits each (`harvest.project_manager_added`/`_removed`,
+  `harvest.permissions_granted`/`_revoked`). Elsewhere the flag is counted as unsupported and
+  recorded as a `manager` difference.
+- Access beyond that never follows Harvest: a person's email and active flag (except D-022) are
+  counted as unsupported and recorded in `harvest_mirror_differences` (data-model.md), which
+  `status` lists as `differences` for an administrator to settle by hand.
+  People's names follow Harvest. A created person's time zone and default and cost rates
+  (harvest-parity D-024), and a created project's type
+  (`non_billable` when Harvest does not bill it), follow Harvest when Harvest changes them (004
+  contract, "Time zones" and "Type").
 
 Shadow operations (PR 11, research R-12): the time entry step replays each entry of a page that it
 is about to apply, before the page's import transaction begins, through
@@ -153,7 +168,7 @@ calendar does not offer to reorder a day's untimed entries when one of them is s
 
 Not guarded: permissions, profiles, sign-in bindings, API tokens, OAuth, organization settings,
 plugins, notification preferences, and what the mirror leaves for an administrator to settle in
-Horae: project manager designations, a person's email and active flag (the status page's
+Horae: project manager designations (those the mirror does not follow), a person's email and active flag (the status page's
 `differences`). Adding people through sign-in provisioning or the operator CLI stays open too, as
 that is how someone reaches Horae at all.
 

@@ -1056,7 +1056,8 @@ async fn unsupported_records_and_fields_are_counted_never_errors(pool: PgPool) {
     assert!(report.errors.is_empty(), "{:?}", report.errors);
     assert_eq!(counts(&report, MirrorEntity::Expense).unsupported, 2);
     assert_eq!(counts(&report, MirrorEntity::Estimate).unsupported, 0);
-    // The manager flag; the person's own rate is the assignment's.
+    // The manager flag follows Harvest here (see the manager tests); the
+    // person's own rate is the assignment's.
     let assignments = counts(&report, MirrorEntity::UserAssignment);
     assert_eq!(
         (
@@ -1064,7 +1065,7 @@ async fn unsupported_records_and_fields_are_counted_never_errors(pool: PgPool) {
             assignments.updated,
             assignments.errored
         ),
-        (1, 1, 0)
+        (0, 1, 0)
     );
     let rate = sqlx::query_scalar!(
         "SELECT a.rate_cents FROM assignments a JOIN projects p ON p.id = a.project_id
@@ -1075,17 +1076,521 @@ async fn unsupported_records_and_fields_are_counted_never_errors(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(rate, Some(14000));
-    // The manager flag is recorded, never applied.
-    let designated = sqlx::query_scalar!(
-        "SELECT count(*) FROM project_management_assignments WHERE org_id = $1",
+}
+
+async fn designations(pool: &PgPool, org: &Org) -> i64 {
+    sqlx::query_scalar!(
+        r#"SELECT count(*) AS "count!" FROM project_management_assignments WHERE org_id = $1"#,
+        org.id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// Whether the person holds managed project read and write, and managed
+/// time read and approve, in that order.
+async fn managed_grants(pool: &PgPool, org: &Org, person: Uuid) -> [bool; 4] {
+    let grants = sqlx::query_scalar!(
+        "SELECT grants FROM person_permission_states WHERE org_id = $1 AND user_id = $2",
+        org.id,
+        person
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let has = |grant: &str| grants.iter().any(|held| held == grant);
+    [
+        "project_read_managed",
+        "project_write_managed",
+        "time_read_managed",
+        "time_approve_managed",
+    ]
+    .map(has)
+}
+
+const ALL: [bool; 4] = [true; 4];
+const NONE: [bool; 4] = [false; 4];
+
+/// The administrator saves the person's permissions, less `without`.
+async fn save_permissions(
+    pool: &PgPool,
+    org: &Org,
+    person: Uuid,
+    without: &[horae_core::permissions::catalog::Permission],
+) {
+    use crate::models::permission_editor::{PermissionRequester, ProfileAction, ProfileCommand};
+    let mut write = crate::ops::begin_gated(
+        pool,
+        crate::ops::Caller::session(org.id, org.admin),
+        crate::db::OrganizationLock::AccessChange,
+        crate::ops::WriteIsolation::ReadCommitted,
+    )
+    .await
+    .unwrap();
+    let current = crate::ops::permissions::load_person_permissions(&mut write.tx, org.id, person)
+        .await
+        .unwrap()
+        .unwrap();
+    let access_revision = sqlx::query_scalar!(
+        "SELECT access_revision FROM organizations WHERE id = $1",
+        org.id
+    )
+    .fetch_one(&mut *write.tx)
+    .await
+    .unwrap();
+    let command = ProfileCommand {
+        request_id: Uuid::now_v7(),
+        expected_access_revision: access_revision,
+        user_id: person,
+        expected_person_revision: current.revision,
+        action: ProfileAction::Edit,
+        grants: current
+            .grants
+            .iter()
+            .filter(|grant| !without.contains(grant))
+            .collect(),
+        remove_projects: vec![],
+        remove_people: vec![],
+    };
+    let requester = PermissionRequester {
+        org_id: org.id,
+        user_id: org.admin,
+    };
+    let result =
+        crate::ops::permissions::profiles::save(&mut write.tx, &write.actor, &command, requester)
+            .await;
+    write
+        .commit(result, &crate::ops::testing::Recorder::default())
+        .await
+        .unwrap();
+}
+
+fn manager_flag(harvest: &Shared, manager: bool) {
+    harvest.lock().unwrap().put("user_assignments", json!({"id":40,"project":{"id":2},"user":{"id":4},"is_active":true,"is_project_manager":manager,"use_default_rates":true,"hourly_rate":null,"budget":10,"updated_at":at(Utc::now())}));
+}
+
+async fn audited(pool: &PgPool, org: &Org) -> Vec<String> {
+    sqlx::query_scalar!(
+        "SELECT action FROM audit_log WHERE org_id = $1 AND action LIKE 'harvest.%' ORDER BY id",
+        org.id
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A Harvest project manager manages the project in Horae, with managed
+/// project read and write and managed time read and approve; when Harvest
+/// ends it, both go.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_harvest_project_manager_gets_the_project_and_loses_it_with_harvest(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+    let revision = || async {
+        sqlx::query_scalar!(
+            "SELECT access_revision FROM organizations WHERE id = $1",
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = revision().await;
+
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+    assert!(revision().await > before);
+    assert_eq!(
+        audited(&pool, &org).await,
+        [
+            "harvest.project_manager_added",
+            "harvest.permissions_granted"
+        ]
+    );
+    // No difference to settle: Horae follows Harvest here.
+    let differences = sqlx::query_scalar!(
+        "SELECT count(*) FROM harvest_mirror_differences WHERE org_id = $1 AND kind = 'manager'",
         org.id
     )
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(designated, Some(0));
+    assert_eq!(differences, Some(0));
+
+    manager_flag(&harvest, false);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+    assert_eq!(audited(&pool, &org).await.len(), 4);
+}
+
+/// A grant the person held before Harvest made them a manager stays when
+/// Harvest ends it; only what Harvest added goes.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn grants_an_administrator_gave_stay_when_harvest_ends_the_management(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    sqlx::query!(
+        "UPDATE person_permission_states SET grants = grants || '{project_read_managed}'
+          WHERE org_id = $1 AND user_id = $2",
+        org.id,
+        person
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+    manager_flag(&harvest, false);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(
+        managed_grants(&pool, &org, person).await,
+        [true, false, false, false]
+    );
+}
+
+/// After an administrator saves the person's permissions, the grants are
+/// theirs: Harvest ending the management takes the designation only.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_administrators_save_keeps_the_grants_harvest_gave(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    save_permissions(&pool, &org, person, &[]).await;
+    manager_flag(&harvest, false);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// A designation an administrator removes stays removed while Harvest's
+/// flag does not change, and the grants Harvest gave go with it.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_designation_removed_in_horae_stays_removed_until_harvest_changes(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    sqlx::query!(
+        "DELETE FROM project_management_assignments WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Harvest touches the assignment without changing the flag.
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+}
+
+fn dana_active(harvest: &Shared, active: bool) {
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":active,"updated_at":at(Utc::now())}));
+}
+
+/// An inactive person is never made a manager; one who stops being active
+/// loses Harvest's designation and grants, and gets them back when active
+/// again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn only_an_active_person_manages_a_project(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    dana_active(&harvest, false);
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+
+    dana_active(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+
+    // Archived in Horae: the next pass takes both, the flag unchanged.
+    sqlx::query!("UPDATE users SET active = false WHERE id = $1", person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+
+    // Active again: the management resumes with what Harvest had given.
+    sqlx::query!("UPDATE users SET active = true WHERE id = $1", person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// A grant an administrator removed does not come back when the person is
+/// deactivated and activated again; only a new manager flag in Harvest
+/// gives it again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_does_not_bring_back_a_grant_an_administrator_removed(pool: PgPool) {
+    use horae_core::permissions::catalog::Permission;
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    let without_approve = [true, true, true, false];
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+    save_permissions(&pool, &org, person, &[Permission::TimeApproveManaged]).await;
+    assert_eq!(managed_grants(&pool, &org, person).await, without_approve);
+
+    set_active(&pool, person, false).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    set_active(&pool, person, true).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, without_approve);
+
+    // Harvest ends the management and sets it again: that is a new flag.
+    manager_flag(&harvest, false);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// Sets the person's active flag in Horae.
+async fn set_active(pool: &PgPool, person: Uuid, active: bool) {
+    sqlx::query!("UPDATE users SET active = $2 WHERE id = $1", person, active)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// An administrator removes Harvest's designation, the person is
+/// deactivated and activated again: the designation and the grants stay
+/// gone. `pass_between` runs a pass between the removal and the
+/// deactivation.
+async fn designation_removed_then_reactivated(pool: PgPool, pass_between: bool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    sqlx::query!(
+        "DELETE FROM project_management_assignments WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    if pass_between {
+        pass(&pool, &org, &server, PassScope::Incremental)
+            .await
+            .unwrap();
+    }
+    set_active(&pool, person, false).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    set_active(&pool, person, true).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_does_not_bring_back_a_removed_designation(pool: PgPool) {
+    designation_removed_then_reactivated(pool, false).await;
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_does_not_bring_back_a_removed_designation_after_a_pass(pool: PgPool) {
+    designation_removed_then_reactivated(pool, true).await;
+}
+
+/// A person whose Harvest flag rests on a designation an administrator
+/// made gets Harvest's grants back when active again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_restores_grants_under_an_administrators_designation(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    let project = sqlx::query_scalar!(
+        "SELECT horae_id FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'project' AND harvest_import_id = 2",
+        org.id
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO project_management_assignments (id, org_id, project_id, manager_id)
+         VALUES ($1, $2, $3, $4)",
+        Uuid::now_v7(),
+        org.id,
+        project,
+        person
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+    set_active(&pool, person, false).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+    assert_eq!(designations(&pool, &org).await, 1);
+    set_active(&pool, person, true).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// An assignment Harvest deleted ends the management at the next full pass;
+/// an incremental pass cannot see it.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_full_pass_ends_the_management_of_a_deleted_assignment(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    harvest
+        .lock()
+        .unwrap()
+        .records
+        .insert("user_assignments".into(), Vec::new());
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+}
+
+/// A person whose stored permissions do not read is reported, and the pass
+/// still succeeds; the grant lands on a later pass once the state is fixed.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_unreadable_permission_state_is_reported_not_fatal(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    let set_version = |version: i32| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query!(
+                "UPDATE person_permission_states SET catalog_version = $2 WHERE user_id = $1",
+                person,
+                version
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let version = sqlx::query_scalar!(
+        "SELECT catalog_version FROM person_permission_states WHERE user_id = $1",
+        person
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    set_version(version + 100).await;
+    manager_flag(&harvest, true);
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(
+        report
+            .errors
+            .iter()
+            .any(|error| error.location == format!("person {person} permissions")),
+        "{:?}",
+        report.errors
+    );
+    // No designation without the grants that go with it.
+    assert_eq!(designations(&pool, &org).await, 0);
+    set_version(version).await;
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// A person the mirror matched rather than created keeps their permissions:
+/// the flag is recorded as a difference.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_matched_person_is_never_made_a_manager(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    // As if the account had been there before the mirror matched it.
+    sqlx::query!(
+        "UPDATE users SET created_at = created_at - interval '1 day' WHERE id = $1",
+        person
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    assert_eq!(managed_grants(&pool, &org, person).await, NONE);
     let difference = sqlx::query!(
-        "SELECT kind, harvest_value, horae_value FROM harvest_mirror_differences
+        "SELECT harvest_value, horae_value FROM harvest_mirror_differences
           WHERE org_id = $1 AND kind = 'manager'",
         org.id
     )
@@ -1137,6 +1642,28 @@ async fn a_created_person_follows_harvest_active_and_an_email_change_is_recorded
         ("dana@example.com", false)
     );
     assert_eq!(differences().await, ["email"]);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_a_timezone_change_in_harvest(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let zone = || async {
+        sqlx::query_scalar!(
+            "SELECT timezone FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(zone().await, None);
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"timezone":"Paris","updated_at":at(Utc::now())}));
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(zone().await.as_deref(), Some("Europe/Paris"));
+    assert_eq!(counts(&report, MirrorEntity::Person).updated, 1);
 }
 
 /// The person the mirror acts as is never archived by it, even when the
@@ -1474,6 +2001,28 @@ async fn a_project_bills_as_harvest_bills_it(pool: PgPool) {
     );
 }
 
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_project_harvest_stops_billing_becomes_non_billable(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let project_type = || async {
+        sqlx::query_scalar!(
+            r#"SELECT project_type::text AS "project_type!" FROM projects WHERE org_id = $1"#,
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(project_type().await, "time_and_materials");
+    harvest.lock().unwrap().put("projects", json!({"id":2,"name":"Website","client":{"id":1},"is_active":true,"is_billable":false,"bill_by":"Tasks","updated_at":at(Utc::now())}));
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(project_type().await, "non_billable");
+    // Its time leaves the billable amounts.
+    assert_eq!(billing(&pool, &org).await.3, 0);
+}
+
 /// On a project billed by person, an assignment that uses the default rates
 /// carries the person's rate, and follows it when only the person changes.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -1500,21 +2049,40 @@ async fn a_person_billed_project_carries_the_default_rate_on_the_assignment(pool
     };
     assert_eq!(member_rate().await, Some(7_000));
     assert_eq!(billing(&pool, &org).await.3, 10_500);
-    // The account has no rate.
-    let account = sqlx::query_scalar!(
-        "SELECT billable_rate_cents FROM users WHERE org_id = $1 AND email = 'dana@example.com'",
-        org.id
-    )
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(account, None);
+    // The mirror created the account, so it takes the rate too (D-024).
+    let account = || async {
+        let row = sqlx::query!(
+            "SELECT billable_rate_cents, cost_rate_cents FROM users
+              WHERE org_id = $1 AND email = 'dana@example.com'",
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (row.billable_rate_cents, row.cost_rate_cents)
+    };
+    assert_eq!(account().await, (Some(7_000), None));
 
-    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"default_hourly_rate":80,"updated_at":at(Utc::now())}));
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"default_hourly_rate":80,"cost_rate":30,"updated_at":at(Utc::now())}));
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
     assert_eq!(member_rate().await, Some(8_000));
+    assert_eq!(account().await, (Some(8_000), Some(3_000)));
+
+    // A cost rate set in Horae stays while Harvest's does not change.
+    sqlx::query!(
+        "UPDATE users SET cost_rate_cents = 4_500 WHERE org_id = $1 AND email = 'dana@example.com'",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    harvest.lock().unwrap().put("users", json!({"id":4,"email":"dana@example.com","first_name":"Dana","last_name":"Dev","is_active":true,"default_hourly_rate":85,"cost_rate":30,"updated_at":at(Utc::now())}));
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(account().await, (Some(8_500), Some(4_500)));
 }
 
 /// On a project billed by person, an inactive assignment keeps a person who

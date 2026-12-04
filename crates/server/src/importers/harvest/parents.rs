@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use horae_core::importers::harvest::keys;
 use horae_core::importers::harvest::types::{
-    EntityType, IdNotice, PersonErrorKind, PersonOutcome, ReportPerson, RowOutcome,
+    EntityType, IdNotice, PersonErrorKind, PersonOutcome, ReportPerson, RowOutcome, SourceKind,
 };
 use sqlx::{Acquire, Postgres, Transaction};
 
@@ -224,6 +224,17 @@ pub(super) async fn apply_batch(
         + data.task_assignments.len()
         + data.users.len()
         + data.user_assignments.len();
+    // The import reads every user assignment, so a manager flag it no longer
+    // sees belongs to an assignment Harvest deleted: that management ends.
+    // A connection that sees only some assignments cannot tell.
+    if range.start <= catalog
+        && range.end >= catalog
+        && report.source == SourceKind::HarvestApi
+        && !report.limited_access
+    {
+        let seen: Vec<i64> = data.user_assignments.iter().map(|a| a.id).collect();
+        super::managers::end_unseen(&mut *tx, org.org_id, &seen).await?;
+    }
     if range.end >= catalog {
         let invoices = range.start.saturating_sub(catalog)..range.end - catalog;
         // An import reads every invoice, so its catalog is the listing.
@@ -239,6 +250,7 @@ async fn resolve_person(
     org: OrgDefaults<'_>,
     shared: &HashSet<String>,
     user: &ApiUser,
+    skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     let name = user.full_name();
     let email = user.email.as_deref().map(keys::trim_ws).unwrap_or_default();
@@ -268,6 +280,15 @@ async fn resolve_person(
     let (key, horae_id, outcome, notice) =
         resolve::resolve_person(conn, org.org_id, &fields).await?;
     resolve::follow_harvest_active(conn, org.org_id, horae_id, user.is_active).await?;
+    let (_, left_out) =
+        resolve::follow_harvest_timezone(conn, org.org_id, horae_id, user.timezone.as_deref())
+            .await?;
+    skipped.extend(left_out.map(|reason| Skipped {
+        field: "timezone",
+        reason,
+    }));
+    let (_, left_out) = resolve::follow_harvest_rates(conn, org.org_id, horae_id, user).await?;
+    skipped.extend(left_out);
     Ok(Applied::Person(
         key,
         ReportPerson {
@@ -307,10 +328,19 @@ async fn resolve_assignment(
         .get(&project)
         .is_some_and(|p| p.bill_by.as_deref() == Some("People"));
     // The failed project or person is reported already.
-    if (!assignment.is_active && !by_person)
-        || cache.parent_failed(EntityType::Project, project)
+    if cache.parent_failed(EntityType::Project, project)
         || cache.parent_failed(EntityType::Person, person)
     {
+        return Ok(Applied::Assignment);
+    }
+    if !assignment.is_active && !by_person {
+        // Adds nobody, but may end the person's management of the project.
+        if let (Some(project_id), Some(user_id)) = (
+            project_id(conn, cache, org, project).await?,
+            super::provenance::lookup(&mut *conn, org.org_id, EntityType::Person, person).await?,
+        ) {
+            follow_manager(conn, org.org_id, assignment, project_id, user_id).await?;
+        }
         return Ok(Applied::Assignment);
     }
     let project_id = project_id(conn, cache, org, project).await?;
@@ -321,6 +351,7 @@ async fn resolve_assignment(
             "project {project} or person {person} of the assignment was not imported"
         )));
     };
+    follow_manager(conn, org.org_id, assignment, project_id, user_id).await?;
     let by_person = by_person && billing::created_by_import(conn, org.org_id, project_id).await?;
     if !assignment.is_active && !by_person {
         return Ok(Applied::Assignment);
@@ -340,6 +371,23 @@ async fn resolve_assignment(
     }
     billing::add_member(conn, project_id, user_id, rate).await?;
     Ok(Applied::Assignment)
+}
+
+/// Records Harvest's project manager flag where it follows Harvest
+/// (`managers.rs`); the run applies it once it commits.
+async fn follow_manager(
+    conn: &mut sqlx::PgConnection,
+    org_id: uuid::Uuid,
+    assignment: &ApiUserAssignment,
+    project_id: uuid::Uuid,
+    user_id: uuid::Uuid,
+) -> sqlx::Result<()> {
+    if super::managers::follows(conn, org_id, project_id, user_id).await? {
+        let manager = assignment.is_active && assignment.is_project_manager;
+        super::managers::record(conn, org_id, assignment.id, (project_id, user_id), manager)
+            .await?;
+    }
+    Ok(())
 }
 
 async fn project_id(
@@ -426,7 +474,9 @@ async fn resolve_parent(
     skipped: &mut Vec<Skipped>,
 ) -> Result<Applied, RowFailure> {
     Ok(Applied::Parents(match parent {
-        Parent::Person(user) => return resolve_person(conn, org, &catalog.shared, user).await,
+        Parent::Person(user) => {
+            return resolve_person(conn, org, &catalog.shared, user, skipped).await;
+        }
         Parent::TaskAssignment(assignment) => {
             return resolve_task_assignment(conn, cache, org, assignment, skipped).await;
         }

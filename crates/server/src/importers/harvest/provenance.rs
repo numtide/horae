@@ -34,6 +34,38 @@ where
     Ok(row)
 }
 
+/// Records `value` as the last one Harvest gave `key` of the record, and
+/// returns whether it differs from the one recorded before (always, the first
+/// time). A field followed this way moves in Horae only when Harvest changes
+/// it, so an edit made in Horae stays (harvest-parity D-022).
+pub async fn harvest_changed<'e, E>(
+    exec: E,
+    org_id: Uuid,
+    entity: EntityType,
+    horae_id: Uuid,
+    key: &str,
+    value: &serde_json::Value,
+) -> sqlx::Result<bool>
+where
+    E: sqlx::PgExecutor<'e>,
+{
+    let changed = sqlx::query!(
+        r#"UPDATE harvest_import_map
+              SET harvest_seen = jsonb_set(harvest_seen, ARRAY[$4::text], $5)
+            WHERE org_id = $1 AND harvest_entity_type = $2::harvest_entity_type
+              AND horae_id = $3 AND harvest_seen -> $4::text IS DISTINCT FROM $5"#,
+        org_id,
+        entity.as_str() as _,
+        horae_id,
+        key,
+        value,
+    )
+    .execute(exec)
+    .await?
+    .rows_affected();
+    Ok(changed > 0)
+}
+
 /// Persist (or refresh) the provenance mapping for a Harvest record. Idempotent:
 /// re-recording the same `(org, entity, harvest_import_id)` updates the Horae id and the
 /// last-seen `updated_at` rather than failing.
