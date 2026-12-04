@@ -18,6 +18,13 @@
 //! Billing belongs to Harvest only on the projects the import created. A
 //! Horae project the import matched by code or name keeps its own.
 //!
+//! A project Harvest does not bill (`is_billable` false) is `non_billable`,
+//! and a billable one `time_and_materials`. The type follows Harvest only when
+//! Harvest's changes from the last one a run read, so a type set in Horae
+//! stays. Only the type changes: Harvest reports a non-billable project with
+//! `bill_by` `none` and non-billable task assignments (and sometimes a stale
+//! `hourly_rate`), which the rate mode and task links above already carry.
+//!
 //! On a project billed by person, an assignment that uses the person's
 //! default rates carries that rate, and a person whose assignment Harvest
 //! made inactive stays a member, at the assignment's rate, once they have
@@ -27,6 +34,7 @@
 //! belongs to imports, and the rate is reported.
 
 use horae_core::importers::harvest::convert;
+use horae_core::importers::harvest::types::EntityType;
 use sqlx::PgConnection;
 use uuid::Uuid;
 
@@ -240,6 +248,46 @@ pub async fn carry(
     {
         skipped.push(left_out);
     }
+    follow_project_type(conn, org_id, project, project_id).await
+}
+
+/// The Horae project type of a Harvest project.
+pub fn project_type(project: &ApiProject) -> &'static str {
+    if project.is_billable {
+        "time_and_materials"
+    } else {
+        "non_billable"
+    }
+}
+
+/// Gives the project Harvest's type when Harvest's changes from the last one
+/// a run read, so a type set in Horae stays until Harvest changes it.
+async fn follow_project_type(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    project: &ApiProject,
+    project_id: Uuid,
+) -> sqlx::Result<()> {
+    let project_type = project_type(project);
+    if super::provenance::harvest_changed(
+        &mut *conn,
+        org_id,
+        EntityType::Project,
+        project_id,
+        "project_type",
+        &project_type.into(),
+    )
+    .await?
+    {
+        sqlx::query!(
+            "UPDATE projects SET project_type = $2::text::project_type
+              WHERE id = $1 AND project_type::text <> $2",
+            project_id,
+            project_type,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
     Ok(())
 }
 
@@ -369,9 +417,9 @@ pub async fn link_task(
 
 /// The rate of a person's assignment: its own when it does not use the
 /// person's default rates. When it does, on a project billed by person, the
-/// person's default billable rate, because people's rates stay off their
-/// accounts (spec 019 FR-011) and the assignment is where Horae can price
-/// their time. Otherwise none.
+/// person's default billable rate, kept on the assignment (harvest-parity
+/// D-021) whether or not the account also carries it (D-024). Otherwise
+/// none.
 pub fn assignment_rate(
     assignment: &ApiUserAssignment,
     default_rate: Option<&serde_json::Number>,

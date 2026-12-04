@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET cost_rate_cents = 4_500 WHERE org_id = $1 AND email = 'dana@example.com'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "57d6fd2acf0e9d11e650be921dcc1e45509df7b4781df8169984eee2d1ce2355"
+}

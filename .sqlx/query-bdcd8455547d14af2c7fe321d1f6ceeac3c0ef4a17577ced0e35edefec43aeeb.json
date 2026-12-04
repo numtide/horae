@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_permission_grants SET suspended = false\n              WHERE org_id = $1 AND user_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bdcd8455547d14af2c7fe321d1f6ceeac3c0ef4a17577ced0e35edefec43aeeb"
+}

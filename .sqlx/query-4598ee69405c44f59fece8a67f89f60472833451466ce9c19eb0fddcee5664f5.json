@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE projects SET project_type = $2::text::project_type\n              WHERE id = $1 AND project_type::text <> $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4598ee69405c44f59fece8a67f89f60472833451466ce9c19eb0fddcee5664f5"
+}

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 'project_write_managed' = ANY(s.grants) AS \"write!\"\n                 FROM person_permission_states s JOIN users u ON u.id = s.user_id\n                WHERE s.org_id = $1 AND u.email = 'new@example.com'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "write!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0b6f89d8f8a8cd5c2f58a2231e3b2e9e3b153bdf9d3b7788ddf202638502f6ad"
+}

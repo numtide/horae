@@ -113,12 +113,15 @@ pub(crate) struct Listed<T> {
 /// (`0006_updated_at_at_write.sql`), so a transaction that has not written
 /// yet can only stamp later than this. `pg_stat_activity` shows other
 /// sessions' transactions only for the same role, which every Horae writer
-/// uses.
+/// uses. Only client backends count: an autovacuum ANALYZE holds an xid while
+/// it writes statistics and stamps no row, and a superuser connection sees it,
+/// so it would hold back rows that were already committed.
 pub(crate) async fn horizon(tx: &mut PgConnection) -> Result<DateTime<Utc>, ApiError> {
     sqlx::query_scalar!(
         r#"SELECT LEAST(statement_timestamp(),
              (SELECT min(xact_start) FROM pg_stat_activity
               WHERE datname = current_database() AND backend_xid IS NOT NULL
+                AND backend_type = 'client backend'
                 AND pid <> pg_backend_pid())) AS "horizon!: DateTime<Utc>""#
     )
     .fetch_one(tx)

@@ -558,7 +558,6 @@ async fn billing(
             invoice: id,
             voided_in_horae: voided,
         },
-        Some(InvoiceSlot::Draft) => Billing::Draft,
         Some(InvoiceSlot::Failed) | None => Billing::Missing,
     })
 }

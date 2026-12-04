@@ -13,9 +13,7 @@ pub use super::types::LinkConflictKind;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Billing {
     NotBilled,
-    /// Billed on a Harvest draft, which is not imported (Q1).
-    Draft,
-    /// Billed on a Harvest invoice imported as `invoice`. `voided_in_horae`
+    /// Billed on a Harvest invoice, draft or issued, imported as `invoice`. `voided_in_horae`
     /// is true while someone's void in Horae stands (FR-016).
     Imported {
         invoice: Uuid,
@@ -78,8 +76,8 @@ pub fn decide(harvest: Billing, current: Current) -> LinkAction {
         (Billing::Imported { .. }, _) => Unlink,
         (Billing::Missing, Current::BilledWithoutInvoice) => Keep,
         (Billing::Missing, _) => MarkBilled,
-        (Billing::NotBilled | Billing::Draft, Current::Unbilled) => Keep,
-        (Billing::NotBilled | Billing::Draft, _) => Unlink,
+        (Billing::NotBilled, Current::Unbilled) => Keep,
+        (Billing::NotBilled, _) => Unlink,
     }
 }
 
@@ -123,11 +121,7 @@ mod tests {
                 OnHorae,
                 Conflict(LinkConflictKind::BilledInHorae),
             ),
-            (Billing::Draft, OnHorae, Keep),
             (Billing::NotBilled, OnHorae, Keep),
-            (Billing::Draft, Unbilled, Keep),
-            (Billing::Draft, OnImported(I), Unlink),
-            (Billing::Draft, BilledWithoutInvoice, Unlink),
             (Billing::Missing, Unbilled, MarkBilled),
             (Billing::Missing, OnImported(I), MarkBilled),
             (Billing::Missing, BilledWithoutInvoice, Keep),
@@ -146,7 +140,6 @@ mod tests {
             ),
             (voided(I), Submitted, Keep),
             (Billing::NotBilled, Submitted, Keep),
-            (Billing::Draft, Submitted, Keep),
         ] {
             assert_eq!(
                 decide(harvest, current),
@@ -163,7 +156,6 @@ mod tests {
     fn billing() -> impl Strategy<Value = Billing> {
         prop_oneof![
             Just(Billing::NotBilled),
-            Just(Billing::Draft),
             Just(Billing::Missing),
             (invoice(), any::<bool>()).prop_map(|(invoice, voided_in_horae)| {
                 Billing::Imported {

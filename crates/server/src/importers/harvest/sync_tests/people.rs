@@ -307,6 +307,226 @@ async fn a_change_in_horae_stays_until_harvest_changes(pool: PgPool) {
     assert!(active(&pool, org, "new@example.com").await);
 }
 
+async fn timezone(pool: &PgPool, org: Uuid, email: &str) -> Option<String> {
+    sqlx::query_scalar!(
+        "SELECT timezone FROM users WHERE org_id = $1 AND email = $2",
+        org,
+        email
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+/// A created person takes Harvest's zone, as an IANA name, and follows it
+/// only when Harvest changes it; a matched account keeps its own.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_harvest_timezone_changes(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    let import = |data: HarvestData, run: u32| {
+        let pool = pool.clone();
+        async move {
+            apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(run))
+                .await
+                .unwrap()
+        }
+    };
+    data.users[0].timezone = Some("Berlin".into());
+    data.users[1].timezone = Some("Mountain Time (US & Canada)".into());
+    import(data.clone(), 4).await;
+    assert_eq!(timezone(&pool, org, "known@example.com").await, None);
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("America/Denver")
+    );
+    // Set in Horae: stays while Harvest's does not change.
+    sqlx::query!(
+        "UPDATE users SET timezone = 'Europe/Madrid' WHERE org_id = $1 AND email = $2",
+        org,
+        "new@example.com"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    import(data.clone(), 5).await;
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("Europe/Madrid")
+    );
+    // Changed in Harvest: lands.
+    data.users[1].timezone = Some("London".into());
+    import(data.clone(), 6).await;
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("Europe/London")
+    );
+    // A name Horae has no zone for is reported and changes nothing.
+    data.users[1].timezone = Some("Atlantis".into());
+    let report = import(data.clone(), 7).await;
+    assert!(
+        report
+            .row_errors
+            .iter()
+            .any(|error| error.source_location.ends_with("timezone")),
+        "{:?}",
+        report.row_errors
+    );
+    assert_eq!(
+        timezone(&pool, org, "new@example.com").await.as_deref(),
+        Some("Europe/London")
+    );
+}
+
+async fn rates(pool: &PgPool, org: Uuid, email: &str) -> (Option<i64>, Option<i64>) {
+    let row = sqlx::query!(
+        "SELECT billable_rate_cents, cost_rate_cents FROM users WHERE org_id = $1 AND email = $2",
+        org,
+        email
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (row.billable_rate_cents, row.cost_rate_cents)
+}
+
+/// A created person takes Harvest's default and cost rates and follows
+/// them only when Harvest changes them (harvest-parity D-024); the matched
+/// account keeps its own (spec 019 FR-003).
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_created_person_follows_harvest_rate_changes(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    let import = |data: HarvestData, run: u32| {
+        let pool = pool.clone();
+        async move {
+            apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(run))
+                .await
+                .unwrap()
+        }
+    };
+    data.users[0].default_hourly_rate = Some("90".parse().unwrap());
+    data.users[1].default_hourly_rate = Some("57".parse().unwrap());
+    data.users[1].cost_rate = Some("31.5".parse().unwrap());
+    import(data.clone(), 4).await;
+    assert_eq!(rates(&pool, org, "known@example.com").await, (None, None));
+    assert_eq!(
+        rates(&pool, org, "new@example.com").await,
+        (Some(5_700), Some(3_150))
+    );
+    // Set in Horae: stays while Harvest's does not change.
+    sqlx::query!(
+        "UPDATE users SET billable_rate_cents = 6_000 WHERE org_id = $1 AND email = $2",
+        org,
+        "new@example.com"
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    import(data.clone(), 5).await;
+    assert_eq!(
+        rates(&pool, org, "new@example.com").await,
+        (Some(6_000), Some(3_150))
+    );
+    // Changed in Harvest: lands, including a rate Harvest removes.
+    data.users[1].default_hourly_rate = Some("65".parse().unwrap());
+    data.users[1].cost_rate = None;
+    import(data.clone(), 6).await;
+    assert_eq!(
+        rates(&pool, org, "new@example.com").await,
+        (Some(6_500), None)
+    );
+    // A rate Horae cannot keep exactly is reported and changes nothing.
+    data.users[1].default_hourly_rate = Some("65.555".parse().unwrap());
+    let report = import(data.clone(), 7).await;
+    assert!(
+        report
+            .row_errors
+            .iter()
+            .any(|error| error.source_location == "person 5 default_hourly_rate"),
+        "{:?}",
+        report.row_errors
+    );
+    assert_eq!(
+        rates(&pool, org, "new@example.com").await,
+        (Some(6_500), None)
+    );
+}
+
+/// The import makes a created person a manager of a created project when
+/// Harvest does, with the managed grants, and a later import that finds the
+/// flag gone, the assignment inactive or deleted takes both back.
+/// The matched account is never made one.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_import_follows_harvest_project_managers(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = people_data();
+    data.users[1].is_active = true;
+    data.user_assignments = serde_json::from_value(json!([
+        {"id":60,"project":{"id":2},"user":{"id":5},"is_project_manager":true},
+        {"id":61,"project":{"id":2},"user":{"id":4},"is_project_manager":true}
+    ]))
+    .unwrap();
+    let managers = || async {
+        sqlx::query!(
+            r#"SELECT u.email,
+                      'project_write_managed' = ANY(s.grants) AS "write!"
+                 FROM project_management_assignments d
+                 JOIN users u ON u.id = d.manager_id
+                 JOIN person_permission_states s ON s.user_id = u.id
+                WHERE d.org_id = $1 ORDER BY u.email"#,
+            org
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| (row.email, row.write))
+        .collect::<Vec<_>>()
+    };
+    let write_grant = || async {
+        sqlx::query_scalar!(
+            r#"SELECT 'project_write_managed' = ANY(s.grants) AS "write!"
+                 FROM person_permission_states s JOIN users u ON u.id = s.user_id
+                WHERE s.org_id = $1 AND u.email = 'new@example.com'"#,
+            org
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    assert_eq!(managers().await, [("new@example.com".to_owned(), true)]);
+
+    data.user_assignments[0].is_active = false;
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert!(managers().await.is_empty());
+    assert!(!write_grant().await);
+
+    // A preview records and applies nothing.
+    data.user_assignments[0].is_active = true;
+    apply_api_data(&pool, org, "USD", ImportMode::DryRun, &data, day(6))
+        .await
+        .unwrap();
+    assert!(managers().await.is_empty());
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert_eq!(managers().await, [("new@example.com".to_owned(), true)]);
+
+    // Harvest deleted the assignment: the import reads them all, so it ends.
+    data.user_assignments.remove(0);
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &data, day(7))
+        .await
+        .unwrap();
+    assert!(managers().await.is_empty());
+    assert!(!write_grant().await);
+}
+
 /// A created person who became the organization's last active administrator
 /// is not archived by Harvest; a matched member is not archived either.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

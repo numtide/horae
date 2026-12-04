@@ -244,13 +244,14 @@ async fn each_project_prices_by_its_harvest_billing_method(pool: PgPool) {
     .into_iter()
     .map(|row| (row.email, row.billable_rate_cents, row.cost_rate_cents))
     .collect::<Vec<_>>();
-    // People's rates stay off their accounts (spec 019 FR-011); the
-    // assignment that uses the default rate carries it instead.
+    // A created person takes Harvest's rates (harvest-parity D-024); the
+    // matched account keeps its own (spec 019 FR-003). The assignment that
+    // uses the default rate carries it too.
     assert_eq!(
         people,
         [
             ("known@example.com".to_owned(), None, None),
-            ("second@example.com".to_owned(), None, None),
+            ("second@example.com".to_owned(), Some(6_000), None),
         ]
     );
     assert_eq!(
@@ -369,9 +370,14 @@ async fn a_rate_horae_cannot_keep_is_left_out_on_its_own(pool: PgPool) {
     let report = apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
         .await
         .unwrap();
+    // The person's own rate (D-024) is reported on the person too.
     assert_eq!(
         errors(&report),
         [
+            (
+                "person 5 default_hourly_rate",
+                "rate 60.001 has more than two decimals"
+            ),
             (
                 "project 20 hourly_rate",
                 "rate 100.005 has more than two decimals"
@@ -474,6 +480,67 @@ async fn an_inactive_assignment_keeps_a_person_with_time_on_a_people_project(poo
     assert!(report.row_errors.is_empty(), "{:?}", report.row_errors);
     assert_eq!(members(&pool, org, 22).await, expected(7_000));
     assert_eq!(spent(&pool, org).await[&22], (240, Some(28_000)));
+}
+
+async fn project_type(pool: &PgPool, org: Uuid, harvest_id: i64) -> String {
+    let project = project_id(pool, org, harvest_id).await;
+    sqlx::query_scalar!(
+        r#"SELECT project_type::text AS "project_type!" FROM projects WHERE id = $1"#,
+        project,
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+async fn set_project_type(pool: &PgPool, org: Uuid, harvest_id: i64, project_type: &str) {
+    let project = project_id(pool, org, harvest_id).await;
+    sqlx::query!(
+        "UPDATE projects SET project_type = $2::text::project_type WHERE id = $1",
+        project,
+        project_type,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_project_harvest_does_not_bill_is_non_billable_until_harvest_changes_it(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = billing_data();
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(4))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 24).await, "non_billable");
+    assert_eq!(project_type(&pool, org, 20).await, "time_and_materials");
+    // Its entries stay out of billable amounts, as in Harvest.
+    assert_eq!(reported(&pool, org).await[&24], Some(0));
+
+    // A type set in Horae stays while Harvest's does not change.
+    set_project_type(&pool, org, 20, "non_billable").await;
+    set_project_type(&pool, org, 21, "non_billable").await;
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(5))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 20).await, "non_billable");
+
+    // A change in Harvest lands, either way.
+    data.projects[0].is_billable = false;
+    data.projects[1].is_billable = true;
+    data.projects[4].is_billable = true;
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(6))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 20).await, "non_billable");
+    // Harvest's 21 is billable as before: Horae's type stays.
+    assert_eq!(project_type(&pool, org, 21).await, "non_billable");
+    assert_eq!(project_type(&pool, org, 24).await, "time_and_materials");
+    data.projects[0].is_billable = true;
+    apply_api_data(&pool, org, "EUR", ImportMode::Commit, &data, day(7))
+        .await
+        .unwrap();
+    assert_eq!(project_type(&pool, org, 20).await, "time_and_materials");
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

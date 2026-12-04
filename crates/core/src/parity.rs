@@ -255,13 +255,8 @@ pub struct EntrySums {
     pub exact_minutes: i128,
     /// Σ each entry's whole minutes, half up: what the importer stores.
     pub minutes: i64,
-    /// Σ |hours × 60 − whole minutes| per entry, in minutes × 10^9: how far
-    /// converting each entry to minutes moved it.
-    pub minute_residue: i128,
     /// Σ rate × hours, in hundredths × 10^9.
     pub exact_amount: i128,
-    /// Σ rate × hours, each entry rounded half up to the currency's step.
-    pub amount_per_entry: i64,
     /// Σ Horae's line amount of each entry's whole minutes at its rate.
     pub amount_of_lines: i64,
     pub entries: u32,
@@ -276,23 +271,9 @@ impl EntrySums {
                 let whole = div_half_up(scaled * 60, SCALE);
                 self.exact_minutes += scaled * 60;
                 self.minutes += i64::try_from(whole).unwrap_or(i64::MAX);
-                self.minute_residue += (scaled * 60 - whole * SCALE).abs();
                 self.entries += 1;
             }
             None => self.invalid = true,
-        }
-    }
-
-    /// These sums without `part`'s amounts, when Harvest's share of `part`
-    /// is taken as its per-entry amounts: what that differs from `part`'s
-    /// exact sum stays in as slack.
-    pub fn less_amounts(&self, part: &EntrySums) -> EntrySums {
-        EntrySums {
-            exact_amount: self.exact_amount - i128::from(part.amount_per_entry) * SCALE,
-            amount_per_entry: self.amount_per_entry - part.amount_per_entry,
-            amount_of_lines: self.amount_of_lines - part.amount_of_lines,
-            invalid: self.invalid || part.invalid,
-            ..*self
         }
     }
 
@@ -302,21 +283,7 @@ impl EntrySums {
     pub fn with_harvest_only(&self, part: &EntrySums) -> EntrySums {
         EntrySums {
             exact_minutes: self.exact_minutes + part.exact_minutes,
-            minute_residue: self.minute_residue + part.minute_residue,
             exact_amount: self.exact_amount + part.exact_amount,
-            amount_per_entry: self.amount_per_entry + part.amount_per_entry,
-            ..*self
-        }
-    }
-
-    /// These sums without `part`'s amounts at all, for a share Harvest's
-    /// amount leaves out.
-    pub fn without_amounts(&self, part: &EntrySums) -> EntrySums {
-        EntrySums {
-            exact_amount: self.exact_amount - part.exact_amount,
-            amount_per_entry: self.amount_per_entry - part.amount_per_entry,
-            amount_of_lines: self.amount_of_lines - part.amount_of_lines,
-            invalid: self.invalid || part.invalid,
             ..*self
         }
     }
@@ -327,11 +294,7 @@ impl EntrySums {
             self.invalid = true;
             return;
         };
-        let step = i128::from(crate::money::amount_step(currency));
-        let exact = i128::from(rate_cents) * scaled;
-        self.exact_amount += exact;
-        self.amount_per_entry +=
-            i64::try_from(div_half_up(exact, SCALE * step) * step).unwrap_or(0);
+        self.exact_amount += i128::from(rate_cents) * scaled;
         let minutes = i32::try_from(div_half_up(scaled * 60, SCALE)).unwrap_or(i32::MAX);
         // A correction's line takes back what the same positive line adds:
         // half up on the magnitude, as `div_half_up` rounds.
@@ -346,9 +309,11 @@ impl EntrySums {
 /// checked against Harvest's entries on its own: Horae must hold exactly
 /// the sum of each entry's whole minutes, and Harvest's rows must print the
 /// entries' exact sum of decimal hours to within half their last digit (at
-/// least [`REPORT_DECIMALS`]) plus the entries' minute-conversion residue,
-/// since Harvest's report may sum a finer time than the listing's hours; in
-/// integers, in minutes × 10^9. Unreadable text is never explained.
+/// least [`REPORT_DECIMALS`], so 0.005 h a row): Harvest's reports are the
+/// exact sums of the hours its listing gives. The gap between the two sides
+/// is then at most that printing plus what converting each entry to whole
+/// minutes moved it. In integers, in minutes × 10^9. Unreadable text is
+/// never explained.
 pub fn hours_explained(rows: &[&str], horae_minutes: i64, entries: &EntrySums) -> bool {
     if entries.invalid || horae_minutes != entries.minutes {
         return false;
@@ -363,15 +328,14 @@ pub fn hours_explained(rows: &[&str], horae_minutes: i64, entries: &EntrySums) -
         // Half a unit of the last digit, in minutes × 10^9.
         printing += 30 * SCALE / 10_i128.pow(decimals(row).max(REPORT_DECIMALS));
     }
-    (printed - entries.exact_minutes).abs() <= printing + entries.minute_residue
+    (printed - entries.exact_minutes).abs() <= printing
 }
 
 /// Whether rounding explains a difference in a report amount (FR-031). Each
 /// side is checked against Harvest's entries on its own: Horae's value is
 /// the sum of its own lines and exactly the sum of each entry's line at its
-/// whole minutes; Harvest's total is either its entries' exact sum printed
-/// in `rows` rows (half a step each) or the sum of each entry's rounded
-/// amount. In hundredths × 10^9.
+/// whole minutes; Harvest's total is its entries' exact sum printed in
+/// `rows` rows, half a step each. In hundredths × 10^9.
 pub fn amount_explained(
     harvest: i64,
     horae: i64,
@@ -384,7 +348,7 @@ pub fn amount_explained(
         return false;
     }
     let printed = 2 * (i128::from(harvest) * SCALE - entries.exact_amount).abs();
-    printed <= i128::from(rows) * i128::from(step) * SCALE || harvest == entries.amount_per_entry
+    printed <= i128::from(rows) * i128::from(step) * SCALE
 }
 
 /// Whether one entry's minutes are its decimal hours to within half a

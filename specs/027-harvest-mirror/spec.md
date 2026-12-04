@@ -126,7 +126,8 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
 - Report hours may differ by half a minute per entry (Harvest sums decimal hours, Horae whole
   minutes) plus half the report's last digit; such a difference is `rounding`, with the bound's
   inputs kept in the finding. An entry's minutes match its hours within half a minute.
-- Harvest's draft invoices, which the importer leaves out, are known `unsupported`.
+- Harvest's draft invoices, which the importer leaves out, are known `unsupported`. (Since
+  2026-12-03 drafts are imported, spec 025 Q15, and compared like issued invoices.)
 
 Review of PR 7, same day: an independent review planted seven differences that came out clean. The
 maintainer approved these corrections, which supersede the bullets above where they differ:
@@ -572,9 +573,13 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   Harvest id with the importer's mapping and conversions (hours to integer minutes, amounts to minor
   units with their currency), so that a record imported once and mirrored afterwards is the same
   record. Assignment fields Horae has no place for are counted as unsupported fields, not errors.
-  A user assignment is project membership in Horae (`assignments`, with its rate); a project
-  manager flag, and a person's email and active flag, are never applied and are recorded for an
-  administrator (decided 2026-12-01, research R-3). Invoices are read before time entries, which
+  A user assignment is project membership in Horae (`assignments`, with its rate); a person's
+  email and active flag are never applied and are recorded for an administrator (decided
+  2026-12-01, research R-3). *Project managers (decided 2026-12-03, research R-3 update):* on a
+  project and a person the import or the mirror created, the manager flag follows Harvest when it
+  changes, with the designation, managed project read and write and managed time read and approve;
+  elsewhere it is recorded for
+  an administrator. Invoices are read before time entries, which
   link to them (the import's order). *Billing (decided 2026-12-02, harvest-parity D-021):* a pass
   applies Harvest's billing (rate mode, project rate, task rates, currency) with the importer's
   `billing.rs`, and only to projects the import or the mirror created. A Horae project they matched
@@ -681,7 +686,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
     and pricing give for the aggregate's own Harvest entries (and, for amounts, the sum of its own
     lines), and whose Harvest value is those entries' exact sum to within half the report's last
     digit (for hours, plus what converting each entry to whole minutes moved it);
-  - unsupported: what Horae does not model (Harvest's draft invoices). Projects billed by person
+  - unsupported: what Horae does not model. Harvest's draft invoices are imported (spec 025 Q15)
+    and compared like issued ones. Projects billed by person
     are compared like any other since the import carries people's rates (#499);
   - not imported: a field the importer does not carry yet (FR-028); in a report amount the
     share of fixed-fee projects, when the rest of the aggregate agrees; and Harvest entries with

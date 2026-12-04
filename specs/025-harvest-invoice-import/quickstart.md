@@ -18,7 +18,7 @@ cargo test -p horae-core importers::harvest
 
 Expect passing tests for: exact conversion per currency (refusing `10.005` in EUR and `10.5` in JPY,
 accepting `-25.00`), the adds-up check (a one-cent difference is reported with its size), the state
-mapping (draft → skip, unknown → error), and every row of the link table (research R-6) including the
+mapping (draft → Draft, unknown → error), and every row of the link table (research R-6) including the
 property that `decide` never links an entry on a Horae-made invoice.
 
 ## 2. Importer against the Harvest test server
@@ -33,8 +33,8 @@ per-line taxes and a credit line, one with a number a Horae invoice already uses
 not add up, and entries billed on each, plus an entry billed on an invoice the list does not return.
 Expect after a commit:
 
-- invoices: created 5, errored 2, drafts skipped 1;
-- entries on imported invoices are `invoiced` and linked; entries on the draft are `open`; entries on
+- invoices: created 4, errored 2 (the draft among the created);
+- entries on imported invoices, the draft included, are `invoiced` and linked; entries on
   the two failed invoices and the missing one are `invoiced` with no invoice;
 - the preview before it reports the same counts and leaves every table unchanged;
 - a second identical run counts every invoice skipped and links nothing;

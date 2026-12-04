@@ -178,19 +178,19 @@ fn report_hours_allow_what_converting_the_entries_produced() {
     assert!(hours_explained(&["19.80"], 1200, &meetings));
     assert!(!hours_explained(&["19.80"], 1210, &meetings));
     assert!(!hours_explained(&["19.80"], 1190, &meetings));
-    // Harvest's side may print anywhere from its entries' exact sum (1188)
-    // to their whole minutes (1200), the 12 minutes the conversion moved,
-    // plus half its last digit, and no further.
-    assert_eq!(meetings.minute_residue, 12 * 1_000_000_000);
-    assert!(hours_explained(&["19.82"], 1200, &meetings));
-    assert!(hours_explained(&["20.00"], 1200, &meetings));
-    assert!(!hours_explained(&["20.01"], 1200, &meetings));
-    assert!(!hours_explained(&["19.59"], 1200, &meetings));
-    // 1.41 h and 1.42 h are 84.6 and 85.2 minutes, stored as 85 each: a
-    // report of 2.84 h is within the 0.6 minutes the conversion moved.
+    // Harvest's side prints its entries' exact sum (1188 minutes) to half
+    // its last digit, 0.005 h, and no further: the 12 minutes the
+    // conversion moved are Horae's side only. A 19.82 h report is 1.2
+    // minutes off its own entries, which no printing explains.
+    assert!(!hours_explained(&["19.82"], 1200, &meetings));
+    assert!(!hours_explained(&["20.00"], 1200, &meetings));
+    assert!(!hours_explained(&["19.79"], 1200, &meetings));
+    // 1.41 h and 1.42 h are 84.6 and 85.2 minutes, stored as 85 each: 2.83 h
+    // is their exact sum, and 2.84 h a hundredth more than it.
     let pair = sums(&["1.41", "1.42"]);
-    assert!(hours_explained(&["2.84"], 170, &pair));
-    assert!(!hours_explained(&["2.84"], 171, &pair));
+    assert!(hours_explained(&["2.83"], 170, &pair));
+    assert!(!hours_explained(&["2.84"], 170, &pair));
+    assert!(!hours_explained(&["2.83"], 171, &pair));
     // Whole quarter hours convert exactly: two missing entries are not
     // rounding, however many entries the aggregate has.
     let quarters = sums(&["0.25"; 60]);
@@ -223,8 +223,11 @@ fn report_amounts_allow_what_rounding_the_entries_produced() {
     assert_eq!(entries.amount_of_lines, 9_999);
     assert!(amount_explained(10_000, 9_999, 9_999, 1, &entries, 1));
     assert!(!amount_explained(10_002, 9_999, 9_999, 1, &entries, 1));
-    // Harvest may also sum each entry's rounded amount.
-    assert!(amount_explained(9_999, 9_999, 9_999, 1, &entries, 1));
+    // Harvest prints its entries' exact sum: the sum of each entry's rounded
+    // amount (99.99) is a cent off it, more than one row's printing hides.
+    assert!(!amount_explained(9_999, 9_999, 9_999, 1, &entries, 1));
+    // Two printed rows hide a cent.
+    assert!(amount_explained(9_999, 9_999, 9_999, 2, &entries, 1));
     // Horae must hold exactly its lines' sum, even when that matches Harvest.
     assert!(!amount_explained(10_000, 10_000, 10_000, 1, &entries, 1));
     // Horae's report is not the sum of its own lines.

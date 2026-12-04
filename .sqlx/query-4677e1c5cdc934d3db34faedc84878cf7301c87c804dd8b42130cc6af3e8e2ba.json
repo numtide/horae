@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT h.harvest_assignment_id, h.project_id, h.user_id, h.designation_id\n           FROM harvest_project_managers h JOIN users u ON u.id = h.user_id\n          WHERE h.org_id = $1 AND h.manager AND h.applied AND NOT u.active\n            AND h.designation_id IS NOT NULL\n          ORDER BY h.harvest_assignment_id FOR UPDATE OF h",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "harvest_assignment_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "designation_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "4677e1c5cdc934d3db34faedc84878cf7301c87c804dd8b42130cc6af3e8e2ba"
+}

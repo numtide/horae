@@ -84,8 +84,8 @@ connection and a committed full import; the mirror can stay off.
    layer,entity,harvest_id,horae_id,aggregate_key,bound,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id
    ```
 
-   Sort by `class` and `rule`. Rows with `class = known` are explained (`rounding`, `unsupported`
-   for draft invoices, `not_imported` and
+   Sort by `class` and `rule`. Rows with `class = known` are explained (`rounding`, `unsupported`,
+   `not_imported` and
    `created_in_horae`, one row per field or entity with the number of records) or not compared yet
    (`in_flight`, `stale`). The others are the differences to look at: `missing_in_horae`,
    `extra_in_horae` (with the mirror off this includes records deleted in Harvest since the import)
@@ -93,6 +93,12 @@ connection and a committed full import; the mirror can stay off.
    A first run shows them as pending (`confirmed = false`); run again to confirm them. An older
    month is compared every few nights, and confirmed when the next run that compares it finds the
    same difference.
+
+   Before turning the mirror on, run `--all-months` once and read its findings. A nightly run
+   compares the recent months and only twelve older ones, so a difference in an older month can
+   stay out of sight for days. The full run compares the totals of every month from Harvest's
+   first entry to the current month. Horae time dated outside that range is still compared entry by
+   entry.
 
 1. To keep checking every night: `horae parity schedule --at 02:30` (organization time zone);
    `horae parity schedule --off` stops it.

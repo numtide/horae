@@ -173,6 +173,45 @@ async fn imported_invoices_are_read_only_apart_from_their_status(pool: PgPool) {
     );
 }
 
+/// A draft imported from Harvest is sent from Harvest: here it can only be
+/// voided, which reopens its time.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+#[serial_test::serial]
+async fn an_imported_draft_can_only_be_voided(pool: PgPool) {
+    let ids = seed(&pool, BuiltInProfile::Administrator).await;
+    let (org, actor) = (ids.org_id, ids.user_id);
+    let draft = imported_invoice(&pool, &ids, "H-1").await;
+    sqlx::query!("UPDATE invoices SET status = 'draft' WHERE id = $1", draft)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let billed = billed_entry(&pool, &ids, "2026-09-10", Some(draft)).await;
+
+    for target in [
+        InvoiceStatus::Sent,
+        InvoiceStatus::Paid,
+        InvoiceStatus::Closed,
+    ] {
+        assert!(
+            transition_invoice(&pool, org, draft, target, actor)
+                .await
+                .is_err(),
+            "{target}"
+        );
+    }
+    transition_invoice(&pool, org, draft, InvoiceStatus::Void, actor)
+        .await
+        .unwrap();
+    let state = sqlx::query!(
+        r#"SELECT state AS "state: EntryState", invoice_id FROM time_entries WHERE id = $1"#,
+        billed
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((state.state, state.invoice_id), (EntryState::Open, None));
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 #[serial_test::serial]
 async fn time_harvest_billed_is_never_offered_again(pool: PgPool) {

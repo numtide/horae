@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT count(*) FROM project_management_assignments WHERE org_id = $1",
+  "query": "SELECT count(*) FROM harvest_mirror_differences WHERE org_id = $1 AND kind = 'manager'",
   "describe": {
     "columns": [
       {
@@ -18,5 +18,5 @@
       null
     ]
   },
-  "hash": "d7e87bbe06a1d765d04a7edc5d7d09d4874cee6f4a6e418303d1f2dc54402fc3"
+  "hash": "1aaef2d10eded5de788df33f7399c3cdb635ef47bf5e093df5f6e228baf0a45a"
 }

@@ -17,6 +17,7 @@ pub mod credentials;
 pub mod csv_source;
 pub mod ids;
 mod invoices;
+pub mod managers;
 pub mod mirror;
 pub mod oauth;
 mod parents;
@@ -24,6 +25,7 @@ pub mod provenance;
 pub mod report;
 pub mod resolve;
 mod streaming;
+pub(crate) mod zones;
 
 #[cfg(test)]
 mod engine_tests;

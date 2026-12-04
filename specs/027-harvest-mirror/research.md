@@ -117,7 +117,37 @@ beyond the project, so it is never applied: it is counted as unsupported and rec
 015: imported people never bring Harvest privileges). *Update 2026-12-02 (harvest-parity D-022):*
 changes to the active flag are applied to people the import or the mirror created (compared with
 the last value read, `harvest_import_map.harvest_active`), and the flag stays a recorded
-difference only for accounts matched by email. The last active administrator and the mirror's
+difference only for accounts matched by email. *Update 2026-12-03 (user decision):* project
+manager flags now follow Harvest on a project and a person the import or the mirror created,
+including the access they imply. The parity audit found 344 manager assignments (278 active, 22
+people) with no designation in Horae, so after the cutover those managers could not see or
+approve their projects' time. The user chose to give each such person the designation,
+managed project read and write and managed time read and approve (`ProjectReadManaged`,
+`ProjectWriteManaged`, `TimeReadManaged`, `TimeApproveManaged`): they see and approve their
+projects' time, as in Harvest. Nothing else: no profile change, no time write or expense grants.
+The flag follows Harvest only when it changes (as D-022 does for the active flag), the
+change is applied after the run commits under the access gate, and each designation and grant
+change is audited (`harvest.*` in `audit_log`). Only an active person is designated: a flag on an
+inactive one waits, and a person who stops being active (in Harvest or in Horae) loses the
+designations and grants Harvest gave at the next run, and gets them back once active again.
+Reactivation gives back only what Harvest took at deactivation, and nothing once an administrator
+has saved the person's permissions: a grant an administrator removed stays removed until Harvest
+sets a manager flag again (the change-only rule; user decision 2026-12-04). The same holds for a
+designation an administrator removed: deactivation and reactivation do not bring it back. The catalog has no project-only time
+grant: `TimeReadManaged` and `TimeApproveManaged` also cover the time of people the person
+manages (`person_management_assignments`). Those relationships exist only when an administrator
+creates them, and the user accepted the wider reach (2026-12-03); when Harvest's last management
+ends and the time grants go, such relationships stay but no longer give access to that time.
+When Harvest takes the flag away, the designation it made goes; an administrator's designation
+stays. Harvest deletes the assignment when a person is taken off a project, and no later run reads
+it, so a run that reads every assignment (every import, and a full mirror pass; never under
+`limited_access`, which sees only some) ends each management it did not see, as if the flag had
+gone. Membership is left as before (deleted assignments stay the reconciliation's, PR 5). Once the
+person manages no project, the grants Harvest added go, but not grants the person had before, nor
+any once an administrator has saved the person's permissions. A person whose stored permissions do
+not read is reported in the run's errors and left pending for the next run; the run itself
+succeeds. Accounts matched by email, and projects made in Horae, keep their own
+(019 FR-003); there the flag stays a recorded difference (`importers::harvest::managers`). The last active administrator and the mirror's
 authority stay active. A pass whose connection is not a Harvest administrator still runs, and
 its report and the status say `limited_access`. The import lock stays, so a pass and a manual
 import can never run together.
@@ -129,6 +159,16 @@ feature is off. An import run, a pass and a parity run read `/v2/company` first;
 pass still stores its invoice mark, since parity's snapshot is the oldest mark. With the feature
 on, a 403 stays `invoices_forbidden`.
 
+*Update 2026-12-03 (spec 025 Q15):* the invoice step reads every invoice on every pass, over all
+pages, and applies only those changed since its mark (`updated_at` at or after it). The full
+listing is what shows which invoices Harvest deleted. An imported draft it no longer lists is
+removed and its time reopened (`drafts_removed` on the import and pass reports). Harvest is not
+trusted to move the entries' versions when a draft goes. The "not listed" checks (the count, and
+freeing a number a deleted invoice held) use the whole listing, not one page. Harvest has no
+ids-only listing, so this costs one full read of `/invoices` per pass, a page per 2,000
+invoices. With `limited_access` the listing holds only what that user can see, so the pass removes
+no draft, frees no number, and sets `drafts_unchecked` on its report.
+
 *Update 2026-12-01:* the import now brings how each project bills
 (`importers/harvest/billing.rs`, shared with the mirror). `bill_by` becomes the project's rate mode
 (`Project` → `project` with `hourly_rate` as the project rate, `Tasks` → `task`, `People` → `person`,
@@ -137,7 +177,8 @@ rate, and the project follows its client's currency while none of its time is in
 this applies only to projects the import created; a Horae project matched by code or name keeps
 its own. Each active user assignment becomes an `assignments` row whose rate is the assignment's
 `hourly_rate` when it does not use the default rates. People's own rates stay off their accounts
-(019 FR-011). On a project billed by person, an assignment that uses the default rates instead
+(019 FR-011; *since 2026-12-03, harvest-parity D-024, an account the import or the mirror created
+takes them when Harvest changes them*). On a project billed by person, an assignment that uses the default rates instead
 carries the person's `default_hourly_rate`, and a person whose assignment is inactive but who has
 time on the project keeps the membership at the assignment's rate (harvest-parity D-021). The
 mirror reuses this on every pass, so a changed default rate moves to those assignments. A pass that
@@ -447,7 +488,7 @@ Alternatives considered:
 Harvest locks an entry once it is approved or billed, so people take hours off it with a later entry
 of negative hours: same person, project, task, date and notes. The import refused them (row error
 `negative_hours`, parity known rule of the same name), so Horae kept the original's full hours. On
-2026-12-03 the user decided they are corrections to net in (parity register D-023).
+2026-12-03 the user decided they are corrections to net in (parity register D-025).
 
 Decision: the import, the durable job and the mirror pass net a correction into the Horae entry of its
 original and map the correction's Harvest id to that same entry, with its own minutes in
