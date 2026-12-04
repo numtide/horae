@@ -397,15 +397,15 @@ pub async fn set_status(
     let current_status = current.status;
 
     // Horae's own: draft->sent, sent->paid, draft|sent->void. An invoice
-    // imported from Harvest was sent there, and can only be paid, written
-    // off (closed) or voided here.
+    // imported from Harvest is issued there: a sent one can only be paid,
+    // written off (closed) or voided here, and a draft only voided.
     let valid = if current.imported {
         matches!(
             (current_status, target),
             (
                 InvoiceStatus::Sent,
                 InvoiceStatus::Paid | InvoiceStatus::Closed | InvoiceStatus::Void
-            )
+            ) | (InvoiceStatus::Draft, InvoiceStatus::Void)
         )
     } else {
         matches!(

@@ -68,6 +68,8 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
     // An invoice imported from Harvest is read only, apart from its status.
     let imported = data.imported.clone();
     let edits = prepares && inv.status == InvoiceStatus::Draft && imported.is_none();
+    // A draft imported from Harvest is issued there.
+    let sends = manages && inv.status == InvoiceStatus::Draft && imported.is_none();
     let duplicates = prepares && imported.is_none();
     let voids = manages && open;
     let writes_off = manages && imported.is_some() && inv.status == InvoiceStatus::Sent;
@@ -166,7 +168,7 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
                     }
                 }
                 a { class: "btn btn-secondary", href: "/api/invoices/{id}/export/pdf", target: "_blank", {tr.invoices_download_pdf()} }
-                if manages && inv.status == InvoiceStatus::Draft {
+                if sends {
                     Button { id: "invoice-mark-sent", label: tr.invoices_mark_sent(), disabled: busy(), onclick: mark_sent }
                 }
                 if manages && inv.status == InvoiceStatus::Sent {
@@ -212,7 +214,13 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
                 }
             }
             if imported.is_some() {
-                p { class: "text-sm text-muted mt-4", {tr.invoices_imported_note()} }
+                p { class: "text-sm text-muted mt-4",
+                    if inv.status == InvoiceStatus::Draft {
+                        {tr.invoices_imported_draft_note()}
+                    } else {
+                        {tr.invoices_imported_note()}
+                    }
+                }
             }
             if !inv.subject.is_empty() {
                 div { class: "mt-4",

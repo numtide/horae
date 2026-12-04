@@ -126,7 +126,8 @@ answers "does Horae compute what Harvest computes?" on data from an ordinary ful
 - Report hours may differ by half a minute per entry (Harvest sums decimal hours, Horae whole
   minutes) plus half the report's last digit; such a difference is `rounding`, with the bound's
   inputs kept in the finding. An entry's minutes match its hours within half a minute.
-- Harvest's draft invoices, which the importer leaves out, are known `unsupported`.
+- Harvest's draft invoices, which the importer leaves out, are known `unsupported`. (Since
+  2026-12-03 drafts are imported, spec 025 Q15, and compared like issued invoices.)
 
 Review of PR 7, same day: an independent review planted seven differences that came out clean. The
 maintainer approved these corrections, which supersede the bullets above where they differ:
@@ -685,7 +686,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
     and pricing give for the aggregate's own Harvest entries (and, for amounts, the sum of its own
     lines), and whose Harvest value is those entries' exact sum to within half the report's last
     digit (for hours, plus what converting each entry to whole minutes moved it);
-  - unsupported: what Horae does not model (Harvest's draft invoices). Projects billed by person
+  - unsupported: what Horae does not model. Harvest's draft invoices are imported (spec 025 Q15)
+    and compared like issued ones. Projects billed by person
     are compared like any other since the import carries people's rates (#499);
   - not imported: a field the importer does not carry yet (FR-028); in a report amount or in
     uninvoiced hours the share of fixed-fee projects Horae still prices hourly, when the rest of

@@ -249,6 +249,14 @@ fn Facts(mirror: MirrorStatus) -> Element {
                             {tr.harvest_invoices_off()}
                         }
                     }
+                    if let Some(report) = pass.report.as_ref().filter(|report| !report.drafts_removed.is_empty()) {
+                        p { class: "text-sm text-secondary m-0",
+                            {tr.harvest_drafts_removed(report.drafts_removed.len() as i64, report.drafts_removed.join(", "))}
+                        }
+                    }
+                    if pass.report.as_ref().is_some_and(|report| report.drafts_unchecked) {
+                        p { class: "text-sm text-secondary m-0", {tr.harvest_drafts_unchecked()} }
+                    }
                     if let Some(report) = pass.report {
                         div { class: "table-wrap",
                             table { class: "table table-compact",

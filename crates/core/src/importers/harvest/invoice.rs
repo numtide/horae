@@ -3,25 +3,19 @@
 
 use crate::types::InvoiceStatus;
 
-/// What the import does with a Harvest invoice of a given state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Mapped {
-    /// A draft: not imported, and its time stays open (Q1).
-    Skip,
-    Import(InvoiceStatus),
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("unknown invoice state {0:?}")]
 pub struct UnknownState(pub String);
 
-/// open → Sent, paid → Paid, closed (written off) → Closed (Q2), draft → skip.
-pub fn map_state(state: &str) -> Result<Mapped, UnknownState> {
+/// draft → Draft, open → Sent, paid → Paid, closed (written off) → Closed
+/// (Q2). A draft bills its time as an issued invoice does: Harvest locks it
+/// too, so Horae must not offer it for billing again.
+pub fn map_state(state: &str) -> Result<InvoiceStatus, UnknownState> {
     match state {
-        "draft" => Ok(Mapped::Skip),
-        "open" => Ok(Mapped::Import(InvoiceStatus::Sent)),
-        "paid" => Ok(Mapped::Import(InvoiceStatus::Paid)),
-        "closed" => Ok(Mapped::Import(InvoiceStatus::Closed)),
+        "draft" => Ok(InvoiceStatus::Draft),
+        "open" => Ok(InvoiceStatus::Sent),
+        "paid" => Ok(InvoiceStatus::Paid),
+        "closed" => Ok(InvoiceStatus::Closed),
         other => Err(UnknownState(other.to_owned())),
     }
 }
@@ -94,13 +88,10 @@ mod tests {
 
     #[test]
     fn states_map_to_horae_statuses() {
-        assert_eq!(map_state("draft"), Ok(Mapped::Skip));
-        assert_eq!(map_state("open"), Ok(Mapped::Import(InvoiceStatus::Sent)));
-        assert_eq!(map_state("paid"), Ok(Mapped::Import(InvoiceStatus::Paid)));
-        assert_eq!(
-            map_state("closed"),
-            Ok(Mapped::Import(InvoiceStatus::Closed))
-        );
+        assert_eq!(map_state("draft"), Ok(InvoiceStatus::Draft));
+        assert_eq!(map_state("open"), Ok(InvoiceStatus::Sent));
+        assert_eq!(map_state("paid"), Ok(InvoiceStatus::Paid));
+        assert_eq!(map_state("closed"), Ok(InvoiceStatus::Closed));
         assert_eq!(map_state("sent"), Err(UnknownState("sent".into())));
     }
 

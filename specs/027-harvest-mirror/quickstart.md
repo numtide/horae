@@ -84,8 +84,8 @@ connection and a committed full import; the mirror can stay off.
    layer,entity,harvest_id,horae_id,aggregate_key,bound,class,rule,confirmed,field,harvest_value,horae_value,first_seen_run_id
    ```
 
-   Sort by `class` and `rule`. Rows with `class = known` are explained (`rounding`, `unsupported`
-   for draft invoices, `not_imported` and
+   Sort by `class` and `rule`. Rows with `class = known` are explained (`rounding`, `unsupported`,
+   `not_imported` and
    `created_in_horae`, one row per field or entity with the number of records) or not compared yet
    (`in_flight`, `stale`). The others are the differences to look at: `missing_in_horae`,
    `extra_in_horae` (with the mirror off this includes records deleted in Harvest since the import)

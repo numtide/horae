@@ -519,20 +519,22 @@ pub struct ImportReport {
     /// Conflicts past [`LINK_CONFLICTS_KEPT`].
     #[serde(default, skip_serializing_if = "is_zero")]
     pub omitted_link_conflicts: u64,
-    /// Harvest drafts read and left out (Q1).
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub invoices_skipped_drafts: u64,
     /// Imported invoices Harvest no longer lists, left as they are (FR-014).
     #[serde(default, skip_serializing_if = "is_zero")]
     pub invoices_no_longer_listed: u64,
-    /// Imported invoices Harvest turned back into drafts, voided by this run.
-    #[serde(default, skip_serializing_if = "is_zero")]
-    pub invoices_voided_drafts: u64,
     /// Numbers of imported invoices Harvest deleted, removed because a new
     /// Harvest invoice took their number. Each removal frees a number, so
     /// there are never more than the invoices the run lists.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub invoices_removed: Vec<String>,
+    /// Numbers of imported drafts Harvest no longer lists, removed with their
+    /// time reopened: a deleted draft billed nothing (Q15).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub drafts_removed: Vec<String>,
+    /// Drafts Harvest no longer lists were not looked for: the connection is
+    /// not an administrator's, and Harvest lists only the invoices it may see.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub drafts_unchecked: bool,
     /// API runs only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub invoice_scan: Option<EntryScan>,
@@ -578,13 +580,13 @@ struct ImportReportWire {
     #[serde(default)]
     omitted_link_conflicts: u64,
     #[serde(default)]
-    invoices_skipped_drafts: u64,
-    #[serde(default)]
     invoices_no_longer_listed: u64,
     #[serde(default)]
-    invoices_voided_drafts: u64,
-    #[serde(default)]
     invoices_removed: Vec<String>,
+    #[serde(default)]
+    drafts_removed: Vec<String>,
+    #[serde(default)]
+    drafts_unchecked: bool,
     #[serde(default)]
     invoice_scan: Option<EntryScan>,
     #[serde(default)]
@@ -621,10 +623,10 @@ impl TryFrom<ImportReportWire> for ImportReport {
             omitted_id_notices: wire.omitted_id_notices,
             link_conflicts: wire.link_conflicts,
             omitted_link_conflicts: wire.omitted_link_conflicts,
-            invoices_skipped_drafts: wire.invoices_skipped_drafts,
             invoices_no_longer_listed: wire.invoices_no_longer_listed,
-            invoices_voided_drafts: wire.invoices_voided_drafts,
             invoices_removed: wire.invoices_removed,
+            drafts_removed: wire.drafts_removed,
+            drafts_unchecked: wire.drafts_unchecked,
             invoice_scan: wire.invoice_scan,
             limited_access: wire.limited_access,
             invoices_off: wire.invoices_off,
@@ -650,10 +652,10 @@ impl ImportReport {
             omitted_id_notices: 0,
             link_conflicts: Vec::new(),
             omitted_link_conflicts: 0,
-            invoices_skipped_drafts: 0,
             invoices_no_longer_listed: 0,
-            invoices_voided_drafts: 0,
             invoices_removed: Vec::new(),
+            drafts_removed: Vec::new(),
+            drafts_unchecked: false,
             invoice_scan: None,
             limited_access: false,
             invoices_off: false,

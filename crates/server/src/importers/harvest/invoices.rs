@@ -12,9 +12,11 @@
 //! Imported invoices raise no plugin events (FR-023): they were sent and paid
 //! in Harvest.
 
+use std::collections::HashSet;
+
 use chrono::{DateTime, NaiveDate, Utc};
 use horae_core::importers::harvest::convert::{self, MoneyError};
-use horae_core::importers::harvest::invoice::{self, Amounts, AmountsError, Mapped};
+use horae_core::importers::harvest::invoice::{self, Amounts, AmountsError};
 use horae_core::importers::harvest::types::{EntityType, InvoiceErrorKind, RowOutcome};
 use horae_core::types::InvoiceStatus;
 use sqlx::{PgConnection, Postgres, Transaction};
@@ -78,37 +80,21 @@ impl From<AmountsError> for Failure {
 }
 
 /// Apply the catalog's invoices at positions `range`, in Harvest's order.
+/// `listed` holds the id of every invoice Harvest lists, `data` only those
+/// to apply: a mirror pass applies the changed ones. The batch that reaches
+/// the end removes the imported drafts Harvest no longer lists.
 pub(super) async fn apply_batch(
     tx: &mut Transaction<'_, Postgres>,
     cache: &mut RunCache,
     org_id: Uuid,
-    data: &HarvestData,
+    (data, listed): (&HarvestData, &HashSet<i64>),
     report: &mut ImportReport,
     range: std::ops::Range<usize>,
 ) -> anyhow::Result<()> {
     for source in data.invoices.iter().skip(range.start).take(range.len()) {
         let location = format!("invoice {} ({})", source.id, source.number);
         let status = match invoice::map_state(&source.state) {
-            Ok(Mapped::Skip) => {
-                cache.set_invoice(source.id, InvoiceSlot::Draft);
-                match existing(tx, org_id, source.id).await? {
-                    Some((id, status, version)) => {
-                        if status == InvoiceStatus::Void {
-                            report.invoices_skipped_drafts += 1;
-                        } else {
-                            report.summary.links.unlinked +=
-                                reopen_time(tx, org_id, id, Submitted::Keep).await?;
-                            report.invoices_voided_drafts += 1;
-                        }
-                        if status != InvoiceStatus::Void || version != source.updated_at {
-                            void_as_draft(tx, org_id, id, source.updated_at).await?;
-                        }
-                    }
-                    None => report.invoices_skipped_drafts += 1,
-                }
-                continue;
-            }
-            Ok(Mapped::Import(status)) => status,
+            Ok(status) => status,
             Err(error) => {
                 cache.set_invoice(source.id, InvoiceSlot::Failed);
                 report.record_invoice_error(
@@ -120,7 +106,9 @@ pub(super) async fn apply_batch(
             }
         };
         let existing = existing(tx, org_id, source.id).await?;
-        match apply_one(tx, cache, org_id, data, source, status, existing).await {
+        // Only a full listing shows that an invoice is gone.
+        let complete = (!report.limited_access).then_some(listed);
+        match apply_one(tx, cache, org_id, complete, source, status, existing).await {
             Ok((outcome, slot, freed)) => {
                 let was_void =
                     existing.is_some_and(|(_, current, _)| current == InvoiceStatus::Void);
@@ -143,52 +131,59 @@ pub(super) async fn apply_batch(
         }
     }
     if range.end >= data.invoices.len() {
-        report.invoices_no_longer_listed = no_longer_listed(tx, org_id, data).await?;
+        // With invoices off Harvest listed none, which says nothing of them.
+        // A connection that is not an administrator's sees only some
+        // invoices, so a draft it does not list may still exist.
+        if report.limited_access {
+            report.drafts_unchecked = true;
+        } else if !cache.invoices_off {
+            remove_unlisted_drafts(tx, org_id, listed, report).await?;
+        }
+        report.invoices_no_longer_listed = no_longer_listed(tx, org_id, listed).await?;
     }
     Ok(())
 }
 
-/// Voids an imported invoice that Harvest turned back into a draft (Q14) and
-/// keeps the draft's version, so the next run changes nothing more while the
-/// draft stands, and the invoice comes back as changed once Harvest issues it
-/// again (`voided_versions` then has the run read every entry).
-async fn void_as_draft(
+/// Removes the imported drafts Harvest no longer lists and reopens their
+/// time (Q15). A draft billed nothing, so unlike an issued invoice it leaves
+/// nothing to keep; and Harvest may not move its entries' versions when it
+/// is deleted, so the entry phase alone could leave their time billed.
+async fn remove_unlisted_drafts(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
-    invoice_id: Uuid,
-    version: DateTime<Utc>,
+    listed: &HashSet<i64>,
+    report: &mut ImportReport,
 ) -> sqlx::Result<()> {
-    sqlx::query!(
-        "UPDATE invoices SET status = 'void'
-          WHERE id = $1 AND org_id = $2 AND source = 'harvest' AND status <> 'void'",
-        invoice_id,
+    let listed: Vec<i64> = listed.iter().copied().collect();
+    let gone = sqlx::query!(
+        r#"SELECT i.id, i.number
+             FROM harvest_invoices h JOIN invoices i ON i.id = h.invoice_id AND i.org_id = h.org_id
+            WHERE h.org_id = $1 AND i.status = 'draft' AND NOT (h.harvest_invoice_id = ANY($2))
+            ORDER BY i.number"#,
         org_id,
+        &listed,
     )
-    .execute(&mut **tx)
+    .fetch_all(&mut **tx)
     .await?;
-    sqlx::query!(
-        "UPDATE harvest_invoices SET harvest_updated_at = $3
-          WHERE invoice_id = $1 AND org_id = $2",
-        invoice_id,
-        org_id,
-        version as DateTime<Utc>,
-    )
-    .execute(&mut **tx)
-    .await?;
+    for draft in gone {
+        report.summary.links.unlinked += remove_deleted(tx, org_id, draft.id).await?;
+        report.drafts_removed.push(draft.number);
+    }
     Ok(())
 }
 
-/// Removes an imported invoice that Harvest deleted, once a new Harvest
-/// invoice takes its number (Q13): Harvest suggests the highest number plus
-/// one, so deleting the latest invoice hands its number to the next. Its time
-/// reopens first; Harvest unbilled it too, and the entry phase links it again
-/// if the new invoice bills it. Returns the entries reopened.
+/// Removes an imported invoice that Harvest deleted: a draft as soon as it is
+/// no longer listed, an issued invoice once a new Harvest invoice takes its
+/// number (Q13; Harvest suggests the highest number plus one, so deleting the
+/// latest invoice hands its number to the next). Its time reopens first;
+/// Harvest unbilled it too, and the entry phase links it again if another
+/// invoice bills it. Returns the entries reopened.
 async fn remove_deleted(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     invoice_id: Uuid,
 ) -> sqlx::Result<u64> {
-    let reopened = reopen_time(tx, org_id, invoice_id, Submitted::Detach).await?;
+    let reopened = reopen_time(tx, org_id, invoice_id).await?;
     sqlx::query!(
         "DELETE FROM harvest_import_map
           WHERE org_id = $1 AND harvest_entity_type = 'invoice'::harvest_entity_type
@@ -208,23 +203,20 @@ async fn remove_deleted(
     Ok(reopened)
 }
 
-/// Reopens the time of an imported invoice that Harvest turned back into a
-/// draft or deleted. A draft's entries' own versions probably do not move in
-/// Harvest, so an incremental run would never read them; Horae knows them by
-/// the invoice. Submitted entries keep their state, and their link too unless
-/// the invoice is going away. Provenance takes the new version of an entry not
-/// edited in Horae, as `apply::write_links` does. Returns the entries reopened.
+/// Unlinks the time of an imported invoice that is going away. Submitted
+/// entries keep their state; the others reopen. Provenance takes the new
+/// version of an entry not edited in Horae, as `apply::write_links` does.
+/// Returns the entries reopened.
 async fn reopen_time(
     tx: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     invoice_id: Uuid,
-    submitted: Submitted,
 ) -> sqlx::Result<u64> {
     let reopened = sqlx::query_scalar!(
         r#"WITH before AS (
              SELECT id, updated_at, created_at, state = 'submitted' AS submitted
                FROM time_entries
-              WHERE org_id = $1 AND invoice_id = $2 AND (state <> 'submitted' OR $3)),
+              WHERE org_id = $1 AND invoice_id = $2),
            written AS (
              UPDATE time_entries AS te
                 SET invoice_id = NULL,
@@ -243,20 +235,10 @@ async fn reopen_time(
              FROM written JOIN before ON before.id = written.id"#,
         org_id,
         invoice_id,
-        submitted == Submitted::Detach,
     )
     .fetch_one(&mut **tx)
     .await?;
     Ok(reopened.unsigned_abs())
-}
-
-/// What `reopen_time` does with a submitted entry on the invoice.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Submitted {
-    /// Leave it, link included: the invoice stays.
-    Keep,
-    /// Unlink it and keep its state: the invoice is being removed.
-    Detach,
 }
 
 /// Has every later run read entries in full, until one finishes without
@@ -342,9 +324,9 @@ async fn existing(
 async fn no_longer_listed(
     conn: &mut PgConnection,
     org_id: Uuid,
-    data: &HarvestData,
+    listed: &HashSet<i64>,
 ) -> sqlx::Result<u64> {
-    let listed: Vec<i64> = data.invoices.iter().map(|invoice| invoice.id).collect();
+    let listed: Vec<i64> = listed.iter().copied().collect();
     let count = sqlx::query_scalar!(
         r#"SELECT count(*) AS "count!" FROM harvest_invoices
            WHERE org_id = $1 AND NOT (harvest_invoice_id = ANY($2))"#,
@@ -441,7 +423,7 @@ async fn apply_one(
     tx: &mut Transaction<'_, Postgres>,
     cache: &RunCache,
     org_id: Uuid,
-    data: &HarvestData,
+    complete: Option<&HashSet<i64>>,
     source: &ApiInvoice,
     status: InvoiceStatus,
     existing: Existing,
@@ -520,10 +502,10 @@ async fn apply_one(
     .await?;
     let mut freed = None;
     if let Some(holder) = taken {
-        let listed = |harvest_id| data.invoices.iter().any(|other| other.id == harvest_id);
         match holder.harvest_id {
-            // Every run lists every invoice, so one missing was deleted in Harvest.
-            Some(harvest_id) if !listed(harvest_id) => {
+            // A full listing names every invoice, so one missing was deleted
+            // in Harvest; a partial one proves nothing, and the clash is an error.
+            Some(harvest_id) if complete.is_some_and(|listed| !listed.contains(&harvest_id)) => {
                 freed = Some(remove_deleted(tx, org_id, holder.id).await?);
             }
             imported => {

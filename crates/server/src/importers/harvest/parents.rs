@@ -237,7 +237,10 @@ pub(super) async fn apply_batch(
     }
     if range.end >= catalog {
         let invoices = range.start.saturating_sub(catalog)..range.end - catalog;
-        super::invoices::apply_batch(tx, cache, org.org_id, data, report, invoices).await?;
+        // An import reads every invoice, so its catalog is the listing.
+        let listed = data.invoices.iter().map(|invoice| invoice.id).collect();
+        super::invoices::apply_batch(tx, cache, org.org_id, (data, &listed), report, invoices)
+            .await?;
     }
     // The import lists every invoice too, so one it no longer lists was
     // deleted in Harvest. The guard on an empty listing also covers a job
