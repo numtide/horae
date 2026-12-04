@@ -1074,6 +1074,46 @@ async fn a_fee_wrongly_due_in_horae_is_a_difference(pool: PgPool) {
     assert_eq!(field(fee, "fee_balance"), ("300.00", "500.00"));
 }
 
+/// A client whose fees are in two currencies in Horae cannot share one
+/// preview; the run still compares each fee and reports the one that moved.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn fees_in_two_currencies_do_not_stop_the_run(pool: PgPool) {
+    let mut world = World::new();
+    fixed_fee(&mut world, 6, "300");
+    fixed_fee(&mut world, 8, "500");
+    let harness = Harness::import(pool, world).await;
+    sqlx::query!(
+        "UPDATE projects SET currency = 'EUR' WHERE id = (
+           SELECT horae_id FROM harvest_import_map WHERE org_id = $1
+              AND harvest_entity_type = 'project' AND harvest_import_id = 6)",
+        harness.org,
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded");
+    let fees: std::collections::BTreeSet<_> = findings
+        .iter()
+        .filter(|f| f.entity == "uninvoiced_fee")
+        .map(|f| {
+            let key = f.aggregate_key.as_ref().unwrap();
+            (
+                key["project"].to_string(),
+                key["currency"].to_string(),
+                class(f).0,
+            )
+        })
+        .collect();
+    assert_eq!(
+        fees,
+        std::collections::BTreeSet::from([
+            ("6".to_owned(), "\"EUR\"".to_owned(), "extra_in_horae"),
+            ("6".to_owned(), "\"USD\"".to_owned(), "missing_in_horae"),
+        ])
+    );
+}
+
 /// A project Harvest turned fixed fee after the import still prices its
 /// time hourly in Horae: the project, its report amounts and the client's
 /// uninvoiced time differ, and no rule explains them.

@@ -111,10 +111,13 @@ every total it is in is `different`.
 The fee is compared on its own (`uninvoiced_fee`, per project and currency): the project's row of
 Harvest's uninvoiced report over the last window read with `include_fixed_fee=true` (every window
 repeats it), less its expenses, against the balance of the project's single fee in Horae's invoice
-preview for the client, which the uninvoiced view lists too: the fee less Horae's invoices and the
-lines of issued imported Harvest invoices that name the project (harvest-parity D-025). A fee Horae
-shows as due that Harvest has invoiced is `different`; a fee on a project the import left hourly is
-`missing_in_horae`. Both zero is not an aggregate.
+preview for the project alone, which the uninvoiced view lists too: the fee less Horae's invoices and
+the lines of issued imported Harvest invoices that name the project and that Harvest still lists
+(harvest-parity D-025). One preview per project, so a client whose fees are in several currencies
+in Horae is still compared: each fee under its own currency. A fee Horae shows as due that Harvest
+has invoiced is `different`; a fee on a project the import left hourly, or one Horae holds in
+another currency, is `missing_in_horae` (and `extra_in_horae` under Horae's currency). Both zero is
+not an aggregate.
 
 ## Classes and rules
 

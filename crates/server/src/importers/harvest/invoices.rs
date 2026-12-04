@@ -356,6 +356,26 @@ async fn no_longer_listed(
     Ok(u64::try_from(count).unwrap_or(0))
 }
 
+/// Marks the imported invoices a complete listing no longer names, and
+/// clears the mark of those it names again. A marked invoice stays as it is
+/// (FR-014) but no longer counts toward a fee's balance (D-025).
+pub(super) async fn mark_unlisted(
+    conn: &mut PgConnection,
+    org_id: Uuid,
+    data: &HarvestData,
+) -> sqlx::Result<()> {
+    let listed: Vec<i64> = data.invoices.iter().map(|invoice| invoice.id).collect();
+    sqlx::query!(
+        "UPDATE harvest_invoices SET unlisted = NOT (harvest_invoice_id = ANY($2))
+          WHERE org_id = $1 AND unlisted <> NOT (harvest_invoice_id = ANY($2))",
+        org_id,
+        &listed,
+    )
+    .execute(conn)
+    .await?;
+    Ok(())
+}
+
 struct Line {
     position: i32,
     harvest_id: i64,

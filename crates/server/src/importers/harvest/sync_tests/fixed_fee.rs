@@ -3,6 +3,7 @@
 //! its hours, no amount.
 
 use super::*;
+use crate::importers::harvest::api_source::ApiInvoice;
 use crate::ops::{Caller, begin_read};
 
 /// Project 20 bills a fee of 2,000.00, project 21 by the hour; both at a
@@ -215,6 +216,82 @@ async fn a_fee_harvest_invoiced_in_part_is_due_for_the_rest(pool: PgPool) {
         fee_due(&pool, org).await,
         (vec![120_000], Some((true, 120_000)))
     );
+}
+
+/// A Horae invoice for a fee Harvest invoiced in part bills only the rest;
+/// the draft editor and the Uninvoiced view then count each invoice once.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_invoice_for_a_fee_harvest_invoiced_in_part_bills_the_rest(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = fee_data();
+    data.invoices = serde_json::from_value(json!([fee_invoice(900, "800.00")])).unwrap();
+    import(&pool, org, &data).await;
+    let lookup = async |entity, id| {
+        provenance::lookup(&pool, org, entity, id)
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let client = lookup(EntityType::Client, 1).await;
+    let project = lookup(EntityType::Project, 20).await;
+
+    let mut write = crate::ops::begin(&pool, Caller::session(org, org))
+        .await
+        .unwrap();
+    let today = write.actor.organization().unwrap().today();
+    let generation = crate::ops::invoices::Generation {
+        client_id: client,
+        period: (chrono::NaiveDate::from_ymd_opt(2026, 1, 1).unwrap(), today),
+        project_ids: Some(&[project]),
+        overrides: None,
+        request: None,
+    };
+    let result = crate::ops::invoices::generate(&mut write.tx, &write.actor, generation).await;
+    let invoice = write.commit(result, &crate::ops::NoEvents).await.unwrap();
+    let billed: Vec<_> = invoice.lines.iter().map(|line| line.amount_cents).collect();
+    assert_eq!(billed, [120_000]);
+    assert_eq!(fee_due(&pool, org).await.0, Vec::<i64>::new());
+
+    let mut read = begin_read(&pool, Caller::session(org, org)).await.unwrap();
+    let editor =
+        crate::ops::invoices::editing::load(&mut read.tx, &read.actor, invoice.invoice.id).await;
+    let editor = read.finish(editor).await.unwrap();
+    let fees: Vec<_> = editor
+        .review
+        .fees
+        .iter()
+        .map(|fee| (fee.other_invoiced_cents, fee.remaining_cents))
+        .collect();
+    assert_eq!(fees, [(80_000, 0)]);
+
+    // Voided in Harvest's terms: what it billed is due again.
+    set_status(&pool, org, 900, "void").await;
+    assert_eq!(fee_due(&pool, org).await.0, [80_000]);
+}
+
+/// An invoice Harvest deleted stays imported but no longer counts toward
+/// the fee, and counts again if Harvest lists it again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_fee_invoice_harvest_deleted_no_longer_counts(pool: PgPool) {
+    let org = setup(&pool).await;
+    let mut data = fee_data();
+    let invoices: Vec<ApiInvoice> = serde_json::from_value(json!([
+        fee_invoice(900, "800.00"),
+        fee_invoice(901, "100.00")
+    ]))
+    .unwrap();
+    data.invoices = invoices.clone();
+    import(&pool, org, &data).await;
+    assert_eq!(fee_due(&pool, org).await.0, [110_000]);
+
+    data.invoices = invoices[1..].to_vec();
+    let report = import(&pool, org, &data).await;
+    assert_eq!(report.invoices_no_longer_listed, 1);
+    assert_eq!(fee_due(&pool, org).await.0, [190_000]);
+
+    data.invoices = invoices;
+    import(&pool, org, &data).await;
+    assert_eq!(fee_due(&pool, org).await.0, [110_000]);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

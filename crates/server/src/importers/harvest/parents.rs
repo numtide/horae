@@ -239,6 +239,17 @@ pub(super) async fn apply_batch(
         let invoices = range.start.saturating_sub(catalog)..range.end - catalog;
         super::invoices::apply_batch(tx, cache, org.org_id, data, report, invoices).await?;
     }
+    // The import lists every invoice too, so one it no longer lists was
+    // deleted in Harvest. The guard on an empty listing also covers a job
+    // batch after its invoices left the checkpoint.
+    if range.end >= catalog + data.invoices.len()
+        && !data.invoices.is_empty()
+        && report.source == SourceKind::HarvestApi
+        && !report.limited_access
+        && !cache.invoices_off
+    {
+        super::invoices::mark_unlisted(&mut *tx, org.org_id, data).await?;
+    }
     Ok(())
 }
 

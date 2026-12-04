@@ -35,7 +35,7 @@ use crate::models::ReportRow;
 use crate::models::harvest_parity::ExcludedExpenses;
 use crate::models::invoice::InvoiceSource;
 use crate::ops::reports::ReportFilters;
-use crate::ops::{Actor, Tx};
+use crate::ops::{Actor, OpError, Tx};
 
 /// A report dimension: its index in [`DIMENSIONS`], Horae's group, the
 /// finding's entity, and how a Harvest row names the group.
@@ -616,8 +616,8 @@ async fn fees(
         .iter()
         .filter_map(|&id| provenance.horae(EntityType::Project, id))
         .collect();
-    let clients = sqlx::query_scalar!(
-        r#"SELECT DISTINCT client_id AS "client_id!" FROM projects
+    let projects = sqlx::query!(
+        r#"SELECT id, client_id AS "client_id!" FROM projects
             WHERE org_id = $1 AND id = ANY($2)"#,
         actor.org_id(),
         &projects,
@@ -625,13 +625,31 @@ async fn fees(
     .fetch_all(&mut **tx)
     .await?;
     let mut horae: BTreeMap<(i64, String), (String, i64)> = BTreeMap::new();
-    for client in clients {
-        // A single fee is offered on any date once due; the period only
-        // bounds time and monthly fees.
+    for project in projects {
+        let client = project.client_id;
+        // One project at a time: a client's fees in several currencies
+        // cannot share a preview. A single fee is offered on any date once
+        // due; the period only bounds time and monthly fees.
         let today = (scope.today, scope.today);
-        let preview =
-            crate::ops::invoices::preview::prepare(tx, actor, client, today, None, None, None)
-                .await?;
+        let only = [project.id];
+        let preview = match crate::ops::invoices::preview::prepare(
+            tx,
+            actor,
+            client,
+            today,
+            Some(&only),
+            None,
+            None,
+        )
+        .await
+        {
+            Ok(preview) => preview,
+            // Nothing to bill, or a fee whose currency no preview takes:
+            // no balance in Horae, so a fee Harvest shows as due is a
+            // difference.
+            Err(OpError::NotFound(_) | OpError::Conflict(_)) => continue,
+            Err(error) => return Err(error.into()),
+        };
         for line in &preview.lines {
             let (
                 Some(balance),
