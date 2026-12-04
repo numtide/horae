@@ -150,8 +150,10 @@ or removes the one the flag made. `harvest_permission_grants` lists, per person,
 added (managed project read and write, managed time read and approve, those the person lacked);
 they are taken back once the person manages no project or is no longer active, and an
 administrator's save of the person's permissions deletes the row. For a person no longer active
-the row stays with `suspended = true`, and their flags go pending again with `resumed = true`: when
-they are active again the designations come back and only the suspended grants are given back.
+the row stays with `suspended = true`, and each flag whose designation the run removed goes pending
+again with `resumed = true` (a flag whose designation an administrator already removed stays
+applied): when they are active again those designations come back, and the suspended grants are
+given back if they still manage a project under an applied flag.
 A flag Harvest changes clears `resumed`. A run that reads every assignment sets `manager = false`
 on the rows it did not see.
 Migration 0029; `importers::harvest::managers`.

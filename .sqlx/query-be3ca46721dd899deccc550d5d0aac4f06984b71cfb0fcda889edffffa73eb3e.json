@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.user_id FROM harvest_permission_grants g JOIN users u ON u.id = g.user_id\n          WHERE g.org_id = $1 AND g.suspended AND u.active\n            AND EXISTS (SELECT 1 FROM harvest_project_managers h\n                          JOIN project_management_assignments d\n                            ON d.org_id = h.org_id AND d.project_id = h.project_id\n                           AND d.manager_id = h.user_id\n                         WHERE h.org_id = g.org_id AND h.user_id = g.user_id\n                           AND h.manager AND h.applied)\n          ORDER BY g.user_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "be3ca46721dd899deccc550d5d0aac4f06984b71cfb0fcda889edffffa73eb3e"
+}
