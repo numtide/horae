@@ -64,6 +64,7 @@ fn project(id: i64, name: &str, bill_by: &str) -> Value {
     json!({
         "id": id, "name": name, "code": null, "client": {"id": 1}, "is_active": true,
         "is_billable": true, "bill_by": bill_by, "budget_by": "none", "budget": null,
+        "cost_budget": null, "budget_is_monthly": false, "currency": "USD",
         "is_fixed_fee": false, "fee": null, "hourly_rate": null, "starts_on": null,
         "ends_on": null, "updated_at": OLD,
     })
@@ -105,6 +106,8 @@ impl World {
         let older = today - Duration::days(70);
         let mut billed = entry(10, today, "1.5", 2, "100");
         billed["is_billed"] = json!(true);
+        billed["is_locked"] = json!(true);
+        billed["locked_reason"] = json!("Item Invoiced");
         billed["invoice"] = json!({"id": 900, "number": "1001"});
         let mut by_person = entry(13, today, "2", 7, "120");
         by_person["user"] = json!({"id": 4});
@@ -197,16 +200,18 @@ impl World {
         cents(&serde_json::from_value(entry["billable_rate"].clone()).unwrap()).unwrap()
     }
 
+    fn fixed_fee(&self, entry: &Value) -> bool {
+        let project = &entry["project"]["id"];
+        self.projects
+            .iter()
+            .any(|p| &p["id"] == project && p["is_fixed_fee"] == json!(true))
+    }
+
     /// The rate a report prices an entry at: without `include_fixed_fee`,
     /// none on a fixed-fee project, whose time keeps its hours but leaves
     /// the amounts.
     fn report_rate(&self, entry: &Value, include_fixed_fee: bool) -> i64 {
-        let project = &entry["project"]["id"];
-        let fixed_fee = self
-            .projects
-            .iter()
-            .any(|p| &p["id"] == project && p["is_fixed_fee"] == json!(true));
-        if fixed_fee && !include_fixed_fee {
+        if self.fixed_fee(entry) && !include_fixed_fee {
             0
         } else {
             Self::rate_cents(entry)
@@ -276,6 +281,11 @@ impl World {
         let mut projects: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
         for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
             if entry["billable"] != json!(true) || entry["is_billed"] == json!(true) {
+                continue;
+            }
+            // Without fixed fees, a fixed-fee project's time is left out
+            // whole: its hours as well as its amount.
+            if !include_fixed_fee && self.fixed_fee(entry) {
                 continue;
             }
             let hours = Self::hundredths(entry);
@@ -525,6 +535,7 @@ async fn an_account_without_invoices_has_no_invoice_layer(pool: PgPool) {
     world.invoices.clear();
     for entry in &mut world.entries {
         entry["is_billed"] = json!(false);
+        entry["is_locked"] = json!(false);
         entry["invoice"] = Value::Null;
     }
     let harness = Harness::import(pool, world).await;
@@ -546,6 +557,8 @@ async fn an_imported_draft_has_no_difference(pool: PgPool) {
         .push(invoice(902, "1003", "draft", &[("400.00", Some(2))]));
     let on_draft = world.entries.iter_mut().find(|e| e["id"] == 11).unwrap();
     on_draft["is_billed"] = json!(true);
+    on_draft["is_locked"] = json!(true);
+    on_draft["locked_reason"] = json!("Item Invoiced");
     on_draft["invoice"] = json!({"id": 902, "number": "1003"});
     let harness = Harness::import(pool, world).await;
     let (summary, findings) = harness.run(ParityMonths::Nightly).await;
@@ -1046,6 +1059,241 @@ async fn fixed_fee_time_harvest_leaves_out_is_not_imported(pool: PgPool) {
     assert_eq!(class(project), ("known", Some("not_imported")));
     assert_eq!(field(project, "billable_amount"), ("0.00", "100.00"));
     assert_eq!(project.bound.as_ref().unwrap()["fixed_fee_entries"], 1);
+    // The uninvoiced report leaves the project's hours out too, and Horae
+    // counts them while it prices the time hourly.
+    let hours = find(&after, "uninvoiced", |f| {
+        f.aggregate_key == Some(json!({"client": 1}))
+    });
+    assert_eq!(class(hours), ("known", Some("not_imported")));
+    let amount = find(&after, "uninvoiced", |f| {
+        f.aggregate_key == Some(json!({"client": 1, "currency": "USD"}))
+    });
+    assert_eq!(class(amount), ("known", Some("not_imported")));
+}
+
+/// A client whose only open time is fixed fee has no row in Harvest's
+/// uninvoiced report: that is zero hours and 0.00, Horae's fixed-fee share
+/// explains the rest, and nothing is extra.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_client_with_only_fixed_fee_time_has_no_uninvoiced_difference(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        for project in &mut world.projects {
+            project["is_fixed_fee"] = json!(true);
+            project["fee"] = num("500");
+        }
+    }
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let uninvoiced: Vec<_> = findings
+        .iter()
+        .filter(|f| f.entity == "uninvoiced")
+        .collect();
+    assert_eq!(uninvoiced.len(), 2, "{uninvoiced:#?}");
+    for finding in uninvoiced {
+        assert_eq!(
+            class(finding),
+            ("known", Some("not_imported")),
+            "{finding:#?}"
+        );
+    }
+}
+
+/// Once Horae carries a fixed-fee project's fee, it leaves the time out of
+/// its amounts and its uninvoiced view as Harvest does: the totals agree.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn fixed_fee_time_horae_carries_the_fee_of_agrees(pool: PgPool) {
+    let mut world = World::new();
+    let project = world.projects.iter_mut().find(|p| p["id"] == 8).unwrap();
+    project["is_fixed_fee"] = json!(true);
+    project["fee"] = num("500");
+    let harness = Harness::import(pool, world).await;
+    let project = sqlx::query_scalar!(
+        "SELECT horae_id FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'project' AND harvest_import_id = 8",
+        harness.org,
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .unwrap();
+    // What the import does once it carries fees.
+    sqlx::query!(
+        "UPDATE projects SET project_type = 'fixed_fee' WHERE id = $1",
+        project
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE project_settings SET fee_mode = 'single', fee_amount_cents = 50000
+          WHERE project_id = $1",
+        project
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let totals: Vec<_> = findings.iter().filter(|f| f.layer == "totals").collect();
+    assert!(totals.is_empty(), "{totals:#?}");
+}
+
+/// Open time of an archived client is in Horae's uninvoiced view, and the
+/// check sums its lines the same way: no difference.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_archived_clients_uninvoiced_time_is_compared_whole(pool: PgPool) {
+    // Archived after the import, which refuses active projects of an
+    // archived client.
+    let harness = Harness::import(pool, World::new()).await;
+    harness.world().clients[0]["is_active"] = json!(false);
+    sqlx::query!(
+        "UPDATE clients SET active = false WHERE org_id = $1",
+        harness.org
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let uninvoiced: Vec<_> = findings
+        .iter()
+        .filter(|f| f.entity == "uninvoiced")
+        .collect();
+    assert!(uninvoiced.is_empty(), "{uninvoiced:#?}");
+}
+
+/// Project fields the check did not compare before: currency and dates are
+/// carried, so a change is a difference; amount budgets and monthly budgets
+/// are not, so they are counted as `not_imported`.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn project_currency_dates_and_budgets_are_compared(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        let dated = world.projects.iter_mut().find(|p| p["id"] == 6).unwrap();
+        dated["starts_on"] = json!("2026-02-01");
+        dated["ends_on"] = json!("2026-03-31");
+        let priced = world.projects.iter_mut().find(|p| p["id"] == 8).unwrap();
+        priced["currency"] = json!("EUR");
+        let unpriced = world.projects.iter_mut().find(|p| p["id"] == 7).unwrap();
+        unpriced["currency"] = Value::Null;
+        let budgeted = world.projects.iter_mut().find(|p| p["id"] == 2).unwrap();
+        budgeted["budget_by"] = json!("project_cost");
+        budgeted["cost_budget"] = num("1000");
+        budgeted["budget_is_monthly"] = json!(true);
+    }
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+
+    let dated = find(&findings, "project", |f| f.harvest_id == Some(6));
+    assert_eq!(class(dated), ("different", None));
+    assert_eq!(field(dated, "starts_on"), ("2026-02-01", ""));
+    assert_eq!(field(dated, "ends_on"), ("2026-03-31", ""));
+    let priced = find(&findings, "project", |f| f.harvest_id == Some(8));
+    assert_eq!(field(priced, "currency"), ("EUR", "USD"));
+    // A currency Harvest leaves out differs instead of going unchecked.
+    let unpriced = find(&findings, "project", |f| f.harvest_id == Some(7));
+    assert_eq!(field(unpriced, "currency"), ("", "USD"));
+    for name in ["budget_amount", "budget_is_monthly", "budget_by"] {
+        find(&findings, "project", |f| {
+            f.rule.as_deref() == Some("not_imported")
+                && f.aggregate_key == Some(json!({ "field": name }))
+        });
+    }
+}
+
+/// An inactive assignment is a membership only on a project billed by
+/// person where the person has time; the check compares both ways.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn inactive_assignments_are_compared_by_membership(pool: PgPool) {
+    let mut world = World::new();
+    // Entry 13 puts the person's time on project 7, billed by person.
+    world.user_assignments[1]["is_active"] = json!(false);
+    world.user_assignments.push(json!({
+        "id": 42, "project": {"id": 6}, "user": {"id": 4}, "is_active": false,
+        "is_project_manager": false, "use_default_rates": true, "hourly_rate": null,
+        "budget": null, "updated_at": OLD,
+    }));
+    let harness = Harness::import(pool, world).await;
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let assignments: Vec<_> = findings
+        .iter()
+        .filter(|f| f.entity == "user_assignment")
+        .collect();
+    assert!(assignments.is_empty(), "{assignments:#?}");
+
+    // Horae drops the membership the time holds, and keeps one Harvest made
+    // inactive on a project billed otherwise.
+    let pool = &harness.pool;
+    sqlx::query!(
+        "DELETE FROM assignments a USING harvest_import_map m
+          WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'
+            AND m.harvest_import_id = 7 AND a.project_id = m.horae_id",
+        harness.org,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO assignments (id, project_id, user_id)
+         SELECT $2, m.horae_id, u.horae_id FROM harvest_import_map m, harvest_import_map u
+          WHERE m.org_id = $1 AND m.harvest_entity_type = 'project' AND m.harvest_import_id = 6
+            AND u.org_id = $1 AND u.harvest_entity_type = 'person' AND u.harvest_import_id = 4",
+        harness.org,
+        Uuid::now_v7(),
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let (_, findings) = harness.run(ParityMonths::Nightly).await;
+    let held = find(&findings, "user_assignment", |f| f.harvest_id == Some(41));
+    assert_eq!(class(held), ("different", None));
+    assert_eq!(field(held, "member"), ("true", "false"));
+    let kept = find(&findings, "user_assignment", |f| f.harvest_id == Some(42));
+    assert_eq!(class(kept), ("different", None));
+    assert_eq!(field(kept, "member"), ("false", "true"));
+}
+
+/// Horae keeps no lock of its own; an entry Harvest locks while Horae's
+/// state does not is counted as `not_imported`, not skipped.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_entrys_lock_is_counted_as_not_imported(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        let approved = world.entries.iter_mut().find(|e| e["id"] == 11).unwrap();
+        approved["is_locked"] = json!(true);
+        approved["locked_reason"] = json!("Item Approved");
+    }
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    let lock = find(&findings, "time_entry", |f| {
+        f.aggregate_key == Some(json!({"field": "is_locked"}))
+    });
+    assert_eq!(class(lock), ("known", Some("not_imported")));
+    assert_eq!(summary.unexplained, 0);
+}
+
+/// Harvest's archive and period locks have no Horae counterpart, so they
+/// are not compared and leave no permanent not_imported line.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_archive_or_period_lock_is_not_compared(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        for (id, reason) in [
+            (11, "Item Archived"),
+            (12, "Item Locked for this Time Period"),
+        ] {
+            let locked = world.entries.iter_mut().find(|e| e["id"] == id).unwrap();
+            locked["is_locked"] = json!(true);
+            locked["locked_reason"] = json!(reason);
+        }
+    }
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!(summary.status, "succeeded", "{:?}", summary.error);
+    assert!(
+        findings.iter().all(|f| f.entity != "time_entry"),
+        "{findings:#?}"
+    );
+    assert_eq!(summary.unexplained, 0);
 }
 
 /// With the mirror on, Horae's data stands for the last pass, not the

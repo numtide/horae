@@ -44,6 +44,14 @@ pub struct ApiProject {
     pub budget_by: Option<String>,
     #[serde(default)]
     pub budget: Option<serde_json::Number>,
+    /// The budget in money, when `budget_by` budgets by amount.
+    #[serde(default)]
+    pub cost_budget: Option<serde_json::Number>,
+    #[serde(default)]
+    pub budget_is_monthly: bool,
+    /// The currency the project's time is priced in.
+    #[serde(default)]
+    pub currency: Option<String>,
     #[serde(default)]
     pub is_fixed_fee: bool,
     #[serde(default)]
@@ -129,6 +137,9 @@ pub struct ApiTimeEntry {
     pub rounded_hours: Option<serde_json::Number>,
     #[serde(default)]
     pub is_locked: bool,
+    /// Why the entry is locked, such as `Item Invoiced` or `Item Archived`.
+    #[serde(default)]
+    pub locked_reason: Option<String>,
     /// `unsubmitted`, `submitted` or `approved`.
     #[serde(default)]
     pub approval_status: Option<String>,

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO assignments (id, project_id, user_id)\n         SELECT $2, m.horae_id, u.horae_id FROM harvest_import_map m, harvest_import_map u\n          WHERE m.org_id = $1 AND m.harvest_entity_type = 'project' AND m.harvest_import_id = 6\n            AND u.org_id = $1 AND u.harvest_entity_type = 'person' AND u.harvest_import_id = 4",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "37d1ccdc05fe5497ec6f4c2fd21693badc344974b31c9c497c922faa5e9e2c6f"
+}
