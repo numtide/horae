@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT h.harvest_assignment_id, h.project_id, h.user_id, h.manager, h.designation_id,\n                u.active\n           FROM harvest_project_managers h JOIN users u ON u.id = h.user_id\n          WHERE h.org_id = $1 AND NOT h.applied\n          ORDER BY h.harvest_assignment_id FOR UPDATE OF h",
+  "query": "SELECT h.harvest_assignment_id, h.project_id, h.user_id, h.manager, h.designation_id,\n                h.resumed, u.active\n           FROM harvest_project_managers h JOIN users u ON u.id = h.user_id\n          WHERE h.org_id = $1 AND NOT h.applied\n          ORDER BY h.harvest_assignment_id FOR UPDATE OF h",
   "describe": {
     "columns": [
       {
@@ -30,6 +30,11 @@
       },
       {
         "ordinal": 5,
+        "name": "resumed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 6,
         "name": "active",
         "type_info": "Bool"
       }
@@ -45,8 +50,9 @@
       false,
       false,
       true,
+      false,
       false
     ]
   },
-  "hash": "3b72a6fa6e88c5cdbdb16fa6a76d86ec24724e2f0fd2ec5bf33b4b9fed698ef7"
+  "hash": "8320afceba221a93d431da8816ffb0e2fcc7be7c4161d9278efd80edb6b9af7f"
 }

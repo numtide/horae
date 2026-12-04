@@ -893,8 +893,13 @@ async fn managed_grants(pool: &PgPool, org: &Org, person: Uuid) -> [bool; 4] {
 const ALL: [bool; 4] = [true; 4];
 const NONE: [bool; 4] = [false; 4];
 
-/// The administrator saves the person's permissions as they are.
-async fn save_permissions(pool: &PgPool, org: &Org, person: Uuid) {
+/// The administrator saves the person's permissions, less `without`.
+async fn save_permissions(
+    pool: &PgPool,
+    org: &Org,
+    person: Uuid,
+    without: &[horae_core::permissions::catalog::Permission],
+) {
     use crate::models::permission_editor::{PermissionRequester, ProfileAction, ProfileCommand};
     let mut write = crate::ops::begin_gated(
         pool,
@@ -921,7 +926,11 @@ async fn save_permissions(pool: &PgPool, org: &Org, person: Uuid) {
         user_id: person,
         expected_person_revision: current.revision,
         action: ProfileAction::Edit,
-        grants: current.grants.iter().collect(),
+        grants: current
+            .grants
+            .iter()
+            .filter(|grant| !without.contains(grant))
+            .collect(),
         remove_projects: vec![],
         remove_people: vec![],
     };
@@ -1044,7 +1053,7 @@ async fn an_administrators_save_keeps_the_grants_harvest_gave(pool: PgPool) {
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
         .unwrap();
-    save_permissions(&pool, &org, person).await;
+    save_permissions(&pool, &org, person, &[]).await;
     manager_flag(&harvest, false);
     pass(&pool, &org, &server, PassScope::Incremental)
         .await
@@ -1115,6 +1124,67 @@ async fn only_an_active_person_manages_a_project(pool: PgPool) {
         .unwrap();
     assert_eq!(designations(&pool, &org).await, 0);
     assert_eq!(managed_grants(&pool, &org, person).await, NONE);
+
+    // Active again: the management resumes with what Harvest had given.
+    sqlx::query!("UPDATE users SET active = true WHERE id = $1", person)
+        .execute(&pool)
+        .await
+        .unwrap();
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+}
+
+/// A grant an administrator removed does not come back when the person is
+/// deactivated and activated again; only a new manager flag in Harvest
+/// gives it again.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn reactivation_does_not_bring_back_a_grant_an_administrator_removed(pool: PgPool) {
+    use horae_core::permissions::catalog::Permission;
+    let (org, harvest, server) = mirrored(&pool).await;
+    let person = dana(&pool, &org).await;
+    let set_active = |active: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query!("UPDATE users SET active = $2 WHERE id = $1", person, active)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    let without_approve = [true, true, true, false];
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
+    save_permissions(&pool, &org, person, &[Permission::TimeApproveManaged]).await;
+    assert_eq!(managed_grants(&pool, &org, person).await, without_approve);
+
+    set_active(false).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 0);
+    set_active(true).await;
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(designations(&pool, &org).await, 1);
+    assert_eq!(managed_grants(&pool, &org, person).await, without_approve);
+
+    // Harvest ends the management and sets it again: that is a new flag.
+    manager_flag(&harvest, false);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    manager_flag(&harvest, true);
+    pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(managed_grants(&pool, &org, person).await, ALL);
 }
 
 /// An assignment Harvest deleted ends the management at the next full pass;
