@@ -292,6 +292,26 @@ async fn a_fee_invoice_harvest_deleted_no_longer_counts(pool: PgPool) {
     data.invoices = invoices;
     import(&pool, org, &data).await;
     assert_eq!(fee_due(&pool, org).await.0, [110_000]);
+
+    // A listing shorter than Harvest's total proves no deletion: the
+    // invoice it misses still counts, and the run says why.
+    data.invoices.truncate(1);
+    data.invoices_short = Some("received 1 of the 2 invoices Harvest listed".into());
+    let report = import(&pool, org, &data).await;
+    assert_eq!(fee_due(&pool, org).await.0, [110_000]);
+    assert_eq!(report.invoices_no_longer_listed, 0);
+    let skipped: Vec<_> = report
+        .row_errors
+        .iter()
+        .map(|row| (row.source_location.as_str(), row.reason.as_str()))
+        .collect();
+    assert_eq!(
+        skipped,
+        [(
+            "invoices",
+            "received 1 of the 2 invoices Harvest listed; invoices and drafts deleted in Harvest were not looked for"
+        )]
+    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

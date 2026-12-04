@@ -2129,6 +2129,80 @@ async fn a_pass_stops_counting_a_deleted_invoice_toward_the_fee(pool: PgPool) {
     assert_eq!(invoiced().await, 40_000);
 }
 
+/// A pass that receives fewer invoices than Harvest listed proves no
+/// deletion: an issued invoice and a draft missing from it are neither
+/// marked nor removed, and the pass says the check was skipped. The next
+/// complete pass does both.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_short_invoice_read_neither_marks_nor_removes(pool: PgPool) {
+    let (org, harvest, server) = mirrored(&pool).await;
+    let old = at(Utc::now() - Duration::hours(1));
+    let invoice = |id: i64, number: &str, state: &str| {
+        json!({"id":id,"client":{"id":1},"number":number,"amount":100.0,"due_amount":0,
+            "currency":"USD","state":state,"issue_date":"2026-11-03","updated_at":old,
+            "line_items":[{"id":id * 10,"kind":"Service","description":"Fee","quantity":1,"unit_price":100,"amount":100.0,"project":{"id":2}}]})
+    };
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest.put("invoices", invoice(50, "1001", "paid"));
+        harvest.put("invoices", invoice(51, "1002", "paid"));
+        harvest.put("invoices", invoice(52, "1003", "draft"));
+    }
+    pass(&pool, &org, &server, PassScope::Full).await.unwrap();
+    let state = || async {
+        let unlisted = sqlx::query_scalar!(
+            "SELECT unlisted FROM harvest_invoices WHERE org_id = $1 AND harvest_invoice_id = 51",
+            org.id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let numbers = sqlx::query_scalar!(
+            "SELECT number FROM invoices WHERE org_id = $1 ORDER BY number",
+            org.id
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        (unlisted, numbers)
+    };
+    let all = vec!["1001".to_owned(), "1002".to_owned(), "1003".to_owned()];
+    assert_eq!(state().await, (false, all.clone()));
+
+    {
+        let mut harvest = harvest.lock().unwrap();
+        harvest
+            .records
+            .get_mut("invoices")
+            .unwrap()
+            .retain(|invoice| invoice["id"] == 50);
+        harvest.totals.insert("invoices".into(), 3);
+    }
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(state().await, (false, all));
+    assert!(report.drafts_removed.is_empty());
+    assert_eq!(counts(&report, MirrorEntity::Invoice).errored, 1);
+    assert!(
+        report.errors.iter().any(|error| error
+            .reason
+            .contains("received 1 of the 3 invoices Harvest listed; invoices and drafts deleted in Harvest were not looked for")),
+        "{:?}",
+        report.errors
+    );
+
+    harvest.lock().unwrap().totals.remove("invoices");
+    let report = pass(&pool, &org, &server, PassScope::Incremental)
+        .await
+        .unwrap();
+    assert_eq!(report.drafts_removed, ["1003"]);
+    assert_eq!(
+        state().await,
+        (true, vec!["1001".to_owned(), "1002".to_owned()])
+    );
+}
+
 /// On a project billed by person, an assignment that uses the default rates
 /// carries the person's rate, and follows it when only the person changes.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

@@ -35,6 +35,11 @@ pub struct HarvestData {
     /// Absent from checkpoints saved before invoices were imported.
     #[serde(default)]
     pub invoices: Vec<ApiInvoice>,
+    /// Set when the invoice listing received fewer invoices than Harvest
+    /// said it had: a page may have shifted, so a missing invoice proves no
+    /// deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoices_short: Option<String>,
     /// How an inline run's download reads time entries, for its report.
     #[serde(skip)]
     pub entry_scan: Option<EntryScan>,

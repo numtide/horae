@@ -713,6 +713,9 @@ impl<'c> Pass<'c> {
             .collect();
         let data = HarvestData {
             invoices: changed,
+            // The invoice code reports a short read with its skipped
+            // deletion check, and that error keeps the old mark.
+            invoices_short: self.harvest.short.take(),
             ..HarvestData::default()
         };
         // One transaction per batch, as per page before; the last one, empty

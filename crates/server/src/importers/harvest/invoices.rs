@@ -107,7 +107,7 @@ pub(super) async fn apply_batch(
         };
         let existing = existing(tx, org_id, source.id).await?;
         // Only a full listing shows that an invoice is gone.
-        let complete = (!report.limited_access).then_some(listed);
+        let complete = (!report.limited_access && data.invoices_short.is_none()).then_some(listed);
         match apply_one(tx, cache, org_id, complete, source, status, existing).await {
             Ok((outcome, slot, freed)) => {
                 let was_void =
@@ -134,13 +134,23 @@ pub(super) async fn apply_batch(
         // With invoices off Harvest listed none, which says nothing of them.
         // A connection that is not an administrator's sees only some
         // invoices, so a draft it does not list may still exist.
+        // A listing shorter than Harvest's total may have skipped invoices
+        // when a page shifted, so it proves no deletion either.
         if report.limited_access {
             report.drafts_unchecked = true;
+        } else if let Some(short) = &data.invoices_short {
+            report.record_invoice_error(
+                "invoices".into(),
+                format!("{short}; invoices and drafts deleted in Harvest were not looked for"),
+                None,
+            );
         } else if !cache.invoices_off {
             remove_unlisted_drafts(tx, org_id, listed, report).await?;
             mark_unlisted(tx, org_id, listed).await?;
         }
-        report.invoices_no_longer_listed = no_longer_listed(tx, org_id, listed).await?;
+        if data.invoices_short.is_none() {
+            report.invoices_no_longer_listed = no_longer_listed(tx, org_id, listed).await?;
+        }
     }
     Ok(())
 }
