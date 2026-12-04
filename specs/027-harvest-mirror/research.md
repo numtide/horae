@@ -309,7 +309,9 @@ not guarded.
   The checker requests `include_fixed_fee=false`. Confirmed by the shipyard audit (2026-12): the
   time reports then count fixed-fee time's hours with no amount, and the uninvoiced report leaves
   that time out entirely. The importer carries the fee, Horae prices a fixed-fee project's time at
-  nothing, and both sides agree with no rule of their own. The fee left to invoice is compared on
+  nothing, and both sides agree with no rule of their own; a project Horae still prices hourly
+  differs on its `fixed_fee` and `fee` fields, and its hourly share of the totals is compared
+  apart (`not_imported`). The fee left to invoice is compared on
   its own, from one more uninvoiced report read with `include_fixed_fee=true` (harvest-parity
   D-025).
 

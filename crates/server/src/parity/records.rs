@@ -302,9 +302,15 @@ async fn projects(
     let rows = sqlx::query!(
         r#"SELECT p.id, p.client_id, p.name, p.code, p.active,
                   p.project_type::text AS "project_type!", p.budget_kind::text AS "budget_kind!",
-                  p.budget_minutes, ps.fee_amount_cents, ps.rate_mode AS "rate_mode?",
-                  p.rate_cents
-             FROM projects p LEFT JOIN project_settings ps ON ps.project_id = p.id
+                  p.budget_minutes, p.budget_amount_cents, ps.fee_amount_cents,
+                  ps.rate_mode AS "rate_mode?", p.rate_cents,
+                  p.starts_on AS "starts_on: NaiveDate", p.ends_on AS "ends_on: NaiveDate",
+                  COALESCE(ps.monthly_reset, false) AS "monthly_reset!",
+                  -- The currency its time is priced in, as the reports price it.
+                  CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END AS "currency!"
+             FROM projects p
+             JOIN clients c ON c.id = p.client_id
+             LEFT JOIN project_settings ps ON ps.project_id = p.id
             WHERE p.org_id = $1"#,
         org_id
     )
@@ -379,6 +385,20 @@ async fn projects(
                         .flatten(),
                 ),
             ),
+            ("starts_on", opt(project.starts_on), opt(row.starts_on)),
+            ("ends_on", opt(project.ends_on), opt(row.ends_on)),
+            // It changes amounts: a project Harvest sends without one
+            // differs rather than going unchecked.
+            (
+                "currency",
+                project
+                    .currency
+                    .as_deref()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_uppercase(),
+                row.currency.trim().to_uppercase(),
+            ),
         ];
         if let Some(billing) = billing {
             fields.push((
@@ -391,17 +411,27 @@ async fn projects(
             }
         }
         let fields = diff_fields(fields);
-        let budget_hours = (budget_kind(project.budget_by.as_deref()) == "hours")
+        let kind = budget_kind(project.budget_by.as_deref());
+        let budget_hours = (kind == "hours")
             .then(|| project.budget.as_ref().and_then(minutes))
+            .flatten();
+        let budget_amount = (kind == "amount")
+            .then(|| project.cost_budget.as_ref().and_then(cents))
             .flatten();
         let not_imported = [(
             diff_fields([
-                (
-                    "budget_by",
-                    budget_kind(project.budget_by.as_deref()),
-                    row.budget_kind.clone(),
-                ),
+                ("budget_by", kind, row.budget_kind.clone()),
                 ("budget", opt(budget_hours), opt(row.budget_minutes)),
+                (
+                    "budget_amount",
+                    money(budget_amount),
+                    money(row.budget_amount_cents),
+                ),
+                (
+                    "budget_is_monthly",
+                    project.budget_is_monthly.to_string(),
+                    row.monthly_reset.to_string(),
+                ),
             ]),
             false,
         )]
@@ -702,6 +732,13 @@ async fn user_assignments(
         .iter()
         .map(|user| (user.id, user.default_hourly_rate.as_ref()))
         .collect();
+    // Who has time on which project, among the entries the importer takes.
+    let worked: HashSet<(i64, i64)> = harvest
+        .entries
+        .iter()
+        .filter(|entry| !super::negative_hours(entry))
+        .map(|entry| (entry.project.id, entry.user.id))
+        .collect();
     let assigned: HashSet<(i64, i64)> = harvest
         .user_assignments
         .iter()
@@ -730,15 +767,24 @@ async fn user_assignments(
         // An active assignment is a membership at the person's rate on the
         // project, as the importer carries it (#499): the assignment's own
         // rate, or with default rates the person's on a project billed by
-        // person. An inactive one is a membership only where the person has
-        // time there, so it is not compared.
-        let mut fields = Vec::new();
-        if assignment.is_active {
-            let member = members.get(&key);
-            fields.push(("member", "true".to_owned(), member.is_some().to_string()));
+        // person. An inactive one is a membership only on a project billed
+        // by person where the person has time, which Harvest still prices;
+        // anywhere else it is none. The importer also requires that it
+        // created the project; a project it matched by name or code can show
+        // a `member` difference here, which a fresh import never has.
+        let on_by_person = by_person.contains(&assignment.project.id);
+        let member_expected = assignment.is_active
+            || (on_by_person && worked.contains(&(assignment.project.id, assignment.user.id)));
+        let member = members.get(&key);
+        let mut fields = vec![(
+            "member",
+            member_expected.to_string(),
+            member.is_some().to_string(),
+        )];
+        if member_expected {
             let rate = if !assignment.use_default_rates {
                 Some(assignment.hourly_rate.as_ref())
-            } else if by_person.contains(&assignment.project.id) {
+            } else if on_by_person {
                 Some(default_rates.get(&assignment.user.id).copied().flatten())
             } else {
                 None
@@ -827,6 +873,7 @@ struct HoraeEntry {
     report_billable: bool,
     uninvoiced: bool,
     currency: String,
+    effective_minutes: i64,
     cents: i64,
 }
 
@@ -860,11 +907,12 @@ async fn time_entries(
                   (te.billable AND (te.state = 'invoiced' OR (p.project_type <> 'non_billable'
                     AND COALESCE(pt.billable, t.billable_default)))) AS "report_billable!",
                   (te.billable AND NOT te.is_running AND te.invoice_id IS NULL
-                    AND te.state IN ('open', 'approved') AND te.spent_date <= $2 AND c.active
+                    AND te.state IN ('open', 'approved') AND te.spent_date <= $2
                     AND p.project_type <> 'non_billable'
                     AND (ps.project_id IS NULL OR p.project_type = 'time_and_materials')
                     AND COALESCE(pt.billable, t.billable_default)) AS "uninvoiced!",
                   r.currency AS "currency!",
+                  r.minutes::bigint AS "effective_minutes!",
                   COALESCE(line.amount_cents,
                     line_amount_cents(COALESCE(r.rate_cents, 0), r.minutes, r.currency))::bigint AS "cents!"
              FROM time_entries te
@@ -995,18 +1043,34 @@ async fn time_entries(
             let horae = horae_rate(row.rate_cents, harvest_rate.is_none(), bill_by);
             fields.push(("rate", money(harvest_rate), horae));
         }
-        let not_imported = if scope.approvals {
-            diff_fields([(
+        // Horae keeps no lock of its own: an entry is locked while its state
+        // holds it, as the Harvest-compatible API reports it. Harvest locks
+        // approved entries too, and the importer carries no approvals. Its
+        // archive and period locks have no Horae counterpart, so such an
+        // entry's lock is not compared.
+        let mut not_imported = Vec::new();
+        let modelled = entry
+            .locked_reason
+            .as_deref()
+            .is_some_and(|reason| reason.contains("Invoiced") || reason.contains("Approved"));
+        if !entry.is_locked || modelled {
+            not_imported.push((
+                "is_locked",
+                entry.is_locked.to_string(),
+                matches!(row.state.as_str(), "submitted" | "approved" | "invoiced").to_string(),
+            ));
+        }
+        if scope.approvals {
+            not_imported.push((
                 "approval",
                 opt(entry.approval_status.as_deref()),
                 approval(&row.state).to_owned(),
-            )])
+            ));
+        }
+        let not_imported = diff_fields(not_imported)
             .into_iter()
             .map(|field| (field, false))
-            .collect()
-        } else {
-            Vec::new()
-        };
+            .collect();
         out.add_record(
             "time_entry",
             ids,
@@ -1046,6 +1110,8 @@ async fn time_entries(
             billable: row.report_billable,
             uninvoiced: row.uninvoiced,
             cents: row.cents,
+            minutes: row.effective_minutes,
+            fixed_fee: project.is_some_and(|project| scope.fixed_fee.contains(&project)),
         });
     }
     // An entry Harvest no longer lists is extra in Horae: without the mirror
