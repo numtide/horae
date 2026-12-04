@@ -488,7 +488,7 @@ Alternatives considered:
 Harvest locks an entry once it is approved or billed, so people take hours off it with a later entry
 of negative hours: same person, project, task, date and notes. The import refused them (row error
 `negative_hours`, parity known rule of the same name), so Horae kept the original's full hours. On
-2026-12-03 the user decided they are corrections to net in (parity register D-025).
+2026-12-03 the user decided they are corrections to net in (parity register D-026).
 
 Decision: the import, the durable job and the mirror pass net a correction into the Horae entry of its
 original and map the correction's Harvest id to that same entry, with its own minutes in
