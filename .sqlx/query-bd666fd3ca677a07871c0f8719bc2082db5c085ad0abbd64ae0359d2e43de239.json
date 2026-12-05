@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.project_type::text AS \"project_type!\", ps.fee_mode, ps.fee_amount_cents\n             FROM projects p JOIN project_settings ps ON ps.project_id = p.id WHERE p.id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_type!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "fee_mode",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "fee_amount_cents",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true
+    ]
+  },
+  "hash": "bd666fd3ca677a07871c0f8719bc2082db5c085ad0abbd64ae0359d2e43de239"
+}

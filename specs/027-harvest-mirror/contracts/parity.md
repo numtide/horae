@@ -26,7 +26,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | --- | --- | --- | --- | --- |
 | records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; on a person the import created, also timezone (Harvest's Rails zone name as the IANA zone the importer stores), default rate and cost rate (D-024); an account it matched keeps its own, so there those three are listed as not imported |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
-| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, billable (against the `non_billable` type), start and end dates, currency (the one Horae prices the time in), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: fixed fee, fee, budget kind, budget hours, budget amount (`cost_budget`), monthly budget (`budget_is_monthly` against `monthly_reset`) |
+| records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, start and end dates, currency (the one Horae prices the time in), billable (against the `non_billable` type), fixed fee (a billable project with `is_fixed_fee`, against the `fixed_fee` type) and fee (Horae's only on a `fixed_fee` project), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: budget kind, budget hours, budget amount (`cost_budget`), monthly budget (`budget_is_monthly` against `monthly_reset`) |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
 | records | task_assignment | `/v2/task_assignments` | `project_tasks` | billable, active, the rate Harvest bills the task at (see below); an assignment with no time entry is not imported yet |
 | records | user_assignment | `/v2/user_assignments` | `assignments`, `project_management_assignments`, `project_member_budgets` | membership, as the importer and the mirror keep it: an active assignment is one, and an inactive one only on a project billed by person where the person has time (an entry the importer takes); for a membership, its rate (its own, or with default rates the person's default rate on a project billed by person); a membership between a Harvest project and person with no assignment is `extra_in_horae`; project manager (active and flagged, against a designation) where the import created both the project and the person; not imported yet: budget, and the project manager elsewhere |
@@ -34,6 +34,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 | totals | report_client, report_project, report_task, report_person | `/v2/reports/time/{clients,projects,tasks,team}` per month, `include_fixed_fee=false` | `ops::reports::time` grouped the same way | hours, billable hours, billable amount per currency |
 | totals | person_week | `/v2/reports/time/team` per week, the current week and the four before | `ops::reports::time` by person for the week | hours, billable hours; the week's approval when the account uses approvals |
 | totals | uninvoiced | `/v2/reports/uninvoiced` in 365-day windows from the first entry to today, `include_fixed_fee=false` | the uninvoiced view behind Invoices (`ops::invoices::uninvoiced::list`) | uninvoiced minutes per client, uninvoiced amount per client and currency |
+| totals | uninvoiced_fee | `/v2/reports/uninvoiced` over the last window, `include_fixed_fee=true`, the rows of fixed-fee projects | the single fee's balance in the invoice preview (`ops::invoices::preview::prepare`) | fee left to invoice per project and currency |
 | totals | rounding_setting | `rounded_hours` against `hours` on the entries | `organizations.round_minutes`, `round_dir` | the rule, when the two differ |
 | invoices | invoice | `/v2/invoices`, only when the account's `invoice_feature` is on | `invoices` with `source = 'harvest'` | number, client, state, issue and due dates, subtotal, discount, taxes, total, due amount, line count, linked entries |
 
@@ -99,16 +100,32 @@ rate is a difference on the membership, on its entries and on their totals.
 
 ### Fixed-fee projects
 
+The importer carries `is_fixed_fee` and `fee` (`billing::follow_project_type`): a fixed-fee project
+the import created is a Horae `fixed_fee` project with a single fee of Harvest's amount.
+
 The reports are read with `include_fixed_fee=false`, so Harvest's amounts leave out the time of
 projects with `is_fixed_fee`, and its uninvoiced report leaves out their hours as well. The
 expected sums do the same. Horae leaves that time out too for a project whose fee it carries
-(`project_type = 'fixed_fee'`); while it does not, it prices the time hourly. In an aggregate that
-includes such entries, Horae's share (its lines' amounts, and for uninvoiced hours their minutes)
-is taken out of its side, and the rest is compared under the normal rules: the aggregate is
-`not_imported` only when the rest agrees. A client whose only open time is fixed fee gets no row
-in the uninvoiced report; that is compared as zero hours and 0.00 under the same rule, and it is
-`extra_in_horae` only when Horae's share does not explain it. The time reports' hours keep
+(`project_type = 'fixed_fee'`); while it does not (a project the import matched rather than created,
+or one Harvest made fixed fee that a run has not followed yet), it prices the time hourly. Such a
+project is `different` on its `fixed_fee` and `fee` fields, and its fee is `missing_in_horae` below.
+In an aggregate that includes its entries, Horae's share (its lines' amounts, and for uninvoiced
+hours their minutes) is taken out of its side, and the rest is compared under the normal rules: the
+aggregate is `not_imported` only when the rest agrees. A client whose only open time is fixed fee
+gets no row in the uninvoiced report; that is compared as zero hours and 0.00 under the same rule,
+and it is `extra_in_horae` only when Horae's share does not explain it. The time reports' hours keep
 fixed-fee time on both sides and are compared as usual.
+
+The fee is compared on its own (`uninvoiced_fee`, per project and currency): the project's row of
+Harvest's uninvoiced report over the last window read with `include_fixed_fee=true` (every window
+repeats it), less its expenses, against the balance of the project's single fee in Horae's invoice
+preview for the project alone, which the uninvoiced view lists too: the fee less Horae's invoices and
+the lines of issued imported Harvest invoices that name the project and that Harvest still lists
+(harvest-parity D-025). One preview per project, so a client whose fees are in several currencies
+in Horae is still compared: each fee under its own currency. A fee Horae shows as due that Harvest
+has invoiced is `different`; a fee on a project the import left hourly, or one Horae holds in
+another currency, is `missing_in_horae` (and `extra_in_horae` under Horae's currency). Both zero is
+not an aggregate.
 
 ## Classes and rules
 
@@ -138,7 +155,7 @@ fixed-fee time on both sides and are compared as usual.
     per record, stored as one finding per entity and field with the number of records, and listed
     in the run's `not_imported` summary with whether the field can change an amount. Amounts it
     changes still show in the totals layer, where this rule applies only to the share of
-    fixed-fee projects (above) and to entries with negative hours. The importer refuses those
+    fixed-fee projects Horae prices hourly (above) and to entries with negative hours. The importer refuses those
     entries, so each is counted here under the field `negative_hours` instead of
     `missing_in_horae`, and in an aggregate they are counted on Harvest's side only: one they
     explain is `not_imported`;

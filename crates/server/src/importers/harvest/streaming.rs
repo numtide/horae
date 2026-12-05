@@ -45,6 +45,14 @@ enum Settings<'a> {
 #[error("Harvest download ended before completion")]
 struct IncompleteDownload;
 
+/// Why an invoice listing proves no deletion: it received fewer invoices
+/// than Harvest's `total_entries`, as when a page shifts under a deletion.
+fn short_listing(received: usize, total: Option<u64>) -> Option<String> {
+    total
+        .filter(|&total| (received as u64) < total)
+        .map(|total| format!("received {received} of the {total} invoices Harvest listed"))
+}
+
 pub(super) fn fetch(
     mut http: ApiHttp,
     access: &str,
@@ -129,18 +137,24 @@ pub(super) fn fetch(
     // Every state, every run: drafts tell which billed time stays open, and an
     // unchanged invoice costs a comparison, not a write.
     if !invoices_off {
-        http.pages::<ApiInvoice>(
-            access,
-            account,
-            "invoices",
-            None,
-            || pages.is_closed(),
-            |page| {
-                catalog.invoices.extend(page);
-                Ok(())
-            },
-        )
-        .map_err(ApiImportError::reading("invoices"))?;
+        let mut total = None;
+        http.cursor("invoices", None)
+            .and_then(|mut cursor| {
+                http.pages_from::<ApiInvoice>(
+                    access,
+                    account,
+                    "invoices",
+                    &mut cursor,
+                    || pages.is_closed(),
+                    |page, cursor| {
+                        catalog.invoices.extend(page);
+                        total = cursor.total();
+                        Ok(())
+                    },
+                )
+            })
+            .map_err(ApiImportError::reading("invoices"))?;
+        catalog.invoices_short = short_listing(catalog.invoices.len(), total);
     }
     window.see(&catalog.invoices);
     let (scan, since) = window.scan();
@@ -417,6 +431,16 @@ async fn begin_transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listing_short_of_harvest_s_total_is_short() {
+        assert_eq!(
+            short_listing(1, Some(3)).as_deref(),
+            Some("received 1 of the 3 invoices Harvest listed")
+        );
+        assert_eq!(short_listing(3, Some(3)), None);
+        assert_eq!(short_listing(0, None), None);
+    }
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn import_batches_join_the_access_gate_before_resource_locks(pool: sqlx::PgPool) {

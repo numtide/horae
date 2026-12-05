@@ -34,7 +34,10 @@ struct Sum {
 /// running, not invoiced, open or approved), and fees on those of
 /// `fees::preview_fees`: an occurrence already stored is due for what its
 /// non-void invoices have not billed, and a scheduled one not stored yet for
-/// its whole amount. A change to what can be invoiced changes all three.
+/// its whole amount. A single fee is also due only for what issued invoices
+/// imported from Harvest have not billed for its project
+/// (`harvest_invoiced_cents`). A change to what can be invoiced changes all
+/// three.
 pub async fn list(tx: &mut Tx, actor: &Actor) -> Result<Vec<UninvoicedClient>, OpError> {
     // Prices work and names each client's last invoice.
     authorize_read(actor, PREPARE)?;
@@ -95,7 +98,8 @@ async fn sums(tx: &mut Tx, org_id: Uuid, today: NaiveDate) -> Result<Vec<Sum>, s
              WHERE p.org_id = $1 AND p.project_type = 'fixed_fee' AND s.fee_mode IS NOT NULL
            ),
            scheduled AS (
-             SELECT f.id AS project_id, f.client_id, f.currency, 'single' AS period_key, f.fee_amount_cents AS amount
+             SELECT f.id AS project_id, f.client_id, f.currency, 'single' AS period_key,
+                    f.fee_amount_cents - harvest_invoiced_cents(f.id) AS amount
              FROM fee_projects f WHERE f.fee_mode = 'single' AND f.starts_on <= $2
              UNION ALL
              SELECT f.id, f.client_id, f.currency, 'milestone:' || m.id, m.amount_cents
@@ -121,7 +125,9 @@ async fn sums(tx: &mut Tx, org_id: Uuid, today: NaiveDate) -> Result<Vec<Sum>, s
              SELECT p.client_id, f.currency, f.amount_cents::numeric - billed.amount
              FROM project_fee_occurrences f JOIN projects p ON p.id = f.project_id
              CROSS JOIN LATERAL (
-               SELECT COALESCE(sum(l.net_before_tax_cents::numeric), 0) AS amount
+               SELECT COALESCE(sum(l.net_before_tax_cents::numeric), 0)
+                        + CASE WHEN f.period_key = 'single' THEN harvest_invoiced_cents(f.project_id) ELSE 0 END
+                        AS amount
                FROM invoice_line_items l JOIN invoices i ON i.id = l.invoice_id
                WHERE l.fee_occurrence_id = f.id AND i.org_id = f.org_id AND i.status <> 'void'
              ) billed

@@ -689,9 +689,10 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   - unsupported: what Horae does not model. Harvest's draft invoices are imported (spec 025 Q15)
     and compared like issued ones. Projects billed by person
     are compared like any other since the import carries people's rates (#499);
-  - not imported: a field the importer does not carry yet (FR-028); in a report amount the
-    share of fixed-fee projects, when the rest of the aggregate agrees; and Harvest entries with
-    negative hours, which the importer refuses, with the totals they explain;
+  - not imported: a field the importer does not carry yet (FR-028); in a report amount or in
+    uninvoiced hours the share of fixed-fee projects Horae still prices hourly, when the rest of
+    the aggregate agrees; and Harvest entries with negative hours, which the importer refuses,
+    with the totals they explain;
   - created in Horae: a Horae record without Harvest provenance (FR-028);
   - deletion pending: a record gone from Harvest since the last reconciliation (mirror only);
   - in flight: a record changed after the snapshot (FR-027);
