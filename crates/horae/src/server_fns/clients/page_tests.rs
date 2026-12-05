@@ -81,7 +81,8 @@ async fn read_only_client_grant_shows_catalog_without_writes_rates_or_projects(p
     assert!(!view.can_manage);
     assert_eq!(view.details.client.tax_id.as_deref(), Some(TAX_ID));
     assert!(view.details.billing.is_none());
-    assert!(!serde_json::to_string(&view).unwrap().contains("12345"));
+    let payload = serde_json::to_string(&view).unwrap();
+    assert!(!crate::testing::without_uuids(&payload).contains("12345"));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -105,7 +106,7 @@ async fn unrelated_grants_and_profiles_do_not_open_the_catalog(pool: PgPool) {
         let ids = fixture(&pool, profile, &permissions).await;
         let page = overview(&pool, &ids).await.unwrap();
         assert!(!page.can_read && !page.can_manage, "{permissions:?}");
-        let payload = serde_json::to_string(&page).unwrap();
+        let payload = crate::testing::without_uuids(&serde_json::to_string(&page).unwrap());
         for hidden in ["Acme", ADDRESS, TAX_ID, "12345"] {
             assert!(!payload.contains(hidden), "{hidden} in {payload}");
         }

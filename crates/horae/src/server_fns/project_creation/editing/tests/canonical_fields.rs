@@ -1033,7 +1033,8 @@ async fn canonical_hour_budget_edits_preserve_inactive_parent_money(pool: PgPool
                     editor.access.as_ref().unwrap().billable,
                     ProjectFieldAccess::Withheld
                 );
-                assert!(!serde_json::to_string(&editor).unwrap().contains("86753"));
+                let payload = serde_json::to_string(&editor).unwrap();
+                assert!(!crate::testing::without_uuids(&payload).contains("86753"));
                 let mut request = edit_request(editor);
                 request.unchanged = keep_protected(&request.form);
                 request
@@ -1294,7 +1295,7 @@ async fn canonical_editor_never_projects_stale_task_money_as_hours(pool: PgPool)
         .unwrap();
     assert_eq!(editor.form.budget_mode, BudgetMode::HoursPerTask);
     assert!(editor.form.tasks[0].budget.is_empty());
-    let payload = serde_json::to_string(&editor).unwrap();
+    let payload = crate::testing::without_uuids(&serde_json::to_string(&editor).unwrap());
     assert!(!payload.contains("867.53"));
     assert!(!payload.contains("86753"));
 }

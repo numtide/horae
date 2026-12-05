@@ -142,7 +142,10 @@ async fn invoice_exports_follow_the_invoice_grant_and_carry_no_cost_rates(pool: 
             .await
             .unwrap();
         let export = case.read(&pool, identity, reader).await.unwrap();
-        assert!(!export.to_string().contains("777123"), "{export}");
+        assert!(
+            !crate::testing::without_uuids(&export.to_string()).contains("777123"),
+            "{export}"
+        );
         for grants in [
             &[
                 Permission::BillableRateWriteAll,

@@ -21,6 +21,28 @@ pub struct SeedIds {
     pub task_id: Uuid,
 }
 
+/// `text` with every hyphenated UUID replaced by `<uuid>`. A test that checks
+/// a payload for a planted number (`!payload.contains("4321")`) checks this
+/// instead: a UUID's hex holds digit runs, and a v7 one starts with the clock,
+/// so the number turns up in an id now and then.
+pub fn without_uuids(text: &str) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        match rest.get(..36).filter(|head| Uuid::try_parse(head).is_ok()) {
+            Some(_) => {
+                masked.push_str("<uuid>");
+                rest = &rest[36..];
+            }
+            None => {
+                masked.push(next);
+                rest = &rest[next.len_utf8()..];
+            }
+        }
+    }
+    masked
+}
+
 /// Wait for a real database lock dependency, rather than guessing task timing.
 pub async fn wait_for_blocked(pool: &PgPool, blocker: i32) {
     wait_for_waiters(pool, blocker, 1).await;
@@ -471,4 +493,16 @@ async fn lock_project_revision(
     .fetch_optional(db)
     .await
     .map(|row| row.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn without_uuids_masks_ids_but_not_numbers() {
+        let text = r#"{"id":"01a24321-8765-7abc-8def-0123456789ab","rate":4321,"note":"é"}"#;
+        assert_eq!(
+            super::without_uuids(text),
+            r#"{"id":"<uuid>","rate":4321,"note":"é"}"#
+        );
+    }
 }

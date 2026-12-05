@@ -545,7 +545,7 @@ async fn client_details_keep_catalog_identity_but_omit_billing_without_rate_read
     assert_eq!(detail.client.tax_id.as_deref(), Some("TEST-VAT"));
     assert!(!detail.client.active);
     assert!(detail.billing.is_none());
-    let payload = serde_json::to_string(&detail).unwrap();
+    let payload = crate::testing::without_uuids(&serde_json::to_string(&detail).unwrap());
     for restricted in ["billing", "default_rate_cents", "12345"] {
         assert!(
             !payload.contains(restricted),
@@ -882,12 +882,12 @@ async fn client_summaries_exclude_foreign_clients_and_unreadable_project_currenc
     assert_eq!((summary.active_projects, summary.total_projects), (0, 0));
     assert!(summary.project_currencies.is_empty());
     let payload = serde_json::to_string(summary).unwrap();
-    for restricted in [
-        "default_rate_cents",
-        "12345",
-        "GBP",
-        &foreign.client_id.to_string(),
-    ] {
+    assert!(
+        !payload.contains(&foreign.client_id.to_string()),
+        "{payload}"
+    );
+    let payload = crate::testing::without_uuids(&payload);
+    for restricted in ["default_rate_cents", "12345", "GBP"] {
         assert!(
             !payload.contains(restricted),
             "unexpected value {restricted}: {payload}"
