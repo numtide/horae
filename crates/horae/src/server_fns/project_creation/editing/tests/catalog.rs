@@ -61,7 +61,7 @@ async fn editor_catalog_withholds_defaults_without_their_financial_authority(poo
     assert_eq!(catalog.tasks[0].id, ids.task_id);
     assert_eq!(catalog.clients[0].default_rate_cents, None);
     assert_eq!(catalog.tasks[0].default_rate_cents, None);
-    let payload = serde_json::to_string(&catalog).unwrap();
+    let payload = crate::testing::without_uuids(&serde_json::to_string(&catalog).unwrap());
     assert!(!payload.contains("987654") && !payload.contains("876543"));
     assert!(!payload.contains("people") && !payload.contains("previous_code"));
 }

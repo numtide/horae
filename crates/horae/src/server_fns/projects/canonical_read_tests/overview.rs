@@ -59,7 +59,7 @@ async fn overview_resolves_only_visible_client_identity_without_directory_or_rat
         "only id, name and active are workflow identity"
     );
     assert!(!payload.to_string().contains("Hidden client"));
-    assert!(!payload.to_string().contains("98765"));
+    assert!(!crate::testing::without_uuids(&payload.to_string()).contains("98765"));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
