@@ -437,7 +437,14 @@ pub(super) async fn apply(
                     Rows::TaskAssignments(rows) => checkpoint.catalog.task_assignments.extend(rows),
                     Rows::Users(rows) => checkpoint.catalog.users.extend(rows),
                     Rows::UserAssignments(rows) => checkpoint.catalog.user_assignments.extend(rows),
-                    Rows::Invoices(rows) => checkpoint.catalog.invoices.extend(rows),
+                    Rows::Invoices(rows) => {
+                        checkpoint.catalog.invoices.extend(rows);
+                        // The last page's count is the one that stands.
+                        checkpoint.catalog.invoices_short = super::short_listing(
+                            checkpoint.catalog.invoices.len(),
+                            batch.next.page.total(),
+                        );
+                    }
                     Rows::Entries(_) => bail!("API entries preceded catalog completion"),
                 }
                 checkpoint.download = batch.next;

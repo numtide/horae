@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT unlisted FROM harvest_invoices WHERE org_id = $1 AND harvest_invoice_id = 51",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "unlisted",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1ca61a9ce5d04d8050bff3c438b67331adff29b2bc6b416dd5b6e850922c974f"
+}

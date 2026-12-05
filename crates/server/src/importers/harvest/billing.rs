@@ -18,12 +18,14 @@
 //! Billing belongs to Harvest only on the projects the import created. A
 //! Horae project the import matched by code or name keeps its own.
 //!
-//! A project Harvest does not bill (`is_billable` false) is `non_billable`,
-//! and a billable one `time_and_materials`. The type follows Harvest only when
-//! Harvest's changes from the last one a run read, so a type set in Horae
-//! stays. Only the type changes: Harvest reports a non-billable project with
-//! `bill_by` `none` and non-billable task assignments (and sometimes a stale
-//! `hourly_rate`), which the rate mode and task links above already carry.
+//! A project Harvest does not bill (`is_billable` false) is `non_billable`, a
+//! billable one with `is_fixed_fee` `fixed_fee` with a single fee of Harvest's
+//! `fee`, and any other `time_and_materials`. The type and the fee follow
+//! Harvest only when Harvest's change from the last ones a run read, so a type
+//! or fee set in Horae stays. For a non-billable project only the type
+//! changes: Harvest reports it with `bill_by` `none` and non-billable task
+//! assignments (and sometimes a stale `hourly_rate`), which the rate mode and
+//! task links above already carry.
 //!
 //! On a project billed by person, an assignment that uses the person's
 //! default rates carries that rate, and a person whose assignment Harvest
@@ -248,37 +250,95 @@ pub async fn carry(
     {
         skipped.push(left_out);
     }
-    follow_project_type(conn, org_id, project, project_id).await
+    if let Some(left_out) = follow_project_type(conn, org_id, project, project_id).await? {
+        skipped.push(left_out);
+    }
+    Ok(())
 }
 
 /// The Horae project type of a Harvest project.
 pub fn project_type(project: &ApiProject) -> &'static str {
-    if project.is_billable {
-        "time_and_materials"
-    } else {
+    if !project.is_billable {
         "non_billable"
+    } else if project.is_fixed_fee {
+        "fixed_fee"
+    } else {
+        "time_and_materials"
+    }
+}
+
+/// Harvest's fee in hundredths of `currency`, exactly, or why Horae cannot
+/// keep it.
+pub fn fee(value: Option<&serde_json::Number>, currency: &str) -> Result<i64, String> {
+    let value = value.ok_or("Harvest sends no fee for the fixed-fee project")?;
+    match convert::money_exact(&decimal(value), currency) {
+        Ok(cents) if cents < 0 => Err(format!("negative fee {value}")),
+        Ok(cents) => Ok(cents),
+        Err(error) => Err(error.to_string()),
     }
 }
 
 /// Gives the project Harvest's type when Harvest's changes from the last one
-/// a run read, so a type set in Horae stays until Harvest changes it.
+/// a run read, so a type set in Horae stays until Harvest changes it. A
+/// fixed-fee project gets a single fee of Harvest's amount, in the project's
+/// currency, when its type or its fee changes in Harvest; Horae then prices
+/// its time at nothing and bills the fee, as Harvest does. A fee Horae cannot
+/// keep, or a project without the settings that hold it, leaves the project
+/// as it is and records nothing as read, so a later run tries again: a
+/// fixed-fee project needs its fee.
 async fn follow_project_type(
     conn: &mut PgConnection,
     org_id: Uuid,
     project: &ApiProject,
     project_id: Uuid,
-) -> sqlx::Result<()> {
+) -> sqlx::Result<Option<Skipped>> {
     let project_type = project_type(project);
-    if super::provenance::harvest_changed(
+    let fee = if project_type == "fixed_fee" {
+        let Some(currency) = configured_currency(conn, project_id).await? else {
+            return Ok(Some(Skipped {
+                field: "fee",
+                reason: "the project has no billing settings to hold its fee".into(),
+            }));
+        };
+        match fee(project.fee.as_ref(), currency.trim()) {
+            Ok(cents) => Some(cents),
+            Err(reason) => {
+                return Ok(Some(Skipped {
+                    field: "fee",
+                    reason,
+                }));
+            }
+        }
+    } else {
+        None
+    };
+    use super::provenance::harvest_changed;
+    let entity = EntityType::Project;
+    let type_changed = harvest_changed(
         &mut *conn,
         org_id,
-        EntityType::Project,
+        entity,
         project_id,
         "project_type",
         &project_type.into(),
     )
-    .await?
+    .await?;
+    let fee_changed =
+        harvest_changed(&mut *conn, org_id, entity, project_id, "fee", &fee.into()).await?;
+    if let Some(cents) = fee
+        && (type_changed || fee_changed)
     {
+        sqlx::query!(
+            "UPDATE project_settings SET fee_mode = 'single', fee_amount_cents = $2, monthly_day = NULL
+             WHERE project_id = $1
+               AND (fee_mode IS DISTINCT FROM 'single' OR fee_amount_cents IS DISTINCT FROM $2)",
+            project_id,
+            cents,
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    if type_changed {
         sqlx::query!(
             "UPDATE projects SET project_type = $2::text::project_type
               WHERE id = $1 AND project_type::text <> $2",
@@ -288,7 +348,7 @@ async fn follow_project_type(
         .execute(&mut *conn)
         .await?;
     }
-    Ok(())
+    Ok(None)
 }
 
 /// How Harvest bills a Horae project the import matched rather than created,

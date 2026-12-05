@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE project_settings SET fee_mode = 'single', fee_amount_cents = $2, monthly_day = NULL\n             WHERE project_id = $1\n               AND (fee_mode IS DISTINCT FROM 'single' OR fee_amount_cents IS DISTINCT FROM $2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "713c9f7044cf64c529c1d1b066c784e0461456ac2967e5b6c1416762995b3a7b"
+}
