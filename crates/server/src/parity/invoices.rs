@@ -65,7 +65,11 @@ pub(super) async fn compare(
     }
     let mut linked_theirs: BTreeMap<i64, BTreeSet<String>> = BTreeMap::new();
     for entry in &records.entries {
-        if let Some(invoice) = &entry.invoice {
+        // A netted correction has no Horae entry of its own: its original's
+        // entry, and billing, stand for both.
+        if let Some(invoice) = entry.invoice.as_ref()
+            && !provenance.is_correction(entry.id)
+        {
             linked_theirs
                 .entry(invoice.id)
                 .or_default()

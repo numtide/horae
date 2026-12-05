@@ -7,6 +7,7 @@ mod api_ids;
 mod archived_clients;
 mod billing;
 mod checkpoints;
+mod corrections;
 mod fixed_fee;
 mod invoices;
 mod paging;

@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT te.minutes FROM time_entries te\n           JOIN harvest_import_map m ON m.horae_id = te.id AND m.harvest_import_id = 5000\n          WHERE te.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "minutes",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "88a6b349816a14c0c4c4032d623fa8fdfb36ef9271f5e029fae517b167c472c5"
+}

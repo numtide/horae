@@ -365,6 +365,7 @@ async fn apply(
             }
         }
     }
+    super::finish_corrections(&mut tx, &mut cache, &mut report, org).await;
     advance_watermarks(
         &mut tx,
         org_id,

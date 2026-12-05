@@ -240,6 +240,14 @@ fn report_amounts_allow_what_rounding_the_entries_produced() {
 }
 
 #[test]
+fn a_negative_line_takes_back_what_the_positive_one_adds() {
+    let mut entries = EntrySums::default();
+    entries.add_amount("1.5", 10_000, "USD");
+    entries.add_amount("-0.5", 10_000, "USD");
+    assert_eq!(entries.amount_of_lines, 10_000);
+}
+
+#[test]
 fn an_entrys_minutes_are_its_hours_to_half_a_minute() {
     assert!(entry_minutes_match("1.5", 90));
     // 0.0083 h is 0.498 minutes; exactly half a minute either way also holds.

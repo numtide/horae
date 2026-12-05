@@ -176,6 +176,13 @@ by project and task), so an assignment's `horae_id` is its project; the task or 
 through the assignment's other provenance. A record is mirrored when it has a row here and the
 organization's mirror is `on` or `paused`.
 
+`0031_harvest_corrections.sql` adds `correction_minutes` (integer, null, zero or less, time entries
+only): set on the row of a Harvest correction (negative hours) netted into its original's Horae entry,
+so two Harvest ids map to one entry. NULL on every other row. The entry's minutes are its original's
+plus the `correction_minutes` mapped to it (research R-14). It also adds `harvest_billable`,
+`harvest_invoiced` and `harvest_rate_cents` (null where unknown): how Harvest bills each imported time
+entry, as the import last read it, which a correction must share with its original to be netted.
+
 The watermark keys also include `expense` and `estimate`: the pass reads them to count unsupported
 records (FR-016).
 

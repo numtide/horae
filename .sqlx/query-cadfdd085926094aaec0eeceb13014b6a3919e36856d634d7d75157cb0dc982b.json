@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_import_map\n             (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at,\n              horae_updated_at, harvest_billable, harvest_invoiced, harvest_rate_cents)\n           SELECT $1, 'time_entry'::harvest_entity_type, $2, te.id, $4, te.updated_at, $5, $6, $7\n           FROM time_entries AS te WHERE te.org_id = $1 AND te.id = $3\n           ON CONFLICT (org_id, harvest_entity_type, harvest_import_id)\n           DO UPDATE SET horae_id = EXCLUDED.horae_id,\n                         harvest_updated_at = EXCLUDED.harvest_updated_at,\n                         horae_updated_at = EXCLUDED.horae_updated_at,\n                         harvest_billable = EXCLUDED.harvest_billable,\n                         harvest_invoiced = EXCLUDED.harvest_invoiced,\n                         harvest_rate_cents = EXCLUDED.harvest_rate_cents",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Uuid",
+        "Timestamptz",
+        "Bool",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cadfdd085926094aaec0eeceb13014b6a3919e36856d634d7d75157cb0dc982b"
+}

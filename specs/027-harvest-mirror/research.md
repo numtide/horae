@@ -488,3 +488,53 @@ Alternatives considered:
   no access to the Harvest connection or the shared limiter. Opening those up for a phase that ends
   at cutover costs more than the seam.
 - Keep R-7's direct guard and add write-through next to it. That is the coupling this note removes.
+
+## R-14. Corrections: entries with negative hours
+
+Harvest locks an entry once it is approved or billed, so people take hours off it with a later entry
+of negative hours: same person, project, task, date and notes. The import refused them (row error
+`negative_hours`, parity known rule of the same name), so Horae kept the original's full hours. On
+2026-12-03 the user decided they are corrections to net in (parity register D-026).
+
+Decision: the import, the durable job and the mirror pass net a correction into the Horae entry of its
+original and map the correction's Harvest id to that same entry, with its own minutes in
+`harvest_import_map.correction_minutes` (`0031_harvest_corrections.sql`; NULL on every other row).
+Horae still stores no negative time.
+
+- The original is the one entry the import brought from Harvest (provenance, not a correction) with
+  the same person, project, task, date, notes and billable flag. None, more than one, or a net below
+  zero: nothing changes and the row is a `negative_hours` error that says which.
+- Billing must agree (user decision, 2026-12-04, after review): a correction nets only when Harvest
+  bills it and its original the same way, both unbilled or both billed, and a billable one only at
+  the same rate. An unbilled correction of billed time is a credit Harvest will still invoice;
+  netting it would lose it. Otherwise nothing changes and the row is a `negative_hours` error naming
+  why. Each imported time entry's provenance keeps Harvest's billable flag, billing state and rate
+  (`harvest_billable`, `harvest_invoiced`, `harvest_rate_cents`) to compare them.
+- When Harvest later bills an original unlike a correction netted into it (or changes its rate or
+  billable flag), the original's new net leaves that correction out and its mapping is removed. A
+  second original with the same key makes netting ambiguous whichever came first: the corrections
+  netted into the first are taken back out and unmapped. A correction left out this way is not on the
+  run's report unless Harvest lists it again (the mirror reads only what changed); parity shows it as
+  `negative_hours`.
+- The entry takes the net only while the import could write it anyway: open, or billed by the import
+  alone (no invoice, or an imported one) and unedited in Horae, outside an approval. Otherwise the row
+  is a `changed_in_horae` error. A billed entry keeps its invoice and state; its frozen rounding is
+  refrozen from the net. Imported invoices keep Harvest's lines and totals.
+- Either entry changing recomputes the net. An original Harvest changed takes its new hours plus the
+  mapped corrections. A changed correction is taken back out of its entry and matched again; one that
+  no longer matches stays out, reported.
+- Order: a run applies a page's corrections after its other rows, and one with no original yet waits
+  in the run cache (the durable checkpoint keeps it) for later pages; the run reports what is left.
+  The mirror reports it within its page, and the record's floor reads it again on the next pass.
+- A correction drives no billing: its original's row does. The two may be on different Harvest
+  invoices; Horae's entry follows the original's.
+- Parity pairs a correction with its original's entry and compares that entry's minutes with the sum
+  of both entries' whole minutes; in totals the correction counts like any other entry. The
+  `negative_hours` known rule stays for corrections with no Horae entry.
+- CSV rows carry no Harvest id, so their negative hours are still refused.
+
+Deletions: the import never removes anything, so deleting either entry in Harvest waits for the
+reconciliation (FR-019, T045). It must pass each deleted time entry id to
+`importers::harvest::apply::forget` first: a deleted correction's minutes go back on its original's
+entry (unless Horae changed the entry since), and a deleted original's corrections are unmapped and
+returned for the report.

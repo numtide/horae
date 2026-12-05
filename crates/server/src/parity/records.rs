@@ -13,6 +13,8 @@ use uuid::Uuid;
 
 use super::harvest::Records;
 use super::{Comparison, Ids, Line, Provenance, Scope, cents, minutes, money_text};
+use horae_harvest::v2::ApiTimeEntry;
+
 use crate::importers::harvest::billing::{self, ProjectBilling, RateWrite};
 use crate::importers::harvest::zones;
 use crate::ops::Tx;
@@ -949,20 +951,37 @@ async fn time_entries(
         .map(|project| (project.id, project.bill_by.as_deref()))
         .collect();
     let mut touched = Vec::new();
-    for entry in &harvest.entries {
-        // A running timer, or an entry changed or created after the
-        // snapshot, is not compared.
-        let in_flight = entry.is_running
+    // A running timer, or an entry changed or created after the snapshot, is
+    // not compared.
+    let in_flight_of = |entry: &ApiTimeEntry| {
+        entry.is_running
             || scope.changed_after_snapshot(entry.updated_at)
-            || scope.changed_after_snapshot(entry.created_at);
+            || scope.changed_after_snapshot(entry.created_at)
+    };
+    // A correction is compared within its original: Horae's entry holds the
+    // net of both, so Harvest's side is their minutes summed.
+    let mut corrected: HashMap<Uuid, (i64, bool)> = HashMap::new();
+    for entry in &harvest.entries {
+        if provenance.is_correction(entry.id)
+            && let Some(id) = provenance.horae(EntityType::TimeEntry, entry.id)
+        {
+            let (sum, in_flight) = corrected.entry(id).or_default();
+            *sum += super::signed_minutes(&entry.hours).unwrap_or_default();
+            *in_flight |= in_flight_of(entry);
+        }
+    }
+    for entry in &harvest.entries {
+        let in_flight = in_flight_of(entry);
         let mut ids = Ids {
             harvest_id: Some(entry.id),
             ..Ids::default()
         };
-        let Some(row) = provenance
-            .horae(EntityType::TimeEntry, entry.id)
-            .and_then(|id| horae.get(&id))
-        else {
+        let mapped = provenance.horae(EntityType::TimeEntry, entry.id);
+        if provenance.is_correction(entry.id) {
+            paired.extend(mapped);
+            continue;
+        }
+        let Some(row) = mapped.and_then(|id| horae.get(&id)) else {
             if super::negative_hours(entry) {
                 // The importer refuses negative hours: known, summed per run.
                 let hours = crate::importers::harvest::decimal(&entry.hours);
@@ -975,18 +994,22 @@ async fn time_entries(
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
+        let correction = corrected.get(&row.id).copied();
+        let in_flight = in_flight || correction.is_some_and(|(_, in_flight)| in_flight);
         if in_flight {
             // Where Horae still holds it, before Harvest's change.
             touched.push(row.id);
         }
         // Within half a minute is the importer's conversion, not a difference.
         let hours = crate::importers::harvest::decimal(&entry.hours);
-        let harvest_minutes =
-            if horae_core::parity::entry_minutes_match(&hours, i64::from(row.minutes)) {
+        let harvest_minutes = match correction {
+            // Each entry converted as the importer does, then netted.
+            Some((sum, _)) => minutes(&entry.hours).map(|minutes| minutes + sum),
+            None if horae_core::parity::entry_minutes_match(&hours, i64::from(row.minutes)) => {
                 Some(i64::from(row.minutes))
-            } else {
-                minutes(&entry.hours)
-            };
+            }
+            None => minutes(&entry.hours),
+        };
         let harvest_rate = entry
             .billable
             .then(|| entry.billable_rate.as_ref().and_then(cents))

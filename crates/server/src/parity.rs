@@ -10,7 +10,7 @@
 //! come from the operations users see (`ops::reports::time`, the uninvoiced
 //! view) under the authority of the administrator who asked for the run.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -415,13 +415,18 @@ pub(crate) struct Line {
 pub(crate) struct Provenance {
     /// By `EntityType::as_str`, the column's enum label.
     to_horae: HashMap<(String, i64), Uuid>,
+    /// From originals only: a correction shares its original's entry.
     to_harvest: HashMap<Uuid, i64>,
+    /// Harvest entries of negative hours netted into another entry's Horae
+    /// entry.
+    corrections: HashSet<i64>,
 }
 
 impl Provenance {
     async fn load(tx: &mut ops::Tx, org_id: Uuid) -> sqlx::Result<Self> {
         let rows = sqlx::query!(
-            r#"SELECT harvest_entity_type::text AS "kind!", harvest_import_id, horae_id
+            r#"SELECT harvest_entity_type::text AS "kind!", harvest_import_id, horae_id,
+                      correction_minutes IS NOT NULL AS "correction!"
                  FROM harvest_import_map WHERE org_id = $1"#,
             org_id,
         )
@@ -432,11 +437,21 @@ impl Provenance {
             provenance
                 .to_horae
                 .insert((row.kind, row.harvest_import_id), row.horae_id);
-            provenance
-                .to_harvest
-                .insert(row.horae_id, row.harvest_import_id);
+            if row.correction {
+                provenance.corrections.insert(row.harvest_import_id);
+            } else {
+                provenance
+                    .to_harvest
+                    .insert(row.horae_id, row.harvest_import_id);
+            }
         }
         Ok(provenance)
+    }
+
+    /// Whether the Harvest time entry is a correction netted into the entry
+    /// of the one it corrects.
+    pub fn is_correction(&self, harvest_id: i64) -> bool {
+        self.corrections.contains(&harvest_id)
     }
 
     pub fn horae(&self, kind: EntityType, harvest_id: i64) -> Option<Uuid> {
@@ -495,8 +510,19 @@ pub(crate) fn minutes(hours: &serde_json::Number) -> Option<i64> {
     hours_to_minutes(&crate::importers::harvest::decimal(hours)).ok()
 }
 
-/// Whether the importer refuses this entry for its negative hours: a known
-/// difference, never an unexplained one.
+/// Decimal hours as whole minutes, negative ones included.
+pub(crate) fn signed_minutes(hours: &serde_json::Number) -> Option<i64> {
+    let text = crate::importers::harvest::decimal(hours);
+    match text.strip_prefix('-') {
+        Some(digits) => hours_to_minutes(digits).ok().map(|minutes| -minutes),
+        None => hours_to_minutes(&text).ok(),
+    }
+}
+
+/// Whether the entry has negative hours. The importer nets such a
+/// correction into the entry it corrects; one it could not (no single
+/// original, billed or priced unlike it, or a net below zero) has no Horae
+/// entry, a known difference, never an unexplained one.
 pub(crate) fn negative_hours(entry: &ApiTimeEntry) -> bool {
     matches!(
         hours_to_minutes(&crate::importers::harvest::decimal(&entry.hours)),

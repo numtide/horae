@@ -20,6 +20,18 @@ pub(super) struct ApiPreview {
     /// a newer version counts as updated, as the committing run would count it.
     #[serde(default)]
     versions: BTreeMap<i64, DateTime<Utc>>,
+    /// What corrections are matched and netted by, per previewed entry that
+    /// has any, so a later page sees an earlier page's netting.
+    #[serde(default)]
+    terms: BTreeMap<i64, Terms>,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Terms {
+    correction_minutes: Option<i32>,
+    billable: Option<bool>,
+    invoiced: Option<bool>,
+    rate_cents: Option<i64>,
 }
 
 impl ApiPreview {
@@ -35,7 +47,8 @@ impl ApiPreview {
         // simulated mapping that could turn a later retry into a false skip.
         let mappings = sqlx::query!(
             r#"SELECT harvest_import_id, horae_id,
-                      harvest_updated_at AS "harvest_updated_at: DateTime<Utc>"
+                      harvest_updated_at AS "harvest_updated_at: DateTime<Utc>",
+                      correction_minutes, harvest_billable, harvest_invoiced, harvest_rate_cents
                FROM harvest_import_map
                WHERE org_id = $1 AND harvest_entity_type = 'time_entry'
                  AND harvest_import_id = ANY($2)"#,
@@ -48,6 +61,15 @@ impl ApiPreview {
             self.entries.insert(row.harvest_import_id, row.horae_id);
             if let Some(version) = row.harvest_updated_at {
                 self.versions.insert(row.harvest_import_id, version);
+            }
+            let terms = Terms {
+                correction_minutes: row.correction_minutes,
+                billable: row.harvest_billable,
+                invoiced: row.harvest_invoiced,
+                rate_cents: row.harvest_rate_cents,
+            };
+            if terms != Terms::default() {
+                self.terms.insert(row.harvest_import_id, terms);
             }
         }
         Ok(())
@@ -80,10 +102,22 @@ impl ApiPreview {
             .iter()
             .map(|(&harvest_id, &horae_id)| (harvest_id, horae_id))
             .unzip();
+        let terms: Vec<Terms> = harvest_ids
+            .iter()
+            .map(|id| self.terms.get(id).copied().unwrap_or_default())
+            .collect();
+        let corrections: Vec<_> = terms.iter().map(|t| t.correction_minutes).collect();
+        let billable: Vec<_> = terms.iter().map(|t| t.billable).collect();
+        let invoiced: Vec<_> = terms.iter().map(|t| t.invoiced).collect();
+        let rates: Vec<_> = terms.iter().map(|t| t.rate_cents).collect();
         sqlx::query!(
-            "INSERT INTO harvest_import_map (org_id, harvest_entity_type, harvest_import_id, horae_id)
-             SELECT $1, 'time_entry', ids.harvest_import_id, ids.horae_id
-             FROM unnest($2::bigint[], $3::uuid[]) AS ids(harvest_import_id, horae_id)
+            "INSERT INTO harvest_import_map
+               (org_id, harvest_entity_type, harvest_import_id, horae_id, correction_minutes,
+                harvest_billable, harvest_invoiced, harvest_rate_cents)
+             SELECT $1, 'time_entry', ids.harvest_import_id, ids.horae_id, ids.correction_minutes,
+                    ids.billable, ids.invoiced, ids.rate_cents
+             FROM unnest($2::bigint[], $3::uuid[], $5::int[], $6::bool[], $7::bool[], $8::bigint[])
+               AS ids(harvest_import_id, horae_id, correction_minutes, billable, invoiced, rate_cents)
              LEFT JOIN time_entries te ON te.org_id = $1 AND te.id = ids.horae_id
              WHERE te.id IS NOT NULL OR ids.harvest_import_id = ANY($4)
              ON CONFLICT (org_id, harvest_entity_type, harvest_import_id) DO NOTHING",
@@ -91,6 +125,10 @@ impl ApiPreview {
             &harvest_ids,
             &horae_ids,
             page_ids,
+            &corrections as &[Option<i32>],
+            &billable as &[Option<bool>],
+            &invoiced as &[Option<bool>],
+            &rates as &[Option<i64>],
         )
         .execute(&mut *conn)
         .await?;
@@ -116,6 +154,7 @@ mod tests {
             parents: None,
             entries: (0..10_000).map(|id| (id, Uuid::now_v7())).collect(),
             versions: BTreeMap::new(),
+            terms: BTreeMap::new(),
         };
         let mut tx = pool.begin().await.unwrap();
         preview.restore(&mut tx, org, &[]).await.unwrap();
