@@ -1,13 +1,13 @@
 # Data Model: Invoices in the public API
 
-## Storage (migration 0011)
+## Storage (migration 0033)
 
 `invoices.updated_at timestamptz NOT NULL DEFAULT clock_timestamp()`
 
 - Backfill: `updated_at = created_at`.
 - Trigger `invoices_set_updated_at`, BEFORE UPDATE, `set_updated_at()` (stamps
   `clock_timestamp()`, migration 0006) when any of these differ between `OLD` and `NEW`:
-  `client_id, number, status, issued_on, due_on, currency, total_cents, notes, po_number, discount_bps, tax1_bps, tax2_name, tax2_bps, discount_cents, tax1_cents, tax2_cents, subject, source`. A new stored column of `invoices` joins this list.
+  `client_id, number, status, issued_on, due_on, currency, total_cents, notes, po_number, discount_bps, tax1_bps, tax2_name, tax2_bps, discount_cents, tax1_cents, tax2_cents, subject, source, rounding`. A new stored column of `invoices` joins this list.
 - Index `invoices_org_id_updated_at_idx (org_id, updated_at)`.
 
 ## Shared reads (`ops::invoices::reads`)

@@ -10,7 +10,7 @@ Three read operations on `/api/v1`: `GET /invoices`, `GET /invoices/{id}` and
 `GET /invoices/{id}/pdf`. The list and the read are thin `utoipa` handlers over new shared reads in
 `ops::invoices::reads`, which use the Invoices page's authorization and the detail page's read. The
 PDF goes through the web app's export (`exports::invoice_pdf`), which now takes the request's
-`Caller` instead of a session's ids. Migration 0011 gives invoices an `updated_at` with a trigger,
+`Caller` instead of a session's ids. Migration 0033 gives invoices an `updated_at` with a trigger,
 for "updated since". The operations declare the bearer token only, so OAuth tokens are refused.
 
 ## Technical Context
@@ -20,7 +20,7 @@ for "updated since". The operations declare the bearer token only, so OAuth toke
 **Primary Dependencies**: Axum, utoipa / utoipa-axum, sqlx (compile-time checked queries), typst
 (the PDF, unchanged)
 
-**Storage**: PostgreSQL; one migration, `0011_invoice_updated_at.sql`
+**Storage**: PostgreSQL; one migration, `0033_invoice_updated_at.sql`
 
 **Testing**: `#[sqlx::test]` in `horae-server` (the reads) and `horae-api` (the routes, every JSON
 answer checked against the document by `v1::testing::send`); the OpenAPI snapshot;
@@ -43,7 +43,7 @@ answer checked against the document by `v1::testing::send`); the OpenAPI snapsho
 ## Project Structure
 
 ```text
-crates/server/migrations/0011_invoice_updated_at.sql   updated_at, trigger, index
+crates/server/migrations/0033_invoice_updated_at.sql   updated_at, trigger, index
 crates/server/src/ops/invoices/reads.rs                page, get, require (+ reads/tests.rs)
 crates/api/src/exports.rs                              invoice_pdf(pool, caller, id)
 crates/api/src/exports/limits.rs                       invoice(), pdf() take a Caller

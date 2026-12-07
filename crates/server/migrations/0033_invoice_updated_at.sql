@@ -17,12 +17,12 @@ CREATE TRIGGER invoices_set_updated_at BEFORE UPDATE ON invoices
         (OLD.client_id, OLD.number, OLD.status, OLD.issued_on, OLD.due_on, OLD.currency,
          OLD.total_cents, OLD.notes, OLD.po_number, OLD.discount_bps, OLD.tax1_bps,
          OLD.tax2_name, OLD.tax2_bps, OLD.discount_cents, OLD.tax1_cents, OLD.tax2_cents,
-         OLD.subject, OLD.source)
+         OLD.subject, OLD.source, OLD.rounding)
         IS DISTINCT FROM
         (NEW.client_id, NEW.number, NEW.status, NEW.issued_on, NEW.due_on, NEW.currency,
          NEW.total_cents, NEW.notes, NEW.po_number, NEW.discount_bps, NEW.tax1_bps,
          NEW.tax2_name, NEW.tax2_bps, NEW.discount_cents, NEW.tax1_cents, NEW.tax2_cents,
-         NEW.subject, NEW.source)
+         NEW.subject, NEW.source, NEW.rounding)
     ) EXECUTE FUNCTION set_updated_at();
 
 CREATE INDEX invoices_org_id_updated_at_idx ON invoices (org_id, updated_at);
