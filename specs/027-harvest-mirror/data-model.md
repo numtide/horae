@@ -182,6 +182,10 @@ so two Harvest ids map to one entry. NULL on every other row. The entry's minute
 plus the `correction_minutes` mapped to it (research R-14). It also adds `harvest_billable`,
 `harvest_invoiced` and `harvest_rate_cents` (null where unknown): how Harvest bills each imported time
 entry, as the import last read it, which a correction must share with its original to be netted.
+`0032_harvest_correction_notes.sql` adds `correction_notes` (text, null, corrections only): the
+correction's notes, which pick its original among several, so a later original can be weighed
+against it without Harvest listing the correction again. The migration fills it from the original's
+notes for corrections netted before, since those were matched on identical notes.
 
 The watermark keys also include `expense` and `estimate`: the pass reads them to count unsupported
 records (FR-016).

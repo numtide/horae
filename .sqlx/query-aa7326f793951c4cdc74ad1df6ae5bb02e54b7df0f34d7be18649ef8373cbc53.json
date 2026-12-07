@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT harvest_import_id, horae_id,\n                      harvest_updated_at AS \"harvest_updated_at: DateTime<Utc>\",\n                      correction_minutes, harvest_billable, harvest_invoiced, harvest_rate_cents\n               FROM harvest_import_map\n               WHERE org_id = $1 AND harvest_entity_type = 'time_entry'\n                 AND harvest_import_id = ANY($2)",
+  "query": "SELECT harvest_import_id, horae_id,\n                      harvest_updated_at AS \"harvest_updated_at: DateTime<Utc>\",\n                      correction_minutes, correction_notes, harvest_billable, harvest_invoiced,\n                      harvest_rate_cents\n               FROM harvest_import_map\n               WHERE org_id = $1 AND harvest_entity_type = 'time_entry'\n                 AND harvest_import_id = ANY($2)",
   "describe": {
     "columns": [
       {
@@ -25,16 +25,21 @@
       },
       {
         "ordinal": 4,
+        "name": "correction_notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
         "name": "harvest_billable",
         "type_info": "Bool"
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "harvest_invoiced",
         "type_info": "Bool"
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "harvest_rate_cents",
         "type_info": "Int8"
       }
@@ -52,8 +57,9 @@
       true,
       true,
       true,
+      true,
       true
     ]
   },
-  "hash": "c5d6ee688453d47c3853b3aabd5679c8ea5a918bafdb24993ff14c2d8bbee23a"
+  "hash": "aa7326f793951c4cdc74ad1df6ae5bb02e54b7df0f34d7be18649ef8373cbc53"
 }

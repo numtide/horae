@@ -26,9 +26,11 @@ pub(super) struct ApiPreview {
     terms: BTreeMap<i64, Terms>,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Terms {
     correction_minutes: Option<i32>,
+    #[serde(default)]
+    correction_notes: Option<String>,
     billable: Option<bool>,
     invoiced: Option<bool>,
     rate_cents: Option<i64>,
@@ -48,7 +50,8 @@ impl ApiPreview {
         let mappings = sqlx::query!(
             r#"SELECT harvest_import_id, horae_id,
                       harvest_updated_at AS "harvest_updated_at: DateTime<Utc>",
-                      correction_minutes, harvest_billable, harvest_invoiced, harvest_rate_cents
+                      correction_minutes, correction_notes, harvest_billable, harvest_invoiced,
+                      harvest_rate_cents
                FROM harvest_import_map
                WHERE org_id = $1 AND harvest_entity_type = 'time_entry'
                  AND harvest_import_id = ANY($2)"#,
@@ -64,6 +67,7 @@ impl ApiPreview {
             }
             let terms = Terms {
                 correction_minutes: row.correction_minutes,
+                correction_notes: row.correction_notes,
                 billable: row.harvest_billable,
                 invoiced: row.harvest_invoiced,
                 rate_cents: row.harvest_rate_cents,
@@ -104,20 +108,23 @@ impl ApiPreview {
             .unzip();
         let terms: Vec<Terms> = harvest_ids
             .iter()
-            .map(|id| self.terms.get(id).copied().unwrap_or_default())
+            .map(|id| self.terms.get(id).cloned().unwrap_or_default())
             .collect();
         let corrections: Vec<_> = terms.iter().map(|t| t.correction_minutes).collect();
+        let notes: Vec<_> = terms.iter().map(|t| t.correction_notes.clone()).collect();
         let billable: Vec<_> = terms.iter().map(|t| t.billable).collect();
         let invoiced: Vec<_> = terms.iter().map(|t| t.invoiced).collect();
         let rates: Vec<_> = terms.iter().map(|t| t.rate_cents).collect();
         sqlx::query!(
             "INSERT INTO harvest_import_map
                (org_id, harvest_entity_type, harvest_import_id, horae_id, correction_minutes,
-                harvest_billable, harvest_invoiced, harvest_rate_cents)
+                correction_notes, harvest_billable, harvest_invoiced, harvest_rate_cents)
              SELECT $1, 'time_entry', ids.harvest_import_id, ids.horae_id, ids.correction_minutes,
-                    ids.billable, ids.invoiced, ids.rate_cents
-             FROM unnest($2::bigint[], $3::uuid[], $5::int[], $6::bool[], $7::bool[], $8::bigint[])
-               AS ids(harvest_import_id, horae_id, correction_minutes, billable, invoiced, rate_cents)
+                    ids.notes, ids.billable, ids.invoiced, ids.rate_cents
+             FROM unnest($2::bigint[], $3::uuid[], $5::int[], $9::text[], $6::bool[], $7::bool[],
+                         $8::bigint[])
+               AS ids(harvest_import_id, horae_id, correction_minutes, notes, billable, invoiced,
+                      rate_cents)
              LEFT JOIN time_entries te ON te.org_id = $1 AND te.id = ids.horae_id
              WHERE te.id IS NOT NULL OR ids.harvest_import_id = ANY($4)
              ON CONFLICT (org_id, harvest_entity_type, harvest_import_id) DO NOTHING",
@@ -129,6 +136,7 @@ impl ApiPreview {
             &billable as &[Option<bool>],
             &invoiced as &[Option<bool>],
             &rates as &[Option<i64>],
+            &notes as &[Option<String>],
         )
         .execute(&mut *conn)
         .await?;

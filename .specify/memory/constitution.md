@@ -1,5 +1,27 @@
 <!--
 Sync Impact Report
+- Version change: 7.2.1 → 7.3.0
+- Bump rationale: MINOR. Principle I gains materially expanded guidance: Horae stores no negative
+  time, and says how time is corrected instead (an audited edit, or an invoice adjustment for
+  billed time), how negative entries imported from Harvest are handled, and what an integration
+  that writes back sends. No principle is removed or redefined. The maintainer's decision of
+  2026-12-07 (specs/harvest-parity.md D-027).
+- Modified principles:
+  - I. Exactness: a "No negative time" paragraph after the integer-minutes rule; the rationale
+    gains one sentence.
+- Added sections: none
+- Removed sections: none
+- Templates checked:
+  - .specify/templates/plan-template.md: Constitution Check takes its gates from this file ✅ (no change)
+  - .specify/templates/spec-template.md, tasks-template.md, checklist-template.md: no
+    principle-driven change ✅
+  - AGENTS.md: the domain invariants gain "never negative" for durations ✅ (updated)
+  - README.md: links the constitution only ✅ (no change)
+- Follow-up: credit lines, corrective invoices and reopening a locked entry are not built yet;
+  the rule binds them when they are. The 7.2.0 follow-up ("minor units (cents)") stays open.
+-->
+<!--
+Sync Impact Report (7.2.1)
 - Version change: 7.2.0 → 7.2.1
 - Bump rationale: PATCH. Principle I states how invoice-level amounts round, which it left
   unsaid: the half-up rule covers amounts computed from an applied rate (invoice lines), not
@@ -258,6 +280,17 @@ explicit ISO 4217 currency code**. Floating-point MUST NOT be used for any durat
 except as the single narrow exception below. Every reported total MUST equal the exact sum of its
 parts across any grouping or period.
 
+**No negative time**: Horae MUST NOT store a negative duration.
+
+- A correction of time is an audited edit of the entry itself. An entry that is locked or
+  submitted is reopened first, by someone with the permission to.
+- Billed time is corrected on the invoice instead, by an adjustment (a credit line or a
+  corrective invoice) linked to the original entry.
+- A negative entry imported from Harvest is netted into the entry it corrects (harvest-parity
+  D-026). One that cannot be netted is reported, never stored as negative time.
+- An integration that writes Horae's changes to another system sends edits, never negative
+  entries.
+
 **XLSX duration cells (the only exception)**: when an XLSX (Excel) export writes a duration as a
 numeric hours cell and the writing library accepts only floating-point numbers, the export MAY
 convert one integer-minute value to hours (minutes ÷ 60) as the final step that writes the cell.
@@ -298,6 +331,8 @@ rounding method the invoice stores (half up, down or up).
 
 **Rationale**: Billing and invoicing are financial operations; floating-point accumulation produces
 rounding drift that corrupts totals and erodes trust. Integer representation makes correctness verifiable.
+A negative entry hides a change to an entry as a second entry; an edit keeps one entry with its
+history in the audit log, and an invoice adjustment keeps what was billed intact.
 The XLSX library's numeric-cell API takes an `f64`, so the value is converted at that call; most
 n/60 values have no exact finite representation. Users need hours they can sum in a spreadsheet.
 Confining the conversion to that last call keeps every Horae calculation in integers.
@@ -440,4 +475,4 @@ added principles or materially expanded guidance, PATCH for clarifications. Ever
 Check gate MUST verify compliance before Phase 0, and again after design. Unjustified violations block
 merge. Runtime working guidance for agents lives in `AGENTS.md`.
 
-**Version**: 7.2.1 | **Ratified**: 2026-07-10 | **Last Amended**: 2026-11-26
+**Version**: 7.3.0 | **Ratified**: 2026-07-10 | **Last Amended**: 2026-12-07
