@@ -143,6 +143,9 @@ pub(super) async fn check(pool: &PgPool, api: &Api) {
                     "EXPORT-PRIVATE"
                 })
         );
+        if pdf {
+            assert_eq!(response.headers()["cache-control"], "private, no-store");
+        }
         let bytes = response.bytes().await.unwrap();
         if csv {
             let text = std::str::from_utf8(&bytes).unwrap();

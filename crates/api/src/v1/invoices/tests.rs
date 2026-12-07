@@ -3,7 +3,7 @@
 //! filters and the cursor walk, the PDF, and OAuth tokens refused.
 
 use axum::Router;
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderMap, StatusCode, header};
 use chrono::{SecondsFormat, TimeDelta};
 use horae_core::permissions::catalog::BuiltInProfile;
 use horae_core::permissions::oauth::{ClientKind, Scope, ScopeSet};
@@ -65,29 +65,18 @@ fn numbers(page: &Value) -> Vec<&str> {
         .collect()
 }
 
-/// The PDF's status, content type, disposition and bytes.
-async fn pdf(router: &Router, id: Uuid, secret: &str) -> (StatusCode, String, String, Vec<u8>) {
+/// The PDF's status, headers and bytes.
+async fn pdf(router: &Router, id: Uuid, secret: &str) -> (StatusCode, HeaderMap, Vec<u8>) {
     let response = router
         .clone()
         .oneshot(get(&format!("/api/v1/invoices/{id}/pdf"), Some(secret)))
         .await
         .unwrap();
-    let headers = response.headers();
-    let text = |name: header::HeaderName| {
-        headers
-            .get(name)
-            .map(|value| value.to_str().unwrap().to_owned())
-            .unwrap_or_default()
-    };
-    let (status, content_type, disposition) = (
-        response.status(),
-        text(header::CONTENT_TYPE),
-        text(header::CONTENT_DISPOSITION),
-    );
+    let (status, headers) = (response.status(), response.headers().clone());
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .unwrap();
-    (status, content_type, disposition, bytes.to_vec())
+    (status, headers, bytes.to_vec())
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -151,15 +140,16 @@ async fn the_pdf_is_the_web_apps_and_the_same_every_time(pool: PgPool) {
     let (secret, _) = token(&pool, &admin, "books").await;
     let router = router(&pool, 100);
 
-    let (status, content_type, disposition, first) = pdf(&router, id, &secret).await;
+    let (status, headers, first) = pdf(&router, id, &secret).await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(content_type, "application/pdf");
+    assert_eq!(headers[header::CONTENT_TYPE], "application/pdf");
     assert_eq!(
-        disposition,
+        headers[header::CONTENT_DISPOSITION],
         r#"attachment; filename="invoice-2026-002.pdf""#
     );
+    assert_eq!(headers[header::CACHE_CONTROL], "private, no-store");
     assert!(first.starts_with(b"%PDF"));
-    let (_, _, _, second) = pdf(&router, id, &secret).await;
+    let (_, _, second) = pdf(&router, id, &secret).await;
     assert_eq!(first, second, "an unchanged invoice renders the same bytes");
 }
 

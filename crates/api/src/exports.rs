@@ -663,7 +663,7 @@ pub async fn export_invoice_pdf(
 
 /// The invoice as a PDF download for `caller`: the web app's export, and
 /// `/api/v1`'s `GET /invoices/{id}/pdf`, which refuses first what its read
-/// would.
+/// would. It is private to the caller, so no shared cache keeps it.
 pub(crate) async fn invoice_pdf(
     pool: &sqlx::PgPool,
     caller: crate::ops::Caller,
@@ -698,6 +698,10 @@ pub(crate) async fn invoice_pdf(
             (
                 axum::http::header::CONTENT_DISPOSITION,
                 format!("attachment; filename=\"{filename}\""),
+            ),
+            (
+                axum::http::header::CACHE_CONTROL,
+                "private, no-store".to_string(),
             ),
         ],
         pdf_bytes,

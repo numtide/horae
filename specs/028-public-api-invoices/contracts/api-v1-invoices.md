@@ -66,8 +66,9 @@ OAuth access tokens are refused: 403 `insufficient_scope` with
 
 ## `GET /invoices/{id}/pdf` (`getInvoicePdf`)
 
-200: `application/pdf`, `Content-Disposition: attachment; filename="invoice-<number>.pdf"`, the
-web app's PDF, byte-identical while the invoice and the organization's details are unchanged.
+200: `application/pdf`, `Content-Disposition: attachment; filename="invoice-<number>.pdf"`,
+`Cache-Control: private, no-store` (as the web app's download), the web app's PDF, byte-identical
+while the invoice and the organization's details are unchanged.
 
 ## Errors
 
