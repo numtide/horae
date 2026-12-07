@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.harvest_import_id, c.horae_id, c.correction_minutes AS \"minutes!\",\n                  COALESCE(c.harvest_invoiced, o.state = 'invoiced') AS \"invoiced!\",\n                  c.harvest_rate_cents, c.correction_notes,\n                  n.project_id, n.task_id, n.user_id,\n                  n.spent_date AS \"spent_date: chrono::NaiveDate\"\n             FROM time_entries AS n\n             JOIN time_entries AS o\n               ON o.org_id = n.org_id AND o.user_id = n.user_id AND o.spent_date = n.spent_date\n              AND o.project_id = n.project_id AND o.task_id = n.task_id\n             JOIN harvest_import_map AS mo\n               ON mo.org_id = o.org_id AND mo.harvest_entity_type = 'time_entry'::harvest_entity_type\n              AND mo.horae_id = o.id AND mo.correction_minutes IS NULL\n             JOIN harvest_import_map AS c\n               ON c.org_id = o.org_id AND c.harvest_entity_type = 'time_entry'::harvest_entity_type\n              AND c.horae_id = o.id AND c.correction_minutes IS NOT NULL\n              AND (c.correction_spent_date IS NULL\n                   OR (c.correction_user_id = n.user_id AND c.correction_project_id = n.project_id\n                       AND c.correction_task_id = n.task_id\n                       AND c.correction_spent_date = n.spent_date))\n            WHERE n.id = $1 AND COALESCE(mo.harvest_billable, o.billable) = $2\n            ORDER BY c.harvest_import_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "harvest_import_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "minutes!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "invoiced!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "harvest_rate_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "correction_notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 7,
+        "name": "task_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "spent_date: chrono::NaiveDate",
+        "type_info": "Date"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ecba256908d105dd13fa06e42acf8b7a3975655269dab5fdb0e2464562e2af75"
+}

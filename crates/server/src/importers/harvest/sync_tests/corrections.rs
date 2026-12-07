@@ -245,17 +245,17 @@ async fn later_changes_to_either_entry_recompute_the_net(pool: PgPool) {
     assert_eq!(counts(&original), (0, 1, 1));
     assert_eq!(minutes(&pool, org).await, [120]);
 
-    // Moved off its original in Harvest: taken back out and reported.
+    // Moved to another day in Harvest: taken back out and reported.
     let moved = run(vec![
         entry(10, "4", "Work", 6),
-        entry(11, "-2", "Elsewhere", 7),
+        on(entry(11, "-2", "Work", 7), 2),
     ])
     .await;
     assert_eq!(
         errors(&moved),
         [(
-            "negative hours: -2; no imported entry with the same person, project, task, date, \
-             notes and billable flag to correct",
+            "negative hours: -2; no imported entry with the same person, project, task, date \
+             and billable flag to correct",
             Some(EntryErrorKind::NegativeHours)
         )]
     );
@@ -268,14 +268,14 @@ async fn corrections_that_cannot_net_are_reported_and_change_nothing(pool: PgPoo
     let org = setup(&pool).await;
     let data = world(&[
         // Nothing to correct.
-        entry(20, "-1", "Alone", 3),
-        // Two entries it could correct.
+        on(entry(20, "-1", "Alone", 3), 2),
+        // Two entries it could correct, notes and all.
         entry(30, "2", "Twice", 3),
         entry(31, "2", "Twice", 3),
         entry(32, "-1", "Twice", 4),
         // More than the original has.
-        entry(40, "1", "Short", 3),
-        entry(41, "-2", "Short", 4),
+        on(entry(40, "1", "Short", 3), 3),
+        on(entry(41, "-2", "Short", 4), 3),
     ]);
     let report = inline(&pool, org, ImportMode::Commit, &data, 100).await;
     let kinds: Vec<_> = errors(&report).into_iter().map(|(_, kind)| kind).collect();
@@ -382,6 +382,11 @@ fn with(mut entry: serde_json::Value, key: &str, value: serde_json::Value) -> se
     entry
 }
 
+/// The entry moved to 2026-01-`day`.
+fn on(entry: serde_json::Value, day: u32) -> serde_json::Value {
+    with(entry, "spent_date", json!(format!("2026-01-{day:02}")))
+}
+
 fn invoiced(entries: &[serde_json::Value]) -> HarvestData {
     let mut data = world(entries);
     data.invoices = serde_json::from_value(json!([invoice(
@@ -408,8 +413,8 @@ async fn a_correction_billed_unlike_its_original_changes_nothing(pool: PgPool) {
     let data = invoiced(&[
         billed(entry(10, "3", "Credit", 3)),
         entry(11, "-1", "Credit", 4),
-        entry(20, "3", "Billed", 3),
-        billed(entry(21, "-1", "Billed", 4)),
+        on(entry(20, "3", "Billed", 3), 2),
+        on(billed(entry(21, "-1", "Billed", 4)), 2),
     ]);
     let report = inline(&pool, org, ImportMode::Commit, &data, 100).await;
     let why = reasons(&report);
@@ -549,4 +554,143 @@ async fn forgetting_deleted_entries_restores_or_reports_corrections(pool: PgPool
         .map(|(id, _, c)| (*id, *c))
         .collect();
     assert_eq!(left, [(10, None), (20, None)]);
+}
+
+/// The Horae entry each Harvest entry maps to.
+async fn entry_of(pool: &PgPool, org: Uuid, hid: i64) -> Uuid {
+    mapped(pool, org)
+        .await
+        .into_iter()
+        .find(|(id, _, _)| *id == hid)
+        .expect("mapped")
+        .1
+}
+
+/// Harvest takes a correction whenever the day's total stays at zero or
+/// above, whatever its notes say.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_correction_with_other_notes_nets(pool: PgPool) {
+    let org = setup(&pool).await;
+    let data = world(&[entry(10, "3", "Work", 3), entry(11, "-1", "Typo fix", 4)]);
+    let report = inline(&pool, org, ImportMode::Commit, &data, 100).await;
+    assert_eq!(errors(&report), []);
+    assert_eq!(minutes(&pool, org).await, [120]);
+    assert_eq!(
+        entry_of(&pool, org, 11).await,
+        entry_of(&pool, org, 10).await
+    );
+}
+
+fn work_and_other() -> HarvestData {
+    world(&[
+        entry(10, "3", "Work", 3),
+        entry(12, "3", "Other", 3),
+        entry(11, "-1", "Work", 4),
+    ])
+}
+
+/// Of two entries it could correct, the one with its notes.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn identical_notes_pick_one_of_two_originals(pool: PgPool) {
+    let org = setup(&pool).await;
+    let report = inline(&pool, org, ImportMode::Commit, &work_and_other(), 100).await;
+    assert_eq!(errors(&report), []);
+    assert_eq!(minutes(&pool, org).await, [120, 180]);
+    assert_eq!(
+        entry_of(&pool, org, 11).await,
+        entry_of(&pool, org, 10).await
+    );
+}
+
+/// The other original first: the correction nets into it, then moves when
+/// the one with its notes arrives, to end where it would have in one run.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_later_original_with_its_notes_takes_the_correction(pool: PgPool) {
+    let org = setup(&pool).await;
+    let first = world(&[entry(12, "3", "Other", 3), entry(11, "-1", "Work", 4)]);
+    inline(&pool, org, ImportMode::Commit, &first, 100).await;
+    assert_eq!(minutes(&pool, org).await, [120]);
+    let report = inline(&pool, org, ImportMode::Commit, &work_and_other(), 100).await;
+    assert_eq!(errors(&report), []);
+    assert_eq!(minutes(&pool, org).await, [180, 120]);
+    assert_eq!(
+        entry_of(&pool, org, 11).await,
+        entry_of(&pool, org, 10).await
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn two_originals_without_its_notes_are_ambiguous(pool: PgPool) {
+    let org = setup(&pool).await;
+    let data = world(&[
+        entry(10, "3", "Work", 3),
+        entry(12, "3", "Other", 3),
+        entry(11, "-1", "Typo fix", 4),
+    ]);
+    let report = inline(&pool, org, ImportMode::Commit, &data, 100).await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("more than one"), "{why:?}");
+    assert_eq!(minutes(&pool, org).await, [180, 180]);
+    assert!(mapped(&pool, org).await.iter().all(|(_, _, c)| c.is_none()));
+}
+
+/// Harvest moves the original to another day: the correction stays on its
+/// own day and never nets into the new day's entries.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_moved_original_leaves_its_correction_behind(pool: PgPool) {
+    let org = setup(&pool).await;
+    let run = |entries: Vec<serde_json::Value>| {
+        let pool = pool.clone();
+        async move { inline(&pool, org, ImportMode::Commit, &world(&entries), 100).await }
+    };
+    run(vec![
+        entry(10, "3", "Work", 3),
+        entry(11, "-1", "Typo", 4),
+        on(entry(12, "3", "Typo", 3), 2),
+    ])
+    .await;
+    assert_eq!(minutes(&pool, org).await, [120, 180]);
+
+    let report = run(vec![
+        on(entry(10, "3", "Work", 5), 2),
+        entry(11, "-1", "Typo", 4),
+        on(entry(12, "3", "Typo", 3), 2),
+    ])
+    .await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("no imported entry"), "{why:?}");
+    assert_eq!(minutes(&pool, org).await, [180, 180]);
+    assert!(mapped(&pool, org).await.iter().all(|(_, _, c)| c.is_none()));
+}
+
+/// Left behind, the correction nets into the original its own day still has.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_correction_left_behind_nets_into_its_own_days_original(pool: PgPool) {
+    let org = setup(&pool).await;
+    let run = |entries: Vec<serde_json::Value>| {
+        let pool = pool.clone();
+        async move { inline(&pool, org, ImportMode::Commit, &world(&entries), 100).await }
+    };
+    run(vec![
+        entry(10, "3", "Work", 3),
+        entry(13, "3", "Other", 3),
+        entry(11, "-1", "Work", 4),
+    ])
+    .await;
+    assert_eq!(minutes(&pool, org).await, [120, 180]);
+
+    let report = run(vec![
+        on(entry(10, "3", "Work", 5), 2),
+        entry(13, "3", "Other", 3),
+        entry(11, "-1", "Work", 4),
+    ])
+    .await;
+    assert_eq!(errors(&report), []);
+    assert_eq!(minutes(&pool, org).await, [180, 120]);
+    assert_eq!(
+        entry_of(&pool, org, 11).await,
+        entry_of(&pool, org, 13).await
+    );
 }

@@ -133,7 +133,7 @@ async fn negative_hours_are_reported_with_their_value(pool: PgPool) {
             reasons(&report),
             [
                 "negative hours: -0.5; no imported entry with the same person, project, task, \
-              date, notes and billable flag to correct"
+              date and billable flag to correct"
             ]
         );
         assert_eq!(kinds(&report), [Some(EntryErrorKind::NegativeHours)]);

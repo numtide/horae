@@ -492,7 +492,9 @@ Alternatives considered:
 ## R-14. Corrections: entries with negative hours
 
 Harvest locks an entry once it is approved or billed, so people take hours off it with a later entry
-of negative hours: same person, project, task, date and notes. The import refused them (row error
+of negative hours. A probe of the test account on 2026-12-07 showed that Harvest's `POST /v2/time_entries` accepts negative hours whenever the person's total for that project, task and day
+stays at zero or above (otherwise 422, a negative total on the day's timesheet), whatever the notes;
+an update is not held to that. The import refused them (row error
 `negative_hours`, parity known rule of the same name), so Horae kept the original's full hours. On
 2026-12-03 the user decided they are corrections to net in (parity register D-026).
 
@@ -502,8 +504,14 @@ original and map the correction's Harvest id to that same entry, with its own mi
 Horae still stores no negative time.
 
 - The original is the one entry the import brought from Harvest (provenance, not a correction) with
-  the same person, project, task, date, notes and billable flag. None, more than one, or a net below
-  zero: nothing changes and the row is a `negative_hours` error that says which.
+  the same person, project, task, date and billable flag that Harvest bills like the correction (next
+  bullet). The notes need not match (2026-12-07, from the probe above): among several such entries,
+  the one with identical notes is the original; with none or more than one of those, it is
+  ambiguous. None, ambiguous, or a net below zero: nothing changes and the row is a
+  `negative_hours` error that says which. The choice depends only on the entries, not on the order
+  they arrive in, so each netted correction keeps its notes and its own person, project, task and
+  date (`correction_notes`, `correction_user_id`, …, `0032_harvest_correction_terms.sql`) to be
+  weighed again against a later original.
 - Billing must agree (user decision, 2026-12-04, after review): a correction nets only when Harvest
   bills it and its original the same way, both unbilled or both billed, and a billable one only at
   the same rate. An unbilled correction of billed time is a credit Harvest will still invoice;
@@ -511,11 +519,17 @@ Horae still stores no negative time.
   why. Each imported time entry's provenance keeps Harvest's billable flag, billing state and rate
   (`harvest_billable`, `harvest_invoiced`, `harvest_rate_cents`) to compare them.
 - When Harvest later bills an original unlike a correction netted into it (or changes its rate or
-  billable flag), the original's new net leaves that correction out and its mapping is removed. A
-  second original with the same key makes netting ambiguous whichever came first: the corrections
-  netted into the first are taken back out and unmapped. A correction left out this way is not on the
-  run's report unless Harvest lists it again (the mirror reads only what changed); parity shows it as
-  `negative_hours`.
+  billable flag), the original's new net leaves that correction out and its mapping is removed. When
+  Harvest moves an original to another person, project, task or day, its corrections stay where
+  they were entered: its new net leaves them out, and each is matched again among the entries of
+  its own person, project, task and day, netting into the one it picks there or unmapped when there
+  is none or more than one. When an original with the same person, project, task, date and billable
+  flag arrives or changes, every correction netted into one of them is chosen for again: it moves to
+  the entry with its notes, or, now ambiguous, is taken back out and unmapped. When the run lists
+  every entry, the result is the one it would be had they all come at once. A correction left out
+  this way is on the run's report only when Harvest lists it after the change (an import lists
+  every entry, but one listed on an earlier page was already read); otherwise, and on the mirror,
+  which reads only what changed, parity shows it as `negative_hours` until it is listed again.
 - The entry takes the net only while the import could write it anyway: open, or billed by the import
   alone (no invoice, or an imported one) and unedited in Horae, outside an approval. Otherwise the row
   is a `changed_in_horae` error. A billed entry keeps its invoice and state; its frozen rounding is
