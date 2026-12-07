@@ -151,6 +151,31 @@ async fn the_pdf_is_the_web_apps_and_the_same_every_time(pool: PgPool) {
     assert!(first.starts_with(b"%PDF"));
     let (_, _, second) = pdf(&router, id, &secret).await;
     assert_eq!(first, second, "an unchanged invoice renders the same bytes");
+
+    // The web app's download, `export_invoice_pdf`, checks the session and
+    // then answers this, with the session's caller. The handler takes its pool
+    // from the process-wide AppState rather than this test's database.
+    let web = crate::exports::invoice_pdf(
+        &pool,
+        crate::ops::Caller::session(admin.org_id, admin.user_id),
+        id,
+    )
+    .await
+    .unwrap();
+    for name in [
+        header::CONTENT_TYPE,
+        header::CONTENT_DISPOSITION,
+        header::CACHE_CONTROL,
+    ] {
+        assert_eq!(web.headers()[&name], headers[&name], "{name}");
+    }
+    let web = axum::body::to_bytes(web.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    assert!(
+        web.as_ref() == first.as_slice(),
+        "the web app's PDF, byte for byte"
+    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
