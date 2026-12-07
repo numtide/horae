@@ -26,22 +26,47 @@ pub struct InvoiceQuery {
     pub limit: u32,
 }
 
-/// An invoice of the list, with when it last changed.
+/// Where an invoice was made: `invoices.source`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Horae,
+    Harvest,
+}
+
+impl Source {
+    fn parse(stored: &str) -> Result<Self, OpError> {
+        match stored {
+            "horae" => Ok(Self::Horae),
+            "harvest" => Ok(Self::Harvest),
+            other => {
+                tracing::error!(source = other, "unknown invoice source");
+                Err(OpError::Internal(
+                    "Could not complete the request. Please retry.".into(),
+                ))
+            }
+        }
+    }
+}
+
+/// An invoice of the list, with where it was made and when it last changed.
 #[derive(Debug)]
 pub struct InvoiceRecord {
     pub item: InvoiceListItem,
+    pub source: Source,
     pub updated_at: DateTime<Utc>,
 }
 
-/// An invoice with its lines, as its detail page shows it, with when it last
-/// changed.
+/// An invoice with its lines, as its detail page shows it, with where it was
+/// made and when it last changed.
 #[derive(Debug)]
 pub struct InvoiceDetailRecord {
     pub detail: InvoiceDetailView,
+    pub source: Source,
     pub updated_at: DateTime<Utc>,
 }
 
-/// The stored invoice and its update time, which `Invoice` does not carry.
+/// The stored invoice, its source and its update time, which `Invoice` does
+/// not carry.
 struct Row {
     id: Uuid,
     org_id: Uuid,
@@ -65,11 +90,12 @@ struct Row {
     tax2_cents: i64,
     subject: String,
     created_at: DateTime<Utc>,
+    source: String,
     updated_at: DateTime<Utc>,
 }
 
 impl Row {
-    fn split(self) -> (Invoice, DateTime<Utc>) {
+    fn split(self) -> (Invoice, String, DateTime<Utc>) {
         let invoice = Invoice {
             id: self.id,
             org_id: self.org_id,
@@ -94,7 +120,7 @@ impl Row {
             subject: self.subject,
             created_at: self.created_at,
         };
-        (invoice, self.updated_at)
+        (invoice, self.source, self.updated_at)
     }
 }
 
@@ -118,6 +144,7 @@ pub async fn page(
                   discount_bps, tax1_bps, tax2_name, tax2_bps,
                   subtotal_cents, discount_cents, tax1_cents, tax2_cents, subject,
                   created_at as "created_at: chrono::DateTime<chrono::Utc>",
+                  source::text as "source!",
                   updated_at as "updated_at: chrono::DateTime<chrono::Utc>"
            FROM invoices
            WHERE org_id = $1
@@ -142,7 +169,7 @@ pub async fn page(
     let today = crate::timezone::today_for_org(&mut **tx, org_id).await?;
     rows.into_iter()
         .map(|row| {
-            let (invoice, updated_at) = row.split();
+            let (invoice, source, updated_at) = row.split();
             let client_name = names
                 .get(&invoice.client_id)
                 .cloned()
@@ -154,6 +181,7 @@ pub async fn page(
                     invoice,
                     client_name,
                 },
+                source: Source::parse(&source)?,
                 updated_at,
             })
         })
@@ -167,8 +195,9 @@ pub async fn get(
     invoice_id: Uuid,
 ) -> Result<InvoiceDetailRecord, OpError> {
     let detail = detail(tx, actor, invoice_id).await?;
-    let updated_at = sqlx::query_scalar!(
-        r#"SELECT updated_at as "updated_at: chrono::DateTime<chrono::Utc>"
+    let row = sqlx::query!(
+        r#"SELECT source::text as "source!",
+                  updated_at as "updated_at: chrono::DateTime<chrono::Utc>"
            FROM invoices WHERE id = $1 AND org_id = $2"#,
         invoice_id,
         actor.org_id(),
@@ -176,7 +205,11 @@ pub async fn get(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| OpError::not_found(NOT_FOUND))?;
-    Ok(InvoiceDetailRecord { detail, updated_at })
+    Ok(InvoiceDetailRecord {
+        detail,
+        source: Source::parse(&row.source)?,
+        updated_at: row.updated_at,
+    })
 }
 
 #[cfg(test)]

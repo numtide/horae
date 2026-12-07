@@ -26,10 +26,11 @@
 | Name | Shape |
 | --- | --- |
 | `InvoiceQuery` | `status: Option<InvoiceStatus>`, `client_id: Option<Uuid>`, `updated_since: Option<DateTime<Utc>>`, `after: Option<Uuid>`, `limit: u32` |
-| `InvoiceRecord` | `item: InvoiceListItem`, `updated_at` |
-| `InvoiceDetailRecord` | `detail: InvoiceDetailView`, `updated_at` |
+| `Source` | `Horae`, `Harvest`: `invoices.source` |
+| `InvoiceRecord` | `item: InvoiceListItem`, `source`, `updated_at` |
+| `InvoiceDetailRecord` | `detail: InvoiceDetailView`, `source`, `updated_at` |
 | `page(tx, actor, &InvoiceQuery)` | up to `limit + 1` records in `id` order |
-| `get(tx, actor, id)` | `detail` plus `updated_at` |
+| `get(tx, actor, id)` | `detail` plus `source` and `updated_at` |
 
 ## Public types (`v1::types`)
 
@@ -40,7 +41,7 @@
 | `id` | uuid | |
 | `number` | string | |
 | `status` | `draft` | `sent` | `paid` | `closed` | `void` | `closed`: written off, imported only |
-| `source` | `horae` | `harvest` | |
+| `source` | `horae` | `harvest` | `invoices.source` |
 | `client_id`, `client_name` | uuid, string | the client's name now |
 | `subject` | string | empty when unset |
 | `issued_on`, `due_on` | date | |

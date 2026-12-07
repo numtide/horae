@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id, org_id, client_id, number,\n                  status as \"status: InvoiceStatus\",\n                  issued_on as \"issued_on: chrono::NaiveDate\",\n                  due_on as \"due_on: chrono::NaiveDate\",\n                  currency, total_cents, notes, terms_days, po_number,\n                  discount_bps, tax1_bps, tax2_name, tax2_bps,\n                  subtotal_cents, discount_cents, tax1_cents, tax2_cents, subject,\n                  created_at as \"created_at: chrono::DateTime<chrono::Utc>\",\n                  updated_at as \"updated_at: chrono::DateTime<chrono::Utc>\"\n           FROM invoices\n           WHERE org_id = $1\n             AND ($2::invoice_status IS NULL OR status = $2)\n             AND ($3::uuid IS NULL OR client_id = $3)\n             AND ($4::timestamptz IS NULL OR updated_at >= $4)\n             AND id > $5\n           ORDER BY id LIMIT $6",
+  "query": "SELECT id, org_id, client_id, number,\n                  status as \"status: InvoiceStatus\",\n                  issued_on as \"issued_on: chrono::NaiveDate\",\n                  due_on as \"due_on: chrono::NaiveDate\",\n                  currency, total_cents, notes, terms_days, po_number,\n                  discount_bps, tax1_bps, tax2_name, tax2_bps,\n                  subtotal_cents, discount_cents, tax1_cents, tax2_cents, subject,\n                  created_at as \"created_at: chrono::DateTime<chrono::Utc>\",\n                  source::text as \"source!\",\n                  updated_at as \"updated_at: chrono::DateTime<chrono::Utc>\"\n           FROM invoices\n           WHERE org_id = $1\n             AND ($2::invoice_status IS NULL OR status = $2)\n             AND ($3::uuid IS NULL OR client_id = $3)\n             AND ($4::timestamptz IS NULL OR updated_at >= $4)\n             AND id > $5\n           ORDER BY id LIMIT $6",
   "describe": {
     "columns": [
       {
@@ -128,6 +128,11 @@
       },
       {
         "ordinal": 22,
+        "name": "source!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 23,
         "name": "updated_at: chrono::DateTime<chrono::Utc>",
         "type_info": "Timestamptz"
       }
@@ -178,8 +183,9 @@
       false,
       false,
       false,
+      null,
       false
     ]
   },
-  "hash": "4c96f747a35dfab93ea2de898294b46612ba579227be058fb3ff04890ac7d272"
+  "hash": "c7e73f35249267b706b58389061b143c54e4bdc92a28efe7506adef922af9d0a"
 }

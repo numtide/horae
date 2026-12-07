@@ -7,7 +7,7 @@ use horae_core::types::InvoiceStatus;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{InvoiceQuery, get, page};
+use super::{InvoiceQuery, Source, get, page};
 use crate::db::OrganizationLock;
 use crate::models::invoice::{InvoiceDraftEdit, InvoiceDraftSave};
 use crate::ops::invoices::editing;
@@ -286,6 +286,31 @@ async fn get_reads_the_detail_with_its_update_time(pool: PgPool) {
     let record = read.finish(result).await.unwrap();
     assert_eq!(record.detail.invoice.number, "E-1");
     assert_eq!(record.updated_at, updated_at(&pool, id).await);
+}
+
+/// The source is the invoice's own column, not whether Harvest's details are
+/// there.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_source_is_the_invoices_own(pool: PgPool) {
+    let admin = seed(&pool, BuiltInProfile::Administrator).await;
+    invoice(&pool, &admin, "S-1", "sent").await;
+    let imported = invoice(&pool, &admin, "S-2", "sent").await;
+    sqlx::query!(
+        "UPDATE invoices SET source = 'harvest' WHERE id = $1",
+        imported
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut read = begin_read(&pool, Caller::session(admin.org_id, admin.user_id))
+        .await
+        .unwrap();
+    let listed = page(&mut read.tx, &read.actor, &query()).await.unwrap();
+    let one = get(&mut read.tx, &read.actor, imported).await;
+    let one = read.finish(one).await.unwrap();
+    let sources: Vec<_> = listed.iter().map(|record| record.source).collect();
+    assert_eq!(sources, [Source::Horae, Source::Harvest]);
+    assert_eq!(one.source, Source::Harvest);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

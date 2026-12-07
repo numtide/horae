@@ -17,7 +17,7 @@ use crate::models::scoped_time::TimesheetTrackingOption;
 use crate::models::time_entry::TimeEntry as StoredEntry;
 use crate::ops::api_tokens::TokenIdentity;
 use crate::ops::clients::ClientRecord;
-use crate::ops::invoices::reads::{InvoiceDetailRecord, InvoiceRecord};
+use crate::ops::invoices::reads::{self, InvoiceDetailRecord, InvoiceRecord};
 use crate::ops::oauth::tokens::OAuthIdentity;
 use crate::ops::people::PersonRecord;
 use crate::ops::projects::reads::ProjectRecord;
@@ -671,6 +671,15 @@ pub enum InvoiceSource {
     Harvest,
 }
 
+impl From<reads::Source> for InvoiceSource {
+    fn from(source: reads::Source) -> Self {
+        match source {
+            reads::Source::Horae => Self::Horae,
+            reads::Source::Harvest => Self::Harvest,
+        }
+    }
+}
+
 /// An invoice, as the Invoices page lists it. Amounts are the ones the
 /// invoice recorded, in its currency.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -712,7 +721,7 @@ impl Invoice {
         invoice: crate::models::Invoice,
         client_name: String,
         overdue: bool,
-        imported: bool,
+        source: reads::Source,
         updated_at: DateTime<Utc>,
     ) -> Result<Self, Problem> {
         let money = |hundredths, column| {
@@ -722,11 +731,7 @@ impl Invoice {
         Ok(Self {
             id: invoice.id,
             status: invoice.status.into(),
-            source: if imported {
-                InvoiceSource::Harvest
-            } else {
-                InvoiceSource::Horae
-            },
+            source: source.into(),
             client_id: invoice.client_id,
             client_name,
             issued_on: invoice.issued_on,
@@ -758,7 +763,7 @@ impl TryFrom<InvoiceRecord> for Invoice {
             item.invoice,
             item.client_name,
             item.overdue,
-            item.imported.is_some(),
+            record.source,
             record.updated_at,
         )
     }
@@ -834,7 +839,7 @@ impl TryFrom<InvoiceDetailRecord> for InvoiceDetail {
                 detail.invoice,
                 detail.client_name,
                 detail.overdue,
-                detail.imported.is_some(),
+                record.source,
                 record.updated_at,
             )?,
             lines,
