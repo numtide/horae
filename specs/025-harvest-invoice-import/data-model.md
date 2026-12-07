@@ -96,15 +96,15 @@ entries in full (R-7).
 
 ## Domain types (`horae-core`)
 
-- `importers::harvest::invoice::map_state(&str) -> Result<Mapped, …>` where `Mapped` is `Skip`
-  (draft), `Import(InvoiceStatus)` or an error for an unknown state.
+- `importers::harvest::invoice::map_state(&str) -> Result<InvoiceStatus, …>`: draft → Draft, open →
+  Sent, paid → Paid, closed → Closed, or an error for an unknown state.
 - `importers::harvest::invoice::check_amounts(lines, subtotal, discount, tax1, tax2, total, due)`:
   the lines sum to the subtotal, `subtotal − discount + tax1 + tax2 = total`, `0 ≤ due ≤ total`,
   `total ≥ 0`; errors name the difference in minor units.
 - `importers::harvest::convert::money_exact(text, currency) -> Result<i64, …>`: signed, refuses more
   decimals than the currency has and unknown currencies.
 - `importers::harvest::link::decide(harvest: Billing, current: Current) -> LinkAction` where
-  `Billing` is `NotBilled | Draft | Imported { invoice: Uuid, voided_in_horae: bool } | Missing` and
+  `Billing` is `NotBilled | Imported { invoice: Uuid, voided_in_horae: bool } | Missing` and
   `Current` describes the entry's state and whether its invoice is imported or Horae-made; `LinkAction` is `Link(Uuid)`,
   `MarkBilled`, `Unlink`, `Keep`, `Conflict`.
 - `types::ImportSummary` gains `invoices: EntityCounts` and `links: LinkCounts { linked, unlinked, billed_without_invoice, conflicts }`, both `#[serde(default)]`.

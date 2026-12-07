@@ -26,6 +26,9 @@ struct Occurrence {
     due_on: NaiveDate,
     description: String,
     amount_cents: i64,
+    /// Already billed before Horae stores the occurrence: for a single fee,
+    /// what issued invoices imported from Harvest billed for the project.
+    invoiced_cents: i64,
     currency: String,
 }
 
@@ -70,8 +73,11 @@ pub(super) async fn preview_fees(
     let mut fees: Vec<_> = planned
         .into_iter()
         .map(|fee| {
-            let remaining = fee.amount_cents;
-            (fee, remaining, true)
+            let remaining = fee.amount_cents - fee.invoiced_cents;
+            // As `stored_fees` decides it: a balance left, or a zero fee
+            // nothing has billed yet.
+            let available = remaining > 0 || (fee.amount_cents == 0 && fee.invoiced_cents == 0);
+            (fee, remaining, available)
         })
         .collect();
     for fee in stored_fees(
@@ -93,6 +99,7 @@ pub(super) async fn preview_fees(
                 due_on: fee.due_on,
                 description: fee.description,
                 amount_cents: fee.agreed_cents,
+                invoiced_cents: 0,
                 currency: fee.currency,
             },
             fee.amount_cents,
@@ -213,10 +220,13 @@ struct FeeProject {
     name: String,
     currency: String,
     starts_on: NaiveDate,
+    /// The earliest of the end date and the project's and client's archive dates.
     ends_on: Option<NaiveDate>,
     fee_mode: String,
     fee_amount_cents: Option<i64>,
     monthly_day: Option<String>,
+    /// What issued invoices imported from Harvest billed for the project.
+    harvest_invoiced_cents: i64,
 }
 
 struct Milestone {
@@ -244,9 +254,13 @@ async fn scheduled_fees(
                 FeeProject,
                 r#"SELECT p.id, p.name, p.currency,
                   COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) as "starts_on!: NaiveDate",
-                  p.ends_on as "ends_on: NaiveDate", s.fee_mode as "fee_mode!",
-                  s.fee_amount_cents, s.monthly_day
+                  LEAST(p.ends_on, (p.archived_at AT TIME ZONE o.timezone)::date,
+                        (c.archived_at AT TIME ZONE o.timezone)::date) as "ends_on: NaiveDate",
+                  s.fee_mode as "fee_mode!", s.fee_amount_cents, s.monthly_day,
+                  harvest_invoiced_cents(p.id) as "harvest_invoiced_cents!"
            FROM projects p JOIN project_settings s ON s.project_id = p.id
+           JOIN clients c ON c.id = p.client_id
+           JOIN organizations o ON o.id = p.org_id
            WHERE p.org_id = $1 AND p.client_id = $2 AND p.project_type = 'fixed_fee'
              AND s.fee_mode IS NOT NULL
              AND ($3::uuid[] IS NULL OR p.id = ANY($3))
@@ -277,6 +291,7 @@ async fn scheduled_fees(
                     amount_cents: project
                         .fee_amount_cents
                         .ok_or_else(|| OpError::conflict("Project fee amount is missing"))?,
+                    invoiced_cents: project.harvest_invoiced_cents,
                     currency: project.currency.clone(),
                 });
             }
@@ -304,6 +319,7 @@ async fn scheduled_fees(
                         due_on: milestone.due_on,
                         description: format!("{} — {}", project.name, milestone.name),
                         amount_cents: milestone.amount_cents,
+                        invoiced_cents: 0,
                         currency: project.currency.clone(),
                     });
                 }
@@ -349,6 +365,7 @@ async fn scheduled_fees(
                                 month.format("%Y-%m")
                             ),
                             amount_cents: amount,
+                            invoiced_cents: 0,
                             currency: project.currency.clone(),
                         });
                     }
@@ -387,7 +404,10 @@ async fn stored_fees(
                    f.currency,f.period_key,f.due_on as "due_on: NaiveDate"
          FROM project_fee_occurrences f JOIN projects p ON p.id = f.project_id
          CROSS JOIN LATERAL (
-           SELECT COALESCE(sum(l.net_before_tax_cents::numeric), 0) AS amount, count(*) AS lines
+           SELECT COALESCE(sum(l.net_before_tax_cents::numeric), 0)
+                    + CASE WHEN f.period_key = 'single' THEN harvest_invoiced_cents(f.project_id) ELSE 0 END
+                    AS amount,
+                  count(*) AS lines
            FROM invoice_line_items l JOIN invoices i ON i.id = l.invoice_id
            WHERE l.fee_occurrence_id = f.id AND i.org_id = f.org_id AND i.status <> 'void'
          ) billed

@@ -20,7 +20,8 @@ const grantsSql = grants => `ARRAY[${grants.map(grant => `'${grant}'`).join(',')
 const setGrants = grants => sql(`UPDATE person_permission_states SET grants=${grantsSql(grants)} WHERE id='${state}'`);
 const branding = column => sql(`SELECT coalesce(${column}, '<null>') FROM organizations WHERE id='${org}'`);
 const columns = ['provider_name', 'provider_address', 'provider_tax_id', 'provider_email', 'provider_phone',
-  'bank_name', 'bank_iban', 'bank_bic', 'bank_routing', 'bank_account', 'invoice_notes', 'invoice_payment_terms'];
+  'bank_name', 'bank_iban', 'bank_bic', 'bank_routing', 'bank_account', 'invoice_notes', 'invoice_payment_terms',
+  'invoice_rounding'];
 const before = JSON.parse(sql(`SELECT row_to_json(o) FROM (SELECT ${columns.join(',')} FROM organizations WHERE id='${org}') o`));
 let restoreSeededStates = () => {};
 const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll("'", "''")}'`;
@@ -62,6 +63,16 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await expect(page.locator('.nav-item.active')).toHaveText(/Invoices/);
     await expect(page.getByLabel('Payment terms', { exact: true })).toHaveValue(before.invoice_payment_terms ?? '');
 
+    // Each save is confirmed by one toast; closing it keeps the next check to the next save.
+    const confirmSaved = async () => {
+      const region = page.getByRole('region', { name: 'Notifications', exact: true });
+      const toast = region.locator('.toast').filter({ hasText: 'Settings saved' });
+      await expect(toast).toHaveCount(1);
+      await expect(region).toHaveAttribute('aria-live', 'polite');
+      await toast.getByRole('button', { name: 'Close', exact: true }).click();
+      await expect(toast).toHaveCount(0);
+    };
+
     // One save per card: the company save leaves an unsaved bank edit alone.
     const company = page.locator('form', { has: page.getByRole('heading', { name: 'Company information' }) });
     await page.getByLabel('Company name', { exact: true }).fill('Acme Studio S.L.');
@@ -69,7 +80,7 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await page.getByLabel('Tax ID', { exact: true }).fill('ESB12345678');
     await page.getByLabel('Bank name', { exact: true }).fill('Unsaved bank');
     await company.getByRole('button', { name: 'Save company information' }).click();
-    await expect(company.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('provider_name'), 'Acme Studio S.L.');
     assert.equal(branding('provider_address'), 'Calle Mayor 1\n28013 Madrid');
     assert.equal(branding('bank_name'), before.bank_name ?? '<null>');
@@ -91,7 +102,7 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await iban.fill('ES91 2100 0418 4502 0005 1332');
     await expect(iban).not.toHaveAttribute('aria-invalid', 'true');
     await payment.getByRole('button', { name: 'Save payment details' }).click();
-    await expect(payment.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('bank_iban'), 'ES91 2100 0418 4502 0005 1332');
     assert.equal(branding('bank_name'), 'Unsaved bank');
 
@@ -99,13 +110,29 @@ const literal = value => value === null ? 'NULL' : `'${String(value).replaceAll(
     await page.getByLabel('Payment terms', { exact: true }).fill('');
     await page.getByLabel('Invoice notes', { exact: true }).fill('Thank you for your business.');
     await defaults.getByRole('button', { name: 'Save default values' }).click();
-    await expect(defaults.getByRole('status')).toHaveText('Saved.');
+    await confirmSaved();
     assert.equal(branding('invoice_payment_terms'), '<null>');
     assert.equal(branding('invoice_notes'), 'Thank you for your business.');
     await page.reload();
     await expect(page.getByLabel('Invoice notes', { exact: true })).toHaveValue('Thank you for your business.');
     await expect(page.getByLabel('Company name', { exact: true })).toHaveValue('Acme Studio S.L.');
     console.log('PASS: inline validation, blank values cleared and saved values survive a reload');
+
+    // The rounding card saves its own choice, which a reload keeps.
+    const rounding = page.locator('form', { has: page.getByRole('heading', { name: 'Rounding', exact: true }) });
+    const halfUp = rounding.getByRole('radio', { name: /^Nearest, halves up/ });
+    const down = rounding.getByRole('radio', { name: /^Down/ });
+    await expect(halfUp).toHaveAttribute('aria-checked', 'true');
+    await down.click();
+    await expect(down).toHaveAttribute('aria-checked', 'true');
+    await expect(halfUp).toHaveAttribute('aria-checked', 'false');
+    assert.equal(branding('invoice_rounding::text'), before.invoice_rounding);
+    await rounding.getByRole('button', { name: 'Save rounding' }).click();
+    await confirmSaved();
+    assert.equal(branding('invoice_rounding::text'), 'down');
+    await page.reload();
+    await expect(down).toHaveAttribute('aria-checked', 'true');
+    console.log('PASS: the rounding choice saves on its own and survives a reload');
 
     // Someone else saves the IBAN while this page is open: a later save here must not restore it.
     sql(`UPDATE organizations SET bank_iban='DE89 3704 0044 0532 0130 00' WHERE id='${org}'`);

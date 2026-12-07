@@ -21,7 +21,7 @@ pub async fn view(
     project_id: Uuid,
     expected: Option<PermissionRequester>,
 ) -> Result<ProjectDetailView, OpError> {
-    let today = crate::timezone::today_for_org(&mut **tx, actor.org_id()).await?;
+    let today = actor.organization()?.today();
     view_on(tx, actor, project_id, expected, today).await
 }
 
@@ -76,7 +76,16 @@ pub async fn view_on(
     .await?;
     let can_open_client = crate::ops::clients::reads_catalog(actor);
     let budget = super::budgets::headline(tx, actor, project_id, today).await?;
+    let synced_from_harvest = crate::ops::upstream::gate(
+        tx,
+        actor,
+        crate::ops::upstream::Entity::Project,
+        Some(project_id),
+    )
+    .await?
+    .is_read_only();
     Ok(ProjectDetailView {
+        synced_from_harvest,
         requester,
         project,
         client_id: context.client_id,

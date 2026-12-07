@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_import_map\n                    SET correction_notes = $3, correction_user_id = $4, correction_project_id = $5,\n                        correction_task_id = $6, correction_spent_date = $7\n                  WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type\n                    AND harvest_import_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Date"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4db9cf3bb27c6293836d8281540e6a503553bb7ab5e8bfb0eeaa75cc1603de4c"
+}

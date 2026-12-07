@@ -72,12 +72,15 @@ pub mod period_nav;
 pub mod screen_state;
 #[path = "../src/components/select_field.rs"]
 pub mod select_field;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 #[path = "../src/components/today.rs"]
 pub mod today;
 mod components {
     pub use super::{
         badge, button, confirm_dialog, controls, icons, menu, modal, no_tracking, page_header,
-        period_nav, screen_state, select_field, today,
+        period_nav, screen_state, select_field, synced, today,
     };
 
     /// The shell's week start and a viewer who cannot manage projects, without
@@ -89,6 +92,18 @@ mod components {
         impl Session {
             pub fn can_create_projects(&self) -> bool {
                 false
+            }
+
+            /// The account the sheets answer for (`release`).
+            pub fn requester(&self) -> super::super::PermissionRequester {
+                super::super::PermissionRequester {
+                    org_id: uuid::Uuid::nil(),
+                    user_id: super::super::ME,
+                }
+            }
+
+            pub fn name(&self) -> String {
+                "Me".into()
             }
         }
 
@@ -147,6 +162,10 @@ fn sheet_busy(html: &str) -> bool {
 }
 
 /// The routes the page links to.
+#[path = "../src/pages/projects/filter.rs"]
+#[allow(dead_code)]
+mod project_filter;
+
 mod route {
     use super::timesheet::{Anchor, CalSpan, Timesheet, ViewMode};
     use dioxus::prelude::*;
@@ -160,12 +179,15 @@ mod route {
             span: CalSpan,
             user: String,
         },
-        #[route("/projects")]
-        ProjectList {},
+        #[route("/projects?:..filter")]
+        ProjectList { filter: ProjectFilter },
     }
 
+    pub use super::project_filter::ProjectFilter;
+
     #[component]
-    fn ProjectList() -> Element {
+    fn ProjectList(filter: ProjectFilter) -> Element {
+        let _ = filter;
         rsx! {}
     }
 }
@@ -195,6 +217,9 @@ thread_local! {
     static FAIL_COMMANDS: Cell<bool> = const { Cell::new(false) };
     /// Seconds the selected person's zone is ahead of UTC.
     static SUBJECT_OFFSET: Cell<i32> = const { Cell::new(0) };
+    /// How often the tracking choices and the person picker were read.
+    static TRACKING_READS: Cell<usize> = const { Cell::new(0) };
+    static PEOPLE_READS: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Answer the commands held in flight.
@@ -232,6 +257,15 @@ mod server_fns {
         TimesheetPeoplePage, TimesheetPeopleQuery, TimesheetQuery, TimesheetWriteContext,
     };
 
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
+
     pub async fn load_timesheet_page(
         query: TimesheetQuery,
     ) -> Result<TimesheetPage, ServerFnError> {
@@ -251,6 +285,7 @@ mod server_fns {
     pub async fn load_timesheet_tracking(
         _: TimesheetWriteContext,
     ) -> Result<Vec<TimesheetTrackingOption>, ServerFnError> {
+        TRACKING_READS.set(TRACKING_READS.get() + 1);
         if NO_TRACKING.get() {
             return Ok(Vec::new());
         }
@@ -289,6 +324,7 @@ mod server_fns {
     pub async fn list_timesheet_people(
         _: TimesheetPeopleQuery,
     ) -> Result<TimesheetPeoplePage, ServerFnError> {
+        PEOPLE_READS.set(PEOPLE_READS.get() + 1);
         Ok(TimesheetPeoplePage {
             requester: PermissionRequester {
                 org_id: Uuid::nil(),
@@ -325,6 +361,7 @@ fn entry(day: NaiveDate, minutes: i32, project_name: &str) -> VisibleTimeEntry {
         sort_order: 0,
         state: horae_core::types::EntryState::Open,
         created_at: chrono::Utc::now(),
+        synced_from_harvest: false,
     }
 }
 
@@ -528,6 +565,19 @@ fn week_a(view: ViewMode) -> Page {
     release(monday(), vec![entry(monday(), 60, "Old week project")]);
     page.settle();
     page
+}
+
+#[tokio::test]
+async fn ones_own_first_week_loads_its_choices_and_picker_beside_the_sheet() {
+    let mut page = Page::open();
+    let html = page.html();
+    assert!(html.contains("Loading timesheet"), "{html}");
+    assert!(html.contains("Timesheet for"), "{html}");
+    assert_eq!((TRACKING_READS.get(), PEOPLE_READS.get()), (1, 1));
+    release(monday(), Vec::new());
+    page.settle();
+    // The sheet confirms the session's account: nothing loads again.
+    assert_eq!((TRACKING_READS.get(), PEOPLE_READS.get()), (1, 1));
 }
 
 #[tokio::test]

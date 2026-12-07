@@ -3,12 +3,18 @@ use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 use uuid::Uuid;
 
-use super::run_action;
+#[path = "projects/filter.rs"]
+mod filter;
+pub use filter::ProjectFilter;
+use filter::ProjectScope;
+
 use crate::components::back_link::BackLink;
 use crate::components::badge::Badge;
 use crate::components::combobox::{ComboOption, Combobox};
 use crate::components::confirm_dialog::{ConfirmDialog, ConfirmTone};
 use crate::components::controls::Checkbox;
+use crate::components::debounce::{SEARCH_DEBOUNCE, use_debounced};
+use crate::components::filter_bar::{FilterBar, SearchField};
 use crate::components::icons::NavIcon;
 use crate::components::menu::{Menu, MenuDivider, MenuItem, RowActions};
 use crate::components::modal::{Modal, ModalAction, ModalBody, ModalHeader};
@@ -16,7 +22,8 @@ use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{
     EmptyState, ErrorState, LOAD_FAILED, LoadError, Loading, NoAccess, is_refusal, load_pinned,
 };
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::synced::{SyncedBadge, UnavailableNew, use_mirror_read_only};
+use crate::components::toast::{ToastId, ToastKind, ToastSpec, return_focus, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::models::project::ProjectOverview;
 use crate::models::{Project, ProjectBudgetOverview, ProjectDetails, ProjectTagLink};
@@ -294,6 +301,7 @@ struct ListedProject {
     name_key: String,
     client_name: Option<String>,
     client_key: String,
+    synced_from_harvest: bool,
 }
 
 impl ListedProject {
@@ -353,6 +361,7 @@ impl ProjectCatalog {
                     client_key: client_name.as_deref().unwrap_or_default().to_lowercase(),
                     client_name,
                     project,
+                    synced_from_harvest: row.synced_from_harvest,
                 }
             })
             .collect();
@@ -393,7 +402,8 @@ impl ProjectCatalog {
             editable: overview
                 .projects
                 .iter()
-                .filter(|row| row.can_edit)
+                // The mirror owns a synced project: its badge says so.
+                .filter(|row| row.can_edit && !row.synced_from_harvest)
                 .map(|row| row.project.id)
                 .collect(),
             active_count: projects().filter(|p| p.active).count(),
@@ -460,6 +470,16 @@ fn use_project_list(
     (catalog(), visible)
 }
 
+/// One change to the Projects list's filters.
+#[derive(Clone, PartialEq)]
+enum ProjectFilterEdit {
+    Scope(ProjectScope),
+    /// A client's id, or empty for every client.
+    Client(String),
+    Tag(Option<Uuid>),
+    Clear,
+}
+
 #[derive(Clone)]
 struct BulkProjectAction {
     activate: bool,
@@ -485,7 +505,9 @@ fn ClientProjectList(client: String) -> Element {
     });
     let retry = use_callback(move |_| context.restart());
     match &*context.read() {
-        Some(Ok(id)) => rsx! { ProjectList { initial_client: Some(*id) } },
+        Some(Ok(id)) => {
+            rsx! { ProjectList { filter: ProjectFilter { client: Some(*id), ..ProjectFilter::default() } } }
+        }
         Some(Err(error)) => rsx! {
             PageHeader { title: "Projects" }
             LoadError { error: error.clone(), what: "this client's projects", retry }
@@ -507,7 +529,7 @@ fn restore_project_list_focus() {
 }
 
 #[component]
-pub fn ProjectList(#[props(default)] initial_client: Option<Uuid>) -> Element {
+pub fn ProjectList(filter: ProjectFilter) -> Element {
     let mut binding = use_signal(|| None::<PermissionRequester>);
     // The last overview admitted under `binding`. It stays on screen while a
     // reload runs or after one fails, so the content below keeps its filters
@@ -515,8 +537,12 @@ pub fn ProjectList(#[props(default)] initial_client: Option<Uuid>) -> Element {
     // list re-pins to the new account and remounts (its key is the
     // requester), so filters, selection and auxiliary reads start afresh.
     let mut admitted = use_signal(|| None::<ProjectOverview>);
-    let bulk_success = use_signal(|| None::<String>);
+    // Set by a bulk action, whose reload remounts the list: focus then returns
+    // to its filters. The toast confirms the action.
+    let bulk_done = use_signal(|| false);
+    let navigator = use_navigator();
     let mut projects = use_resource(move || async move {
+        let previous = *binding.peek();
         let (result, _) = load_pinned(
             *binding.peek(),
             server_fns::get_project_overview,
@@ -532,23 +558,65 @@ pub fn ProjectList(#[props(default)] initial_client: Option<Uuid>) -> Element {
                 return Err(error);
             }
         };
+        // The filters in the URL belong to the previous account's list. The
+        // route is read in a task of its own, so this load does not rerun on
+        // navigation.
+        if previous.is_some_and(|previous| previous != response.requester) {
+            spawn(async move {
+                if matches!(dioxus::router::router().current::<Route>(), Route::ProjectList { filter } if filter != ProjectFilter::default())
+                {
+                    navigator.replace(Route::ProjectList {
+                        filter: ProjectFilter::default(),
+                    });
+                }
+            });
+        }
         binding.set(Some(response.requester));
         admitted.set(Some(response));
         Ok(())
     });
+    // The auxiliary reads start beside the overview, pinned to the account
+    // the session names. When the overview answers for another account (one
+    // switched in another tab), the content starts its own reads for that
+    // one instead, so it never shows this account's tags or spend.
+    let session = crate::components::session::use_session();
+    let session_requester = use_hook(|| session.requester());
+    let aux = AuxiliaryReads {
+        tags: use_resource(move || async move {
+            server_fns::list_project_tags(Some(session_requester)).await
+        }),
+        spend: use_resource(move || async move {
+            server_fns::list_project_spend(Some(session_requester)).await
+        }),
+        budget: use_resource(move || async move {
+            server_fns::list_project_budget_progress(Some(session_requester)).await
+        }),
+    };
     let retry_access = use_callback(move |_| projects.restart());
     let tr = crate::i18n::use_tr();
     if let Some(overview) = admitted() {
         let account = overview.requester;
+        if account == session_requester {
+            return rsx! {
+                ProjectListContent {
+                    overview,
+                    projects,
+                    admitted,
+                    bulk_done,
+                    filter: filter.clone(),
+                    aux,
+                }
+            };
+        }
         return rsx! {
             for overview in [overview] {
-                ProjectListContent {
+                SwitchedProjectList {
                     key: "{account.org_id}-{account.user_id}",
                     overview,
                     projects,
                     admitted,
-                    bulk_success,
-                    initial_client,
+                    bulk_done,
+                    filter: filter.clone(),
                 }
             }
         };
@@ -562,10 +630,7 @@ pub fn ProjectList(#[props(default)] initial_client: Option<Uuid>) -> Element {
         // A failed read stays up, disabled, while its retry runs.
         (Some(Err(_)), state) => rsx! {
             PageHeader { title: tr.projects_title() }
-            if let Some(message) = bulk_success() {
-                div { class: "alert alert-success", role: "status", "{message}" }
-            }
-            div { onmounted: move |_| { if bulk_success.peek().is_some() { restore_project_list_focus(); } },
+            div { onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
                 ErrorState {
                     title: tr.projects_load_failed(),
                     body: LOAD_FAILED,
@@ -577,11 +642,8 @@ pub fn ProjectList(#[props(default)] initial_client: Option<Uuid>) -> Element {
             }
         },
         _ => rsx! {
-            div { onmounted: move |_| { if bulk_success.peek().is_some() { restore_project_list_focus(); } },
+            div { onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
                 PageHeader { title: tr.projects_title(), title_id: "project-list-heading" }
-            }
-            if let Some(message) = bulk_success() {
-                div { class: "alert alert-success", role: "status", "{message}" }
             }
             Loading { label: "Loading projects…" }
         },
@@ -601,35 +663,227 @@ fn access_denied(error: &ServerFnError) -> bool {
     )
 }
 
+/// The project list's reads besides the overview: tags, spend and budget
+/// progress.
+#[derive(Clone, Copy, PartialEq)]
+struct AuxiliaryReads {
+    tags: Resource<Result<Vec<ProjectTagLink>, ServerFnError>>,
+    spend: Resource<Result<Vec<crate::models::ProjectSpend>, ServerFnError>>,
+    budget: Resource<Result<Vec<ProjectBudgetOverview>, ServerFnError>>,
+}
+
+/// The list of an account other than the session's. It mounts afresh for
+/// each account (its key is the requester), so filters, selection and the
+/// auxiliary reads start again, bound to that account.
+#[component]
+fn SwitchedProjectList(
+    filter: ProjectFilter,
+    overview: ProjectOverview,
+    projects: Resource<Result<(), ServerFnError>>,
+    admitted: Signal<Option<ProjectOverview>>,
+    bulk_done: Signal<bool>,
+) -> Element {
+    let requester = overview.requester;
+    let aux = AuxiliaryReads {
+        tags: use_resource(
+            move || async move { server_fns::list_project_tags(Some(requester)).await },
+        ),
+        spend: use_resource(move || async move {
+            server_fns::list_project_spend(Some(requester)).await
+        }),
+        budget: use_resource(move || async move {
+            server_fns::list_project_budget_progress(Some(requester)).await
+        }),
+    };
+    rsx! {
+        ProjectListContent { filter, overview, projects, admitted, bulk_done, aux }
+    }
+}
+
 #[component]
 fn ProjectListContent(
-    initial_client: Option<Uuid>,
+    filter: ProjectFilter,
     overview: ProjectOverview,
     mut projects: Resource<Result<(), ServerFnError>>,
     mut admitted: Signal<Option<ProjectOverview>>,
-    mut bulk_success: Signal<Option<String>>,
+    mut bulk_done: Signal<bool>,
+    aux: AuxiliaryReads,
 ) -> Element {
+    let toasts = use_toast();
     let requester = overview.requester;
-    let mut tags_res =
-        use_resource(move || async move { server_fns::list_project_tags(Some(requester)).await });
-    let mut spend_res =
-        use_resource(move || async move { server_fns::list_project_spend(Some(requester)).await });
-    let mut budget_res = use_resource(move || async move {
-        server_fns::list_project_budget_progress(Some(requester)).await
+    let AuxiliaryReads {
+        tags: mut tags_res,
+        spend: mut spend_res,
+        budget: mut budget_res,
+    } = aux;
+
+    let tr = crate::i18n::use_tr();
+    let mirror_read_only = use_mirror_read_only();
+    let navigator = use_navigator();
+    let mut action_error = use_signal(|| None::<String>);
+    // The project each row archive toast's Undo restores.
+    let mut archived = use_signal(Vec::<(ToastId, Uuid)>::new);
+    // Archives or restores one project from its row, or from the Undo of the
+    // toast that confirmed its archive, which then confirms the restore.
+    let write_row =
+        move |id: Uuid, active: bool, undo: Option<Callback<ToastId>>, toast: Option<ToastId>| {
+            let before = toast.and_then(|toast| toasts.begin(toast));
+            spawn(async move {
+                match server_fns::set_project_active(id.to_string(), active, Some(requester)).await
+                {
+                    Ok(_) => {
+                        action_error.set(None);
+                        let message = if active {
+                            tr.projects_reactivated_toast()
+                        } else {
+                            tr.projects_archived_toast()
+                        };
+                        match (toast, undo) {
+                            (Some(toast), _) => {
+                                archived.write().retain(|(t, _)| *t != toast);
+                                toasts.update(toast, ToastSpec::success(message));
+                                return_focus(
+                                    &format!("project-actions-{id}-trigger"),
+                                    "project-list-heading",
+                                );
+                            }
+                            (None, Some(undo)) => {
+                                let toast = toasts.show(
+                                    ToastSpec::success(message).with_action(tr.toast_undo(), undo),
+                                );
+                                archived.write().push((toast, id));
+                            }
+                            (None, None) => {
+                                toasts.success(message);
+                            }
+                        }
+                        projects.restart();
+                    }
+                    Err(error) => match toast {
+                        Some(toast) => {
+                            let shown =
+                                toasts.fail(toast, before, tr.toast_undo_failed(error.to_string()));
+                            for entry in archived.write().iter_mut().filter(|(t, _)| *t == toast) {
+                                entry.0 = shown;
+                            }
+                        }
+                        None => action_error.set(Some(error.to_string())),
+                    },
+                }
+            });
+        };
+    let undo_archive = use_callback(move |toast: ToastId| {
+        let found = archived
+            .peek()
+            .iter()
+            .find(|(t, _)| *t == toast)
+            .map(|(_, id)| *id);
+        if let Some(id) = found {
+            write_row(id, true, None, Some(toast));
+        }
+    });
+    let set_row_active = use_callback(move |(id, active): (Uuid, bool)| {
+        write_row(id, active, (!active).then_some(undo_archive), None);
     });
 
-    let navigator = use_navigator();
-    let action_error = use_signal(|| None::<String>);
-
-    // Filters over the loaded list (client-side; the design's status/client
-    // dropdowns and search all narrow the same set).
-    let mut query = use_signal(String::new);
+    // Filters over the loaded list (client-side; the status, client and tag
+    // menus and the search all narrow the same set). They follow the URL, and
+    // a pick changes them at once and then the URL.
+    let mut query = use_signal(|| filter.search.clone());
     // Status scope: "active" | "budgeted" (has a budget) | "archived" (inactive).
-    let mut scope = use_signal(|| "active".to_string());
+    let mut scope = use_signal(|| filter.scope.as_str().to_string());
     let mut client_filter =
-        use_signal(|| initial_client.map(|id| id.to_string()).unwrap_or_default());
-    let mut tag_filter = use_signal(|| None::<Uuid>);
+        use_signal(|| filter.client.map(|id| id.to_string()).unwrap_or_default());
+    let mut tag_filter = use_signal(|| filter.tag);
     let mut selected = use_signal(BTreeSet::<Uuid>::new);
+    let settled = use_debounced(query, SEARCH_DEBOUNCE);
+    // A selection covers only rows on screen, so a new search drops it.
+    use_effect(move || {
+        query.read();
+        if !selected.peek().is_empty() {
+            selected.write().clear();
+        }
+    });
+    // Only a newly settled search moves the URL, once. Reading the route
+    // subscribes this effect to it, so a route change alone (Back to an older
+    // search) must do nothing. On `/projects/client/:client` the search stays
+    // out of the URL, which has no query: replacing it with `/projects?…`
+    // would remount the list while the person types. The next filter pick
+    // moves there, search included.
+    let acted = use_hook(|| Rc::new(std::cell::RefCell::new(filter.search.clone())));
+    use_effect(move || {
+        let search = settled();
+        if *acted.borrow() == search {
+            return;
+        }
+        let Route::ProjectList { filter: current } = dioxus::router::router().current::<Route>()
+        else {
+            return;
+        };
+        *acted.borrow_mut() = search.clone();
+        if search != current.search {
+            navigator.replace(Route::ProjectList {
+                filter: ProjectFilter { search, ..current },
+            });
+        }
+    });
+    // Back, or a shared link, brings other filters: show them.
+    use_effect(use_reactive!(|filter| {
+        let scope_value = filter.scope.as_str();
+        let client_value = filter.client.map(|id| id.to_string()).unwrap_or_default();
+        let changed = *scope.peek() != scope_value
+            || *client_filter.peek() != client_value
+            || *tag_filter.peek() != filter.tag;
+        if changed {
+            selected.write().clear();
+            scope.set(scope_value.to_string());
+            client_filter.set(client_value);
+            tag_filter.set(filter.tag);
+        }
+        if filter.search != *settled.peek() && filter.search != *query.peek() {
+            query.set(filter.search);
+        }
+    }));
+    // Applies `edit` to the shown filters, then records them in the URL.
+    let shown = filter.clone();
+    let apply = use_callback(move |edit: ProjectFilterEdit| {
+        selected.write().clear();
+        let clearing = edit == ProjectFilterEdit::Clear;
+        match edit {
+            ProjectFilterEdit::Scope(value) => scope.set(value.as_str().to_string()),
+            ProjectFilterEdit::Client(value) => client_filter.set(value),
+            ProjectFilterEdit::Tag(value) => tag_filter.set(value),
+            ProjectFilterEdit::Clear => {
+                query.set(String::new());
+                scope.set(ProjectScope::Active.as_str().to_string());
+                client_filter.set(String::new());
+                tag_filter.set(None);
+            }
+        }
+        let next = ProjectFilter {
+            scope: ProjectScope::ALL
+                .into_iter()
+                .find(|s| s.as_str() == *scope.peek())
+                .unwrap_or_default(),
+            client: client_filter.peek().parse().ok(),
+            tag: *tag_filter.peek(),
+            search: query.peek().clone(),
+        };
+        // A pick of what is already shown adds no history entry. A search
+        // still settling reaches the URL by itself, so only "Clear filters"
+        // compares it.
+        let unchanged = if clearing {
+            next == shown
+        } else {
+            ProjectFilter {
+                search: shown.search.clone(),
+                ..next.clone()
+            } == shown
+        };
+        if !unchanged {
+            navigator.push(Route::ProjectList { filter: next });
+        }
+    });
     let retry_list = use_callback(move |_| {
         selected.write().clear();
         projects.restart();
@@ -694,9 +948,9 @@ fn ProjectListContent(
             .read()
             .iter()
             .find(|(tag, _)| *tag == id)
-            .map(|(_, name)| format!("Tag: {name}"))
-            .unwrap_or_else(|| "Selected tag unavailable".into()),
-        None => "All tags".into(),
+            .map(|(_, name)| tr.projects_tag_named(name))
+            .unwrap_or_else(|| tr.projects_tag_unavailable()),
+        None => tr.projects_tag_any(),
     };
     let selection: Vec<(Uuid, String)> = visible
         .read()
@@ -747,17 +1001,13 @@ fn ProjectListContent(
                 .collect();
             match server_fns::set_projects_active(ids, action.activate, Some(requester)).await {
                 Ok(_) => {
-                    let verb = if action.activate {
-                        "Reactivated"
+                    let count = action.projects.len() as i64;
+                    toasts.success(if action.activate {
+                        tr.projects_bulk_reactivated(count)
                     } else {
-                        "Archived"
-                    };
-                    let noun = if action.projects.len() == 1 {
-                        "project"
-                    } else {
-                        "projects"
-                    };
-                    bulk_success.set(Some(format!("{verb} {} {noun}", action.projects.len())));
+                        tr.projects_bulk_archived(count)
+                    });
+                    bulk_done.set(true);
                     selected.write().clear();
                     bulk_action.set(None);
                     projects.restart();
@@ -801,10 +1051,14 @@ fn ProjectListContent(
         catalog.budgeted_count,
         catalog.archived_count,
     );
-    let scope_label = match scope().as_str() {
-        "budgeted" => format!("Budgeted projects ({budgeted_count})"),
-        "archived" => format!("Archived projects ({archived_count})"),
-        _ => format!("Active projects ({active_count})"),
+    let scope_now = ProjectScope::ALL
+        .into_iter()
+        .find(|s| s.as_str() == scope())
+        .unwrap_or_default();
+    let scope_label = |choice: ProjectScope| match choice {
+        ProjectScope::Active => tr.projects_status_active(active_count as i64),
+        ProjectScope::Budgeted => tr.projects_status_budgeted(budgeted_count as i64),
+        ProjectScope::Archived => tr.projects_status_archived(archived_count as i64),
     };
 
     if matches!(&*tags_res.read(), Some(Err(error)) if access_denied(error))
@@ -814,20 +1068,28 @@ fn ProjectListContent(
         return rsx! {
             PageHeader { title: "Projects" }
             div { class: "alert alert-danger", role: "alert", "Your session or project access changed. Refresh access before continuing." }
-            // Dropping the admitted list remounts this content, and so its
-            // auxiliary reads, only once the reload admits access again.
+            // Dropping the admitted list remounts this content only once the
+            // reload admits access again; the auxiliary reads start again with it.
             button { id: "projects-refresh-access", r#type: "button", class: "btn btn-secondary",
-                onclick: move |_| { admitted.set(None); projects.restart(); }, "Refresh access"
+                onclick: move |_| {
+                    tags_res.restart();
+                    spend_res.restart();
+                    budget_res.restart();
+                    admitted.set(None);
+                    projects.restart();
+                }, "Refresh access"
             }
         };
     }
 
     rsx! {
         div {
-            onmounted: move |_| { if bulk_success.peek().is_some() { restore_project_list_focus(); } },
+            onmounted: move |_| { if *bulk_done.peek() { restore_project_list_focus(); } },
             PageHeader { title: "Projects", title_id: "project-list-heading",
                 actions: rsx! {
-                    if can_create {
+                    if can_create && mirror_read_only() {
+                        UnavailableNew { label: tr.projects_new() }
+                    } else if can_create {
                         Link { to: Route::NewProject {}, class: "btn btn-primary", "New project" }
                     }
                     if can_change_status {
@@ -844,7 +1106,7 @@ fn ProjectListContent(
                                 onclick: move |_| {
                                     if selection.is_empty() || selection.len() > 100 || bulk_locked { return; }
                                     bulk_error.set(None);
-                                    bulk_success.set(None);
+                                    bulk_done.set(false);
                                     bulk_action.set(Some(BulkProjectAction {
                                         activate: scope() == "archived",
                                         projects: selection.clone(),
@@ -864,65 +1126,44 @@ fn ProjectListContent(
                         onclick: move |_| export_open.set(true),
                         "Export"
                     }
-                    div { class: "proj-search flex items-center gap-2 py-2 px-3 bg-secondary border rounded-btn",
-                        span { class: "text-faint flex-none", aria_hidden: "true", "⌕" }
-                        input {
-                            class: "proj-search-input",
-                            r#type: "text",
-                            placeholder: "Search by project or client",
-                            aria_label: "Search by project or client",
-                            value: "{query}",
-                            oninput: move |e| { selected.write().clear(); query.set(e.value()); },
-                        }
-                    }
                 },
             }
 
-            div { class: "flex flex-wrap items-center gap-4 mb-5",
-                Menu { id: "project-scope-menu", label: "{scope_label}", trigger_class: "text-sm px-4",
-                    MenuItem {
-                        selected: scope() == "active",
-                        onclick: move |_| { selected.write().clear(); scope.set("active".to_string()); },
-                        "Active projects ({active_count})"
-                    }
-                    MenuItem {
-                        selected: scope() == "budgeted",
-                        onclick: move |_| { selected.write().clear(); scope.set("budgeted".to_string()); },
-                        "Budgeted projects ({budgeted_count})"
-                    }
-                    MenuItem {
-                        selected: scope() == "archived",
-                        onclick: move |_| { selected.write().clear(); scope.set("archived".to_string()); },
-                        "Archived projects ({archived_count})"
-                    }
-                }
-                div { class: "flex-1" }
-                if !tag_options.read().is_empty() || tag_filter().is_some() {
-                    Menu { id: "project-tag-menu", label: tag_label, trigger_class: "text-sm px-4",
-                        MenuItem { selected: tag_filter().is_none(), onclick: move |_| { selected.write().clear(); tag_filter.set(None); }, "All tags" }
-                        for (tag_id, tag_name) in tag_options() {
-                            MenuItem { key: "{tag_id}", selected: tag_filter() == Some(tag_id), disabled: !tags_ready,
-                                onclick: move |_| { selected.write().clear(); tag_filter.set(Some(tag_id)); }, "{tag_name}"
+            FilterBar {
+                filters: rsx! {
+                    Menu { id: "project-scope-menu", label: scope_label(scope_now), trigger_class: "text-sm px-4",
+                        for choice in ProjectScope::ALL {
+                            MenuItem { key: "{choice:?}", selected: scope_now == choice,
+                                onclick: move |_| apply.call(ProjectFilterEdit::Scope(choice)),
+                                {scope_label(choice)}
                             }
                         }
                     }
-                }
-                Combobox {
-                    trigger_class: "text-sm px-4",
-                    options: catalog.client_options.clone(),
-                    value: client_filter(),
-                    placeholder: "All clients",
-                    all_label: "All clients",
-                    onselect: move |v| { selected.write().clear(); client_filter.set(v); },
-                }
+                    Combobox {
+                        trigger_class: "text-sm px-4",
+                        options: catalog.client_options.clone(),
+                        value: client_filter(),
+                        placeholder: tr.projects_client_any(),
+                        all_label: tr.projects_client_any(),
+                        onselect: move |v| apply.call(ProjectFilterEdit::Client(v)),
+                    }
+                    if !tag_options.read().is_empty() || tag_filter().is_some() {
+                        Menu { id: "project-tag-menu", label: tag_label, trigger_class: "text-sm px-4",
+                            MenuItem { selected: tag_filter().is_none(), onclick: move |_| apply.call(ProjectFilterEdit::Tag(None)), {tr.projects_tag_any()} }
+                            for (tag_id, tag_name) in tag_options() {
+                                MenuItem { key: "{tag_id}", selected: tag_filter() == Some(tag_id), disabled: !tags_ready,
+                                    onclick: move |_| apply.call(ProjectFilterEdit::Tag(Some(tag_id))), "{tag_name}"
+                                }
+                            }
+                        }
+                    }
+                },
+                search: rsx! { SearchField { id: "projects-search", label: tr.projects_search_label(), query } },
             }
 
 
             if let Some(message) = action_error() {
                 div { class: "alert alert-danger", role: "alert", "Could not change project status: {message}" }
-            }
-            if let Some(message) = bulk_success() {
-                div { class: "alert alert-success", role: "status", "{message}" }
             }
             if matches!(&*spend_res.read(), Some(Err(_))) || matches!(&*budget_res.read(), Some(Err(_))) {
                     div { class: "alert alert-danger", role: "alert",
@@ -987,7 +1228,7 @@ fn ProjectListContent(
                                         "Projects hold the tasks your team tracks against. Ask a manager to create your first project."
                                     },
                                     actions: rsx! {
-                                        if can_create {
+                                        if can_create && !mirror_read_only() {
                                             Link { to: Route::NewProject {}, class: "btn btn-primary", "New project" }
                                         }
                                         if can_import {
@@ -1000,19 +1241,14 @@ fn ProjectListContent(
                             rsx! {
                                 EmptyState {
                                     icon: "briefcase",
-                                    title: "No projects match your filters",
-                                    body: "Try another search, client, tag or project status.",
+                                    title: tr.projects_none_match(),
+                                    body: tr.projects_none_match_hint(),
                                     actions: rsx! {
                                         button {
+                                            id: "projects-clear-filters",
                                             class: "btn btn-secondary",
-                                            onclick: move |_| {
-                                                selected.write().clear();
-                                                query.set(String::new());
-                                                client_filter.set(String::new());
-                                                tag_filter.set(None);
-                                                scope.set("active".to_string());
-                                            },
-                                            "Reset filters"
+                                            onclick: move |_| apply.call(ProjectFilterEdit::Clear),
+                                            {tr.action_clear_filters()}
                                         }
                                     },
                                 }
@@ -1086,6 +1322,9 @@ fn ProjectListContent(
                                                 span { class: "chip px-2 flex-none whitespace-nowrap", "{p.project_type.label()}" }
                                                 if !p.active {
                                                     span { class: "badge badge-neutral", "Inactive" }
+                                                }
+                                                if row.synced_from_harvest {
+                                                    SyncedBadge {}
                                                 }
                                               }
                                               if let Some(config) = budget_config.filter(|row| row.kind != BudgetKind::None) {
@@ -1162,12 +1401,7 @@ fn ProjectListContent(
                                                             onclick: {
                                                                 let id = p.id;
                                                                 let next_active = !p.active;
-                                                                move |_| run_action(
-                                                                    server_fns::set_project_active(id.to_string(), next_active, Some(requester)),
-                                                                    projects,
-                                                                    action_error,
-                                                                    || (),
-                                                                )
+                                                                move |_| set_row_active.call((id, next_active))
                                                             },
                                                             if p.active { "Archive" } else { "Unarchive" }
                                                         }
@@ -1309,14 +1543,21 @@ fn ProjectDetailContent(id: Uuid) -> Element {
             );
         }
     });
-    // The status a change from this view saved; only an archive offers Undo.
-    let mut status_saved = use_signal(|| None::<bool>);
-    let mut undo_failed = use_signal(|| false);
+    let toasts = use_toast();
+    // The last status change's toast, with what it says: a new change replaces
+    // it, a lost view takes it away, and a failed Undo brings it back even
+    // after a Close. Only an archive's toast offers Undo.
+    let mut status_toast = use_signal(|| None::<(ToastId, ToastSpec)>);
+    let mut drop_status_toast = move || {
+        if let Some((toast, _)) = status_toast.take() {
+            toasts.dismiss(toast);
+        }
+    };
     let mut refocus_actions = use_signal(|| false);
     // Archive, the reactivation and Undo all write the absolute status under the
     // bound requester. A failure shows where it was requested: the page, the
-    // dialog or the toast.
-    let mut write_status = move |active: bool| {
+    // dialog or the toast. Archiving passes the Undo its toast offers.
+    let mut write_status = move |active: bool, undo: Option<Callback<ToastId>>| {
         let Some(requester) = *binding.peek() else {
             return;
         };
@@ -1331,11 +1572,33 @@ fn ProjectDetailContent(id: Uuid) -> Element {
         status_busy.set(true);
         status_failed.set(false);
         status_refused.set(None);
-        undo_failed.set(false);
+        if undoing && let Some((toast, _)) = &*status_toast.peek() {
+            // The toast's spec is kept in `status_toast`, for a failure below.
+            toasts.begin(*toast);
+        }
         spawn(async move {
             match server_fns::set_project_active(id.to_string(), active, Some(requester)).await {
                 Ok(_) => {
-                    status_saved.set(Some(active));
+                    let message = if active {
+                        tr.projects_reactivated_toast()
+                    } else {
+                        tr.projects_archived_toast()
+                    };
+                    let mut spec = ToastSpec::success(message);
+                    if let Some(undo) = undo {
+                        spec = spec.with_action(tr.toast_undo(), undo);
+                    }
+                    // Undo turns its own toast into the outcome.
+                    let toast = match status_toast.take() {
+                        Some((toast, _)) if undoing => toasts.update(toast, spec.clone()),
+                        previous => {
+                            if let Some((toast, _)) = previous {
+                                toasts.dismiss(toast);
+                            }
+                            toasts.show(spec.clone())
+                        }
+                    };
+                    status_toast.set(Some((toast, spec)));
                     status_change.set(None);
                     refocus_actions.set(true);
                     // Show the persisted state under current authority.
@@ -1347,7 +1610,7 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                     code: 401 | 403, ..
                 }) => {
                     status_change.set(None);
-                    status_saved.set(None);
+                    drop_status_toast();
                     access_lost.set(true);
                 }
                 // Restoring under an archived client is refused every time, so
@@ -1357,21 +1620,29 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                     message,
                     ..
                 }) => {
-                    status_saved.set(None);
+                    drop_status_toast();
                     status_refused.set(Some((message, client_id)));
-                    // Undo's notice disappears with its focused button.
+                    // Undo's toast disappears with its focused button.
                     focus_refusal.set(undoing);
                 }
-                // A Dismiss while Undo was pending must not hide its retry.
-                Err(_) if undoing => {
-                    status_saved.set(Some(false));
-                    undo_failed.set(true);
-                }
+                // The response may be lost after the write committed, so the
+                // toast claims no outcome and keeps Undo to retry; a toast
+                // closed meanwhile comes back with it.
+                Err(_) if undoing => match status_toast.take() {
+                    Some((toast, mut spec)) => {
+                        spec.kind = ToastKind::Error;
+                        spec.message = tr.projects_undo_failed();
+                        let toast = toasts.update(toast, spec.clone());
+                        status_toast.set(Some((toast, spec)));
+                    }
+                    None => status_failed.set(true),
+                },
                 Err(_) => status_failed.set(true),
             }
             status_busy.set(false);
         });
     };
+    let undo_archive = use_callback(move |_: ToastId| write_status(true, None));
     use_effect(move || {
         if details.state()() != UseResourceState::Ready {
             return;
@@ -1379,9 +1650,20 @@ fn ProjectDetailContent(id: Uuid) -> Element {
         // A reload that loses access must not leave the previous success beside it.
         let loaded = !access_lost() && matches!(&*details.read(), Some(Ok(_)));
         if !loaded {
-            status_saved.set(None);
+            drop_status_toast();
             status_refused.set(None);
             restore_detail_focus("page-back");
+        }
+        // Undo needs the current loaded authority, not the one that archived.
+        let may_undo = matches!(&*details.peek(), Some(Ok(view)) if view.can_change_status);
+        let offers_undo = matches!(&*status_toast.peek(), Some((_, spec)) if spec.action.is_some());
+        if loaded
+            && !may_undo
+            && offers_undo
+            && let Some((toast, spec)) = status_toast.write().as_mut()
+        {
+            spec.action = None;
+            toasts.edit(*toast, |spec| spec.action = None);
         }
         if refocus_actions.take() && loaded {
             restore_detail_focus("project-detail-actions-trigger");
@@ -1399,21 +1681,9 @@ fn ProjectDetailContent(id: Uuid) -> Element {
     };
     let can_change_status = view.as_ref().is_some_and(|view| view.can_change_status);
     let loaded = view.is_some();
-    // Undo needs the current loaded authority, not the one that archived.
-    let undo_label = match (status_saved(), can_change_status, status_busy()) {
-        (Some(false), true, true) => "Updating project…",
-        (Some(false), true, false) => "Undo",
-        _ => "",
-    };
-    let (status_message, status_variant, status_icon) = match status_saved() {
-        // The response may be lost after the write committed, so claim no outcome.
-        _ if undo_failed() => ("Could not confirm restore. Retry Undo.", "danger", "!"),
-        Some(true) => ("Project reactivated.", "success", "✓"),
-        _ => ("Project archived.", "success", "✓"),
-    };
     let confirm_reactivation = use_callback(move |_| {
         if let Some(active) = status_change() {
-            write_status(active);
+            write_status(active, None);
         }
     });
     // A dialog refusal or failure ends with the dialog; only Archive and Undo
@@ -1426,7 +1696,7 @@ fn ProjectDetailContent(id: Uuid) -> Element {
 
     rsx! {
         div {
-            BackLink { to: Route::ProjectList {}, label: "Back to Projects" }
+            BackLink { to: Route::ProjectList { filter: Default::default() }, label: "Back to Projects" }
             if !ready {
                 Loading { label: "Loading project details…" }
             } else if let Some(view) = view {
@@ -1453,18 +1723,19 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                                 "{view.project.currency}"
                             }
                             if !view.active { Badge { variant: "neutral", "Archived" } }
+                            if view.synced_from_harvest { SyncedBadge {} }
                         },
                         actions: rsx! {
                             button { id: "project-detail-refresh", r#type: "button", class: "btn btn-ghost",
                                 onclick: move |_| details.restart(), "Refresh details"
                             }
-                            if view.can_edit {
+                            if view.can_edit && !view.synced_from_harvest {
                                 Link { id: "project-detail-edit", class: "btn btn-secondary", to: Route::EditProject { id, return_to: EditReturn::detail(id) },
                                     span { class: "inline-flex", aria_hidden: "true", NavIcon { name: "pencil", class: "size-4" } }
                                     "Edit project"
                                 }
                             }
-                            if view.can_change_status {
+                            if view.can_change_status && !view.synced_from_harvest {
                                 Menu { id: "project-detail-actions", label: "Actions", align_right: true,
                                     trigger_class: "text-sm py-3 px-5", disabled: status_busy(),
                                     MenuItem {
@@ -1474,11 +1745,11 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                                             move |_| {
                                                 status_failed.set(false);
                                                 status_refused.set(None);
-                                                status_saved.set(None);
+                                                drop_status_toast();
                                                 if reactivate {
                                                     status_change.set(Some(true));
                                                 } else {
-                                                    write_status(false);
+                                                    write_status(false, Some(undo_archive));
                                                 }
                                             }
                                         },
@@ -1558,15 +1829,6 @@ fn ProjectDetailContent(id: Uuid) -> Element {
                     }
                 }
             }
-            ToastContainer {
-                if status_saved().is_some() {
-                    Toast { message: "{status_message}", variant: "{status_variant}", icon: "{status_icon}", dismissible: true,
-                        ondismiss: move |_| status_saved.set(None),
-                        action_label: "{undo_label}", action_busy: status_busy(),
-                        onaction: move |_| write_status(true),
-                    }
-                }
-            }
         }
     }
 }
@@ -1618,6 +1880,7 @@ mod list_tests {
                 active: true,
             }),
             can_edit: false,
+            synced_from_harvest: false,
         }
     }
 

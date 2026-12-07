@@ -86,6 +86,13 @@ impl Problem {
     }
 }
 
+// For conversions that cannot fail, such as `TryFrom` via `From`.
+impl From<std::convert::Infallible> for Problem {
+    fn from(never: std::convert::Infallible) -> Self {
+        match never {}
+    }
+}
+
 impl From<OpError> for Problem {
     fn from(error: OpError) -> Self {
         let detail = error.detail().cloned().unwrap_or_default();
@@ -93,6 +100,7 @@ impl From<OpError> for Problem {
         let (status, code, reason_applies) = match error.kind() {
             OpError::NotFound(_) => (StatusCode::NOT_FOUND, "not_found", false),
             OpError::Forbidden(_) => (StatusCode::FORBIDDEN, "forbidden", false),
+            OpError::Unauthenticated(_) => (StatusCode::UNAUTHORIZED, "unauthorized", false),
             OpError::Conflict(_) => (StatusCode::CONFLICT, "conflict", true),
             OpError::Invalid { .. } => (StatusCode::UNPROCESSABLE_ENTITY, "invalid", true),
             OpError::Internal(_) | OpError::Detailed { .. } => return Self::internal(),

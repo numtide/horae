@@ -166,7 +166,7 @@ pub(super) fn entry_kind_text(
     match kind {
         EntryErrorKind::NegativeHours => (
             "Time entries with negative hours, skipped",
-            "Usually a correction added in Harvest instead of editing the original entry. Horae doesn't store negative time. Edit the original entry in Harvest, delete the negative one, then preview again.",
+            "A correction added in Harvest instead of editing the original entry. Horae takes each one off the entry with the same person, project, task, date and billable flag that Harvest bills the same way and at the same rate, or, among several, the one with the same notes; these had no such entry, more than one, too few hours, or different billing. Each row says which. Fix the entries in Harvest, then preview again.",
         ),
         EntryErrorKind::TimerRunning => (
             "Timers still running in Harvest",

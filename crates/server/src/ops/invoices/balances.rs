@@ -43,7 +43,9 @@ pub(super) async fn read_lines(
             FROM invoice_line_items other JOIN invoices i ON i.id = other.invoice_id
             WHERE other.fee_occurrence_id = f.id AND i.org_id = $1
               AND i.status <> 'void' AND i.id <> $2
-          ), 0)::bigint AS "other_invoiced_cents!"
+          ), 0)::bigint
+            + CASE WHEN f.period_key = 'single' THEN harvest_invoiced_cents(f.project_id) ELSE 0 END
+            AS "other_invoiced_cents!"
         FROM invoice_line_items l JOIN invoices own ON own.id = l.invoice_id
         LEFT JOIN project_fee_occurrences f ON f.id = l.fee_occurrence_id AND f.org_id = $1
         WHERE own.org_id = $1 AND l.invoice_id = $2
@@ -57,7 +59,11 @@ pub(super) async fn read_lines(
     .map_err(OpError::from)
 }
 
-pub(super) fn allocate(gross: &[i64], discount_bps: i16) -> Result<Vec<i64>, OpError> {
+pub(super) fn allocate(
+    gross: &[i64],
+    discount_bps: i16,
+    rounding: horae_core::invoice::Rounding,
+) -> Result<Vec<i64>, OpError> {
     if gross.len() > 20000 {
         return Err(OpError::conflict("Too many lines for one invoice"));
     }
@@ -65,6 +71,6 @@ pub(super) fn allocate(gross: &[i64], discount_bps: i16) -> Result<Vec<i64>, OpE
         .ok()
         .and_then(|bps| Percentage::try_from(bps).ok())
         .ok_or_else(|| OpError::bad_input("Discount must be between 0 and 100"))?;
-    horae_core::invoice::allocate_invoice_discount(gross, discount)
+    horae_core::invoice::allocate_invoice_discount(gross, discount, rounding)
         .map_err(|error| OpError::conflict(error.to_string()))
 }

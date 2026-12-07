@@ -5,11 +5,15 @@ use serde_json::json;
 
 mod api_ids;
 mod archived_clients;
+mod billing;
 mod checkpoints;
+mod corrections;
+mod fixed_fee;
 mod invoices;
 mod paging;
 pub(super) mod people;
 mod scale;
+mod shared_keys;
 mod updates;
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -123,6 +127,7 @@ async fn apply_api_data_in_session(
         currency,
         mode,
         capture_started_at,
+        (false, false),
         move |pages| {
             pages.blocking_send(streaming::Page::Catalog(catalog))?;
             for page in entries.chunks(100) {

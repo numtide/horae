@@ -130,6 +130,15 @@ pub async fn save(
         return Err(OpError::conflict(CONFIRMATION));
     }
     let changed = before != after;
+    // Saved by an administrator, even unchanged, the grants a Harvest
+    // project manager flag added are theirs: Harvest no longer takes them.
+    sqlx::query!(
+        "DELETE FROM harvest_permission_grants WHERE org_id = $1 AND user_id = $2",
+        org_id,
+        intent.user_id
+    )
+    .execute(&mut **tx)
+    .await?;
     let access_revision = if changed {
         increment(current_revision)?
     } else {

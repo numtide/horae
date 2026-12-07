@@ -10,8 +10,8 @@ use uuid::Uuid;
 
 use super::super::api_source::http::{ApiHttp, PageCursor};
 use super::super::api_source::{
-    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser, EntryWindow,
-    HarvestData, RowLookup, invoice_mark,
+    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTaskAssignment, ApiTimeEntry,
+    ApiUser, ApiUserAssignment, EntryWindow, HarvestData, RowLookup, invoice_mark,
 };
 use super::super::report::ImportReport;
 use super::super::resolve::{OrgDefaults, RunCache, preview::forget_lost_people};
@@ -36,6 +36,14 @@ pub(in crate::importers::harvest) struct Request {
     #[serde(default)]
     pub invoice_mark: Option<DateTime<Utc>>,
     pub captured_at: DateTime<Utc>,
+    /// The connected Harvest user is not an administrator (checked again on
+    /// every attempt; a resumed report keeps it once set).
+    #[serde(default)]
+    pub limited_access: bool,
+    /// The account's invoices feature was off when the run started; a
+    /// resumed attempt keeps it, whatever Harvest says by then.
+    #[serde(default)]
+    pub invoices_off: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -44,7 +52,9 @@ enum Collection {
     Clients,
     Projects,
     Tasks,
+    TaskAssignments,
     Users,
+    UserAssignments,
     Invoices,
     TimeEntries,
 }
@@ -55,7 +65,9 @@ impl Collection {
             Self::Clients => "clients",
             Self::Projects => "projects",
             Self::Tasks => "tasks",
+            Self::TaskAssignments => "task_assignments",
             Self::Users => "users",
+            Self::UserAssignments => "user_assignments",
             Self::Invoices => "invoices",
             Self::TimeEntries => "time_entries",
         }
@@ -65,8 +77,10 @@ impl Collection {
         match self {
             Self::Clients => Some(Self::Projects),
             Self::Projects => Some(Self::Tasks),
-            Self::Tasks => Some(Self::Users),
-            Self::Users => Some(Self::Invoices),
+            Self::Tasks => Some(Self::TaskAssignments),
+            Self::TaskAssignments => Some(Self::Users),
+            Self::Users => Some(Self::UserAssignments),
+            Self::UserAssignments => Some(Self::Invoices),
             Self::Invoices => Some(Self::TimeEntries),
             Self::TimeEntries => None,
         }
@@ -116,7 +130,9 @@ impl Checkpoint {
         self.catalog.clients.len()
             + self.catalog.projects.len()
             + self.catalog.tasks.len()
+            + self.catalog.task_assignments.len()
             + self.catalog.users.len()
+            + self.catalog.user_assignments.len()
             + self.catalog.invoices.len()
     }
 
@@ -165,7 +181,9 @@ enum Rows {
     Clients(Vec<ApiClient>),
     Projects(Vec<ApiProject>),
     Tasks(Vec<ApiTask>),
+    TaskAssignments(Vec<ApiTaskAssignment>),
     Users(Vec<ApiUser>),
+    UserAssignments(Vec<ApiUserAssignment>),
     Invoices(Vec<ApiInvoice>),
     Entries(Vec<ApiTimeEntry>),
 }
@@ -184,6 +202,7 @@ pub(in crate::importers::harvest) async fn run(
     http: ApiHttp,
     lease: &JobLease,
 ) -> anyhow::Result<ImportReport> {
+    let limited_access = request.limited_access;
     let loaded = async {
         lease.check_organization(org_id)?;
         if let Some(saved) = lease.load_checkpoint(&mut connection).await? {
@@ -234,13 +253,19 @@ pub(in crate::importers::harvest) async fn run(
         }
     }
     .await;
-    let checkpoint = match loaded {
+    let mut checkpoint = match loaded {
         Ok(checkpoint) => checkpoint,
         Err(error) => {
             super::super::release_import(connection).await?;
             return Err(error);
         }
     };
+    checkpoint.report.limited_access |= limited_access;
+    // The attempt that started the run decides: its catalog, cursor and
+    // invoice pages all follow that one read of the feature.
+    let invoices_off = checkpoint.request.invoices_off;
+    checkpoint.report.invoices_off = invoices_off;
+    checkpoint.cache.invoices_off = invoices_off;
     let download = checkpoint.download.clone();
     let account = checkpoint.request.account_id.clone();
     let voided = match super::super::invoices::voided_versions(&mut connection, org_id).await {
@@ -261,7 +286,17 @@ pub(in crate::importers::harvest) async fn run(
         connection,
         org_id,
         Settings::Durable(Box::new(checkpoint)),
-        move |pages| fetch(http, &access, &account, window, download, pages),
+        move |pages| {
+            fetch(
+                http,
+                &access,
+                &account,
+                window,
+                download,
+                invoices_off,
+                pages,
+            )
+        },
         Some(lease),
     )
     .await
@@ -273,6 +308,7 @@ fn fetch(
     account: &str,
     mut window: EntryWindow,
     mut download: Download,
+    invoices_off: bool,
     pages: &mpsc::Sender<Page>,
 ) -> anyhow::Result<()> {
     loop {
@@ -298,6 +334,13 @@ fn fetch(
                 pages,
                 Rows::Tasks,
             )?,
+            Collection::TaskAssignments => fetch_pages(
+                &mut http,
+                (access, account),
+                &mut download,
+                pages,
+                Rows::TaskAssignments,
+            )?,
             Collection::Users => fetch_pages(
                 &mut http,
                 (access, account),
@@ -305,12 +348,19 @@ fn fetch(
                 pages,
                 Rows::Users,
             )?,
+            Collection::UserAssignments => fetch_pages(
+                &mut http,
+                (access, account),
+                &mut download,
+                pages,
+                Rows::UserAssignments,
+            )?,
+            Collection::Invoices if invoices_off => {}
             Collection::Invoices => {
                 fetch_pages(&mut http, (access, account), &mut download, pages, |page| {
                     window.see(&page);
                     Rows::Invoices(page)
-                })
-                .map_err(super::super::ApiImportError::on_invoices)?
+                })?
             }
             Collection::TimeEntries => fetch_pages(
                 &mut http,
@@ -367,6 +417,7 @@ fn fetch_pages<T: DeserializeOwned>(
                 .context("Harvest import cancelled")
         },
     )
+    .map_err(super::super::ApiImportError::reading(collection.name()))
 }
 
 pub(super) async fn apply(
@@ -383,8 +434,17 @@ pub(super) async fn apply(
                     Rows::Clients(rows) => checkpoint.catalog.clients.extend(rows),
                     Rows::Projects(rows) => checkpoint.catalog.projects.extend(rows),
                     Rows::Tasks(rows) => checkpoint.catalog.tasks.extend(rows),
+                    Rows::TaskAssignments(rows) => checkpoint.catalog.task_assignments.extend(rows),
                     Rows::Users(rows) => checkpoint.catalog.users.extend(rows),
-                    Rows::Invoices(rows) => checkpoint.catalog.invoices.extend(rows),
+                    Rows::UserAssignments(rows) => checkpoint.catalog.user_assignments.extend(rows),
+                    Rows::Invoices(rows) => {
+                        checkpoint.catalog.invoices.extend(rows);
+                        // The last page's count is the one that stands.
+                        checkpoint.catalog.invoices_short = super::short_listing(
+                            checkpoint.catalog.invoices.len(),
+                            batch.next.page.total(),
+                        );
+                    }
                     Rows::Entries(_) => bail!("API entries preceded catalog completion"),
                 }
                 checkpoint.download = batch.next;
@@ -486,6 +546,20 @@ pub(super) async fn apply(
                     ApiSource::new(&lookup, &entries),
                 )
                 .await?;
+                // A preview rolls each page back, so a later page has no
+                // original to offer: report the page's leftovers with it.
+                if checkpoint.preview.is_some() {
+                    super::super::finish_corrections(
+                        &mut simulation,
+                        &mut checkpoint.cache,
+                        &mut checkpoint.report,
+                        OrgDefaults {
+                            org_id,
+                            default_currency: &checkpoint.request.currency,
+                        },
+                    )
+                    .await;
+                }
                 checkpoint.download = batch.next;
                 finish_simulation(
                     &mut checkpoint.preview,
@@ -509,6 +583,16 @@ pub(super) async fn apply(
         }
     }
     let mut tx = begin_transaction(connection, org_id).await?;
+    super::super::finish_corrections(
+        &mut tx,
+        &mut checkpoint.cache,
+        &mut checkpoint.report,
+        OrgDefaults {
+            org_id,
+            default_currency: &checkpoint.request.currency,
+        },
+    )
+    .await;
     super::advance_watermarks(
         &mut tx,
         org_id,

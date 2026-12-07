@@ -10,7 +10,7 @@ use crate::components::{
     page_header::PageHeader,
     screen_state::{EmptyState, LoadError, Loading},
     table::NameCell,
-    toast::{Toast, ToastContainer},
+    toast::{ToastId, ToastSpec, use_toast},
 };
 use crate::models::client::ClientDetailView;
 use crate::route::Route;
@@ -29,34 +29,56 @@ pub fn ClientDetail(id: Uuid) -> Element {
 fn ClientDetailContent(id: Uuid) -> Element {
     let tr = crate::i18n::use_tr();
     let mut show_editor = use_signal(|| false);
-    let mut archiving = use_signal(|| None::<super::status::ArchiveTarget>);
-    let archive_pending = use_signal(|| None::<Uuid>);
+    let mut archive_pending = use_signal(|| false);
     let binding = use_signal(|| None::<super::Binding>);
     let mut details = use_resource(move || async move {
-        // An editor or idle confirmation opened under the previous authority must
-        // not survive a refresh; an archive in flight waits for the settled result.
+        // An editor opened under the previous authority must not survive a refresh.
         show_editor.set(false);
-        if archive_pending.peek().is_none() {
-            archiving.set(None);
-        }
         let view = server_fns::client_detail_view(id.to_string(), *binding.peek()).await?;
         super::bind(binding, view.requester)?;
         Ok::<_, ServerFnError>(view)
     });
     let retry = use_callback(move |_| details.restart());
+    // The sections' reads need only the client id, so they start beside the
+    // view instead of after it. Invoices start at once when the session holds
+    // the grant, and otherwise once the view grants them; the view decides
+    // whether they show.
+    let session = crate::components::session::use_session();
+    let session_reads_invoices = use_hook(|| session.reads_invoices());
+    let mut projects =
+        use_resource(
+            move || async move { server_fns::list_projects(Some(id.to_string()), true).await },
+        );
+    let mut spend = use_resource(|| async { server_fns::list_project_spend(None).await });
+    let wants_invoices = use_memo(move || {
+        session_reads_invoices
+            || matches!(&*details.read(), Some(Ok(view)) if view.can_read_invoices)
+    });
+    let mut invoices = use_resource(move || async move {
+        if !wants_invoices() {
+            return None;
+        }
+        Some(server_fns::list_client_invoices(id.to_string()).await)
+    });
+    // After a change to the client, its view and sections read again.
+    let reload = use_callback(move |()| {
+        details.restart();
+        projects.restart();
+        spend.restart();
+        invoices.restart();
+    });
     // The header control to refocus once a save or status change has reloaded.
     let mut refocus = use_signal(|| None::<&'static str>);
-    let mut saved = use_signal(|| None::<String>);
+    let toasts = use_toast();
     use_effect(move || {
         if details.state()() != UseResourceState::Ready {
             return;
         }
         let managed = matches!(&*details.peek(), Some(Ok(view)) if view.can_manage);
-        // A notice or confirmation names a client of the bound account; a failed,
-        // denied or rebound reload must not keep it, even while it is pending.
+        // Undo needs the authority to manage the client; a failed, denied or
+        // rebound reload takes it off the toasts this page raised.
         if !managed {
-            saved.set(None);
-            archiving.set(None);
+            toasts.drop_actions();
         }
         // One-shot: a failed, denied or rebound reload consumes it without focusing.
         if let Some(opener) = refocus.take()
@@ -66,37 +88,69 @@ fn ClientDetailContent(id: Uuid) -> Element {
         }
     });
     let mut restoring = use_signal(|| false);
-    let mut status_error = use_signal(|| None::<String>);
-    // The loaded client's name, for the archive dialog and the restore toast.
+    let mut status_error = use_signal(|| None::<super::status::StatusError>);
+    // The loaded client's name, for the toasts.
     let name = move || match &*details.peek() {
         Some(Ok(view)) => view.details.client.name.clone(),
         _ => String::new(),
     };
     let open_editor = use_callback(move |_: MouseEvent| show_editor.set(true));
-    // One archive request at a time, even after its confirmation was closed by
-    // a failed reload.
-    let ask_archive = use_callback(move |_: MouseEvent| {
-        if archive_pending.peek().is_none() {
-            archiving.set(Some(super::status::ArchiveTarget { id, name: name() }));
-        }
-    });
-    let restore = use_callback(move |_: MouseEvent| {
-        if restoring() {
+    // Restores the client from the menu, or from the Undo of the toast that
+    // confirmed its archive, which then confirms the restore instead.
+    let mut restore_from = move |toast: Option<ToastId>| {
+        if *restoring.peek() {
             return;
         }
         restoring.set(true);
+        let before = toast.and_then(|toast| toasts.begin(toast));
         let name = name();
         spawn(async move {
             let result = server_fns::set_client_active(id.to_string(), true).await;
             restoring.set(false);
+            match (result, toast) {
+                (Ok(_), toast) => {
+                    status_error.set(None);
+                    let done = ToastSpec::success(tr.clients_restored_toast(&name));
+                    match toast {
+                        Some(toast) => toasts.update(toast, done),
+                        None => toasts.show(done),
+                    };
+                    refocus.set(Some(ACTIONS_TRIGGER));
+                    reload.call(());
+                }
+                (Err(error), Some(toast)) => {
+                    toasts.fail(toast, before, tr.toast_undo_failed(error.to_string()));
+                }
+                (Err(error), None) => {
+                    status_error.set(Some(super::status::StatusError::new(id, error)));
+                }
+            }
+        });
+    };
+    let restore = use_callback(move |_: MouseEvent| restore_from(None));
+    let undo_archive = use_callback(move |toast: ToastId| restore_from(Some(toast)));
+    // Archiving one client carries no other record, so it applies at once and
+    // its toast offers Undo. One archive request at a time.
+    let archive = use_callback(move |_: MouseEvent| {
+        if *archive_pending.peek() {
+            return;
+        }
+        archive_pending.set(true);
+        status_error.set(None);
+        let name = name();
+        spawn(async move {
+            let result = server_fns::set_client_active(id.to_string(), false).await;
+            archive_pending.set(false);
             match result {
                 Ok(_) => {
-                    status_error.set(None);
-                    saved.set(Some(tr.clients_restored_toast(&name)));
+                    toasts.show(
+                        ToastSpec::success(tr.clients_archived_toast(&name))
+                            .with_action(tr.toast_undo(), undo_archive),
+                    );
                     refocus.set(Some(ACTIONS_TRIGGER));
-                    details.restart();
+                    reload.call(());
                 }
-                Err(error) => status_error.set(Some(error.to_string())),
+                Err(error) => status_error.set(Some(super::status::StatusError::new(id, error))),
             }
         });
     });
@@ -105,11 +159,13 @@ fn ClientDetailContent(id: Uuid) -> Element {
     // Billing visibility is a separate grant and never implies management.
     // A reloading resource keeps its previous value, so require a settled one.
     let can_manage = ready && matches!(&*data, Some(Ok(view)) if view.can_manage);
+    let synced = matches!(&*data, Some(Ok(view)) if view.synced_from_harvest);
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let can_read_invoices = ready && matches!(&*data, Some(Ok(view)) if view.can_read_invoices);
 
     rsx! {
         div { class: "client-detail min-w-0",
-            BackLink { to: Route::ClientList {}, label: "Back to Clients" }
+            BackLink { to: Route::ClientList { filter: Default::default() }, label: "Back to Clients" }
             if !ready && !matches!(&*data, Some(Err(_))) {
                 Loading { label: "Loading client…" }
             } else if let Some(Err(error)) = &*data {
@@ -124,18 +180,20 @@ fn ClientDetailContent(id: Uuid) -> Element {
                                 "{detail.client.currency.trim()}"
                             }
                             if !detail.client.active { Badge { variant: "neutral", "Archived" } }
+                            if synced { crate::components::synced::SyncedBadge {} }
                         },
                         actions: can_manage.then(|| rsx! {
-                            if detail.client.active {
+                            if detail.client.active && !mirror_read_only() {
                                 Link { to: Route::NewInvoiceForClient { client: id.to_string() }, class: "btn btn-primary", "New invoice" }
                                 Link { to: Route::NewProjectForClient { client: id.to_string() }, class: "btn btn-secondary", "New project" }
                             }
+                            if !synced {
                             Menu { id: "client-actions", align_right: true, trigger_class: "text-sm py-3 px-5",
                                 label: if restoring() { tr.clients_restoring() } else { tr.action_menu() }, busy: restoring(),
                                 MenuItem { id: "client-edit", onclick: open_editor, {tr.clients_edit()} }
                                 MenuDivider {}
                                 if detail.client.active {
-                                    MenuItem { id: "client-status", disabled: archive_pending().is_some(), onclick: ask_archive,
+                                    MenuItem { id: "client-status", disabled: archive_pending(), onclick: archive,
                                         {tr.clients_archive()}
                                     }
                                 } else {
@@ -144,14 +202,15 @@ fn ClientDetailContent(id: Uuid) -> Element {
                                     }
                                 }
                             }
+                            }
                         }),
                     }
                 }
-                if let Some(message) = status_error() {
-                    div { class: "alert alert-danger mb-4", role: "alert", "Could not change client status: {message}" }
+                if let Some(error) = status_error() {
+                    super::status::StatusAlert { error }
                 }
                 div { class: "client-detail-grid grid gap-4 items-start",
-                    ClientProjects { client_id: id }
+                    ClientProjects { client_id: id, projects, spend }
                     div { class: "flex flex-col gap-4 min-w-0",
                         Card { title: "Billing", id: "client-billing-title", class: "min-w-0",
                             p { class: "text-sm wrap-anywhere m-0 mb-4",
@@ -176,43 +235,30 @@ fn ClientDetailContent(id: Uuid) -> Element {
                                 }
                             }
                         }
-                        if can_read_invoices { ClientInvoices { client_id: id } }
+                        if can_read_invoices { ClientInvoices { invoices } }
                     }
                 }
             }
             super::form::ClientEditor { open: show_editor() && can_manage, client_id: Some(id), focus_fallback: "page-back",
                 on_dismiss: move |_| show_editor.set(false),
                 on_saved: move |_| {
+                    toasts.success(tr.clients_saved_toast());
                     refocus.set(Some(ACTIONS_TRIGGER));
                     show_editor.set(false);
-                    details.restart();
+                    reload.call(());
                 },
-            }
-            super::status::ArchiveDialog { target: archiving, pending: archive_pending, focus_fallback: "page-back",
-                on_archived: move |client: super::status::ArchiveTarget| {
-                    status_error.set(None);
-                    saved.set(Some(tr.clients_archived_toast(&client.name)));
-                    refocus.set(Some(ACTIONS_TRIGGER));
-                    details.restart();
-                },
-            }
-            ToastContainer {
-                // Only beside the settled, bound client it describes.
-                if let (true, Some(message)) = (can_manage, saved()) {
-                    Toast { message, variant: "success", dismissible: true, ondismiss: move |_| saved.set(None) }
-                }
             }
         }
     }
 }
 
 #[component]
-fn ClientProjects(client_id: Uuid) -> Element {
-    let mut projects = use_resource(move || async move {
-        server_fns::list_projects(Some(client_id.to_string()), true).await
-    });
+fn ClientProjects(
+    client_id: Uuid,
+    mut projects: Resource<Result<Vec<crate::models::Project>, ServerFnError>>,
+    mut spend: Resource<Result<Vec<crate::models::ProjectSpend>, ServerFnError>>,
+) -> Element {
     let retry = use_callback(move |_| projects.restart());
-    let mut spend = use_resource(|| async { server_fns::list_project_spend(None).await });
     let ready = projects.state()() == UseResourceState::Ready;
     let spend_ready = spend.state()() == UseResourceState::Ready;
     let data = projects.read();
@@ -292,18 +338,19 @@ fn ClientProjects(client_id: Uuid) -> Element {
 }
 
 #[component]
-fn ClientInvoices(client_id: Uuid) -> Element {
-    let mut invoices = use_resource(move || async move {
-        server_fns::list_client_invoices(client_id.to_string()).await
-    });
+fn ClientInvoices(
+    mut invoices: Resource<Option<Result<Vec<crate::models::Invoice>, ServerFnError>>>,
+) -> Element {
     let retry = use_callback(move |_| invoices.restart());
-    let ready = invoices.state()() == UseResourceState::Ready;
-    let data = invoices.read();
+    // `Some(None)`: not started yet, because the grant was still unknown.
+    let read = invoices.read();
+    let data = read.as_ref().and_then(Option::as_ref);
+    let ready = invoices.state()() == UseResourceState::Ready && data.is_some();
     rsx! {
         Card { title: "Invoices", id: "client-invoices-title", focusable: true, class: "min-w-0",
-            if !ready && !matches!(&*data, Some(Err(_))) {
+            if !ready && !matches!(data, Some(Err(_))) {
                 Loading { label: "Loading invoices…" }
-            } else if let Some(Ok(rows)) = &*data {
+            } else if let Some(Ok(rows)) = data {
                 if rows.is_empty() {
                     EmptyState { icon: "invoices", title: "No invoices yet", inset: true,
                         body: "Invoices generated for this client appear here.",
@@ -319,7 +366,7 @@ fn ClientInvoices(client_id: Uuid) -> Element {
                         }
                     }
                 }
-            } else if let Some(Err(error)) = &*data {
+            } else if let Some(Err(error)) = data {
                 LoadError { error: error.clone(), what: "invoices", retry, pending: !ready, inset: true,
                     focus_on_recovery: "client-invoices-title",
                 }

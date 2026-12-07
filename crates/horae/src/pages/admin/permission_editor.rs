@@ -11,6 +11,7 @@ use crate::components::modal::{
 };
 use crate::components::permission_description::permission_description;
 use crate::components::screen_state::Loading;
+use crate::components::select_field::SelectField;
 use crate::models::permission_editor::{
     PermissionRequester, ProfileAction, ProfilePreview, ProfileSource,
 };
@@ -40,6 +41,19 @@ const FORBIDDEN: u16 = 403;
 const NOT_FOUND: u16 = 404;
 const CONFLICT: u16 = 409;
 const PROFILE_FIELD: &str = "person-permissions-profile";
+
+/// A built-in profile's value in the profile picker; it is part of an
+/// option's id, so it has no spaces.
+fn profile_key(profile: BuiltInProfile) -> &'static str {
+    match profile {
+        BuiltInProfile::Member => "member",
+        BuiltInProfile::ProjectManager => "project_manager",
+        BuiltInProfile::PeopleAdmin => "people_admin",
+        BuiltInProfile::Accounting => "accounting",
+        BuiltInProfile::ExecutiveManager => "executive_manager",
+        BuiltInProfile::Administrator => "administrator",
+    }
+}
 const REVIEW_BUTTON: &str = "permission-review";
 const SAVE_BUTTON: &str = "permission-save";
 const CREATE_TEMPLATE_BUTTON: &str = "permission-template-create";
@@ -78,14 +92,21 @@ pub(crate) fn PermissionEditorDialog(
         *was_open = open;
         *count
     });
-    // The identity keys this tab's recovery storage, so it is checked on mount,
-    // whenever a person is opened (another tab may have switched the user) and on
-    // reload. Closing re-reads only the storage, which a save in this dialog may
-    // have written (a rejected save stays recoverable). Each answer carries the
-    // open it was fetched for, so the storage is never read with an older one.
+    // The identity keys this tab's recovery storage. Until a person is opened,
+    // the session's identity finds a retained request: recovering it sends that
+    // identity as the pin, so a user switched in another tab is refused. Each
+    // open and each reload after one asks the server (another tab may have
+    // switched the user). Closing re-reads only the storage, which a save in
+    // this dialog may have written (a rejected save stays recoverable). Each
+    // answer carries the open it was fetched for, so the storage is never read
+    // with an older one.
+    let session = crate::components::session::use_session();
     let mut identity = use_resource(move || {
         let opened = opened();
         async move {
+            if opened == 0 {
+                return (opened, Ok(session.requester()));
+            }
             let user = server_fns::get_me().await.map_err(|error| {
                 if matches!(
                     error,
@@ -139,6 +160,8 @@ pub(crate) fn PermissionEditorDialog(
             None => Ok(None),
         }
     });
+    let open = use_memo(move || person().is_some());
+    let (mut subjects, subject_cursors) = subjects::use_subject_pages(open);
     // A successful reload can return unchanged revisions but must discard local state.
     let mut generation = use_signal(Uuid::now_v7);
     let reload = use_callback(move |_: ()| {
@@ -146,6 +169,7 @@ pub(crate) fn PermissionEditorDialog(
             dirty.set(false);
             generation.set(Uuid::now_v7());
             editor.restart();
+            subjects.restart();
             identity.restart();
             recovery.restart();
         }
@@ -235,6 +259,7 @@ pub(crate) fn PermissionEditorDialog(
                                         confirming_discard: confirming_discard(),
                                         on_person_selected: move |choice| change_person.call(Some(choice)),
                                         on_reload: reload,
+                                        subjects, subject_cursors,
                                         on_saved: move |changed| {
                                             locked.set(false);
                                             person.set(None);
@@ -275,7 +300,10 @@ fn PermissionForm(
     on_person_selected: EventHandler<(Uuid, PermissionRequester)>,
     on_reload: EventHandler<()>,
     on_saved: EventHandler<bool>,
+    subjects: subjects::SubjectPages,
+    subject_cursors: Signal<Vec<Option<Uuid>>>,
 ) -> Element {
+    let tr = crate::i18n::use_tr();
     let mut state = use_signal(|| initial);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -286,6 +314,26 @@ fn PermissionForm(
     let template_dirty = use_signal(|| false);
     use_effect(move || {
         dirty.set(state.read().has_changes() || (template_intent().is_some() && template_dirty()))
+    });
+    let pick_profile = use_callback(move |value: String| {
+        if busy() || state.peek().request.is_some() || reload_required() || unavailable() {
+            return;
+        }
+        let result = if value == "current" {
+            let restored = DraftState::new(state.peek().editor.clone());
+            restored.map(|restored| state.set(restored))
+        } else if let Some(profile) = BuiltInProfile::ALL
+            .iter()
+            .find(|p| profile_key(**p) == value)
+            .copied()
+        {
+            state.write().choose_builtin(profile)
+        } else if let Ok(id) = value.parse::<Uuid>() {
+            state.write().choose_template(id)
+        } else {
+            Err("This profile is unavailable. Reload to try again.".into())
+        };
+        error.set(result.err());
     });
     let reload = use_callback(move |()| {
         if !busy() {
@@ -381,7 +429,7 @@ fn PermissionForm(
     let administrator = snapshot.administrator();
     let selection_key = match snapshot.action {
         ProfileAction::Edit => "current".to_owned(),
-        ProfileAction::BuiltIn { profile } => profile_label(profile).to_owned(),
+        ProfileAction::BuiltIn { profile } => profile_key(profile).to_owned(),
         ProfileAction::Template { id, .. } => id.to_string(),
     };
     let (primary, secondary) = if reload_required() || unavailable() {
@@ -437,6 +485,7 @@ fn PermissionForm(
                 requester: snapshot.editor.requester, selected: snapshot.editor.user_id,
                 disabled: frozen || confirming_discard,
                 on_selected: on_person_selected,
+                page: subjects, cursors: subject_cursors,
             }
             h3 { class: "text-xl mb-2", "{snapshot.editor.name}" }
             p { class: "text-sm text-secondary mb-4", "Saved configuration: {source_label(&snapshot)}" }
@@ -447,31 +496,14 @@ fn PermissionForm(
             if !snapshot.editor.active {
                 p { class: "text-sm text-secondary mb-4", "This person is inactive. Saving permissions will not activate their account." }
             }
-            FormGroup { label: "Profile", id: "person-permissions-profile",
-                select { id: PROFILE_FIELD, class: "form-select",
-                    value: selection_key, disabled: frozen,
-                    onchange: move |event| {
-                        if busy() || state.peek().request.is_some() || reload_required() || unavailable() { return; }
-                        let value = event.value();
-                        let result = if value == "current" {
-                            let restored = DraftState::new(state.peek().editor.clone());
-                            restored.map(|restored| state.set(restored))
-                        } else if let Some(profile) = BuiltInProfile::ALL.iter().find(|p| profile_label(**p) == value).copied() {
-                            state.write().choose_builtin(profile)
-                        } else if let Ok(id) = value.parse::<Uuid>() {
-                            state.write().choose_template(id)
-                        } else {
-                            Err("This profile is unavailable. Reload to try again.".into())
-                        };
-                        error.set(result.err());
-                    },
-                    option { value: "current", "Current configuration" }
-                    for profile in BuiltInProfile::ALL.iter().copied() {
-                        option { value: profile_label(profile), "{profile_label(profile)}" }
-                    }
-                    for template in &snapshot.editor.templates {
-                        option { value: "{template.id}", "{template.name} (custom profile)" }
-                    }
+            FormGroup { label: tr.permissions_profile_label(), id: PROFILE_FIELD,
+                SelectField { id: PROFILE_FIELD, label: tr.permissions_profile_label(),
+                    selected: selection_key, disabled: frozen,
+                    options: std::iter::once(("current".to_string(), tr.permissions_profile_current()))
+                        .chain(BuiltInProfile::ALL.iter().map(|profile| (profile_key(*profile).to_string(), profile_label(*profile).to_string())))
+                        .chain(snapshot.editor.templates.iter().map(|template| (template.id.to_string(), tr.permissions_profile_custom(&template.name))))
+                        .collect(),
+                    onselect: pick_profile,
                 }
             }
             if !matches!(snapshot.action, ProfileAction::Edit) {

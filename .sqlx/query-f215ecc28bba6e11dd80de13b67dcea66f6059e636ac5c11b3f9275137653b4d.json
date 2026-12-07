@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_import_map\n              SET harvest_seen = jsonb_set(harvest_seen, ARRAY[$4::text], $5)\n            WHERE org_id = $1 AND harvest_entity_type = $2::harvest_entity_type\n              AND horae_id = $3 AND harvest_seen -> $4::text IS DISTINCT FROM $5",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "harvest_entity_type",
+            "kind": {
+              "Enum": [
+                "client",
+                "project",
+                "task",
+                "time_entry",
+                "person",
+                "invoice",
+                "task_assignment",
+                "user_assignment"
+              ]
+            }
+          }
+        },
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f215ecc28bba6e11dd80de13b67dcea66f6059e636ac5c11b3f9275137653b4d"
+}

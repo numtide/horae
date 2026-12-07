@@ -34,7 +34,7 @@ answer checked against the document by `v1::testing::send`); the OpenAPI snapsho
 
 | Principle | Check | Result |
 | --- | --- | --- |
-| I. Exactness | Amounts are the stored integers in hundredths with the invoice's currency; imported lines' decimal quantities are left out | Pass |
+| I. Exactness | Amounts are the stored integers, served through `Money` in the ISO 4217 minor unit of the invoice's currency, and an inexact one is a 500, never rounded; imported lines' decimal quantities are left out | Pass |
 | II. Domain purity | No rule added; `is_overdue` stays in `horae-core` | Pass |
 | III. Single datastore | One PostgreSQL migration, a column, a trigger and an index | Pass |
 | IV. Shared operations | Reads only, through `ops::invoices` with the web app's grants; no write | Pass |

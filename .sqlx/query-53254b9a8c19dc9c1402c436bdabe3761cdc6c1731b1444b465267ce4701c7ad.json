@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE project_tasks SET rate_cents = 12000\n          WHERE project_id = (SELECT project_id FROM time_entries WHERE id = $1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "53254b9a8c19dc9c1402c436bdabe3761cdc6c1731b1444b465267ce4701c7ad"
+}

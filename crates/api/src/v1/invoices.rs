@@ -80,9 +80,7 @@ pub async fn list(
     let mut read = ops::begin_read_snapshot(&state.pool, caller, SnapshotLimits::LockWait).await?;
     let result = reads::page(&mut read.tx, &read.actor, &page).await;
     let rows = read.finish(result).await?;
-    Ok(catalogue::page(&walk, rows, position, |record| {
-        record.item.invoice.id
-    }))
+    catalogue::page(&walk, rows, position, |record| record.item.invoice.id)
 }
 
 /// One invoice with its lines.
@@ -105,7 +103,7 @@ pub async fn get(
 ) -> Result<Json<InvoiceDetail>, Problem> {
     let mut read = ops::begin_read_snapshot(&state.pool, caller, SnapshotLimits::LockWait).await?;
     let result = reads::get(&mut read.tx, &read.actor, id).await;
-    Ok(Json(read.finish(result).await?.into()))
+    Ok(Json(read.finish(result).await?.try_into()?))
 }
 
 /// The invoice as the PDF the web app downloads, byte for byte the same for

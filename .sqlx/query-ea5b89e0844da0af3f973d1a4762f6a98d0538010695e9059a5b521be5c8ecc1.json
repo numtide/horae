@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project_tasks (project_id, task_id, billable, rate_cents)\n           SELECT p.id, t.id, t.billable_default AND p.project_type <> 'non_billable',\n                  CASE WHEN s.rate_mode = 'task' AND p.project_type = 'time_and_materials'\n                       THEN t.default_rate_cents END\n           FROM projects p\n           JOIN tasks t ON t.id = $2 AND t.org_id = p.org_id\n           LEFT JOIN project_settings s ON s.project_id = p.id AND s.org_id = p.org_id\n           WHERE p.org_id = $1 AND p.active\n           ON CONFLICT (project_id, task_id) DO UPDATE SET active = true\n             WHERE NOT project_tasks.active\n           RETURNING project_id, (xmax = 0) AS \"inserted!\",\n                     EXISTS(SELECT 1 FROM project_settings s\n                            WHERE s.project_id = project_tasks.project_id) AS \"configured!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "project_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "inserted!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "configured!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "ea5b89e0844da0af3f973d1a4762f6a98d0538010695e9059a5b521be5c8ecc1"
+}

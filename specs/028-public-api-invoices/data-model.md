@@ -36,7 +36,7 @@
 | `issued_on`, `due_on` | date | |
 | `overdue` | bool | sent, unpaid, past due on the organization's today |
 | `currency` | string | ISO 4217 |
-| `subtotal`, `discount`, `tax`, `second_tax`, `total` | Money | hundredths |
+| `subtotal`, `discount`, `tax`, `second_tax`, `total` | Money | ISO 4217 minor units |
 | `second_tax_name` | string | null | |
 | `po_number` | string | empty when unset |
 | `notes` | string | null | |
@@ -45,5 +45,5 @@
 `InvoiceDetail`: every field of `Invoice`, and `lines: InvoiceLine[]` in the invoice's order.
 
 `InvoiceLine`: `description`, `time_entry_id` (uuid | null), `minutes` (int | null),
-`hourly_rate` (Money | null), `amount` (Money). Fees and imported lines have `null` time entry,
+`hourly_rate` (Rate | null), `amount` (Money). Fees and imported lines have `null` time entry,
 minutes and rate.

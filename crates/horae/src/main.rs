@@ -10,8 +10,7 @@ mod cli;
 pub(crate) use horae_server::testing;
 #[cfg(feature = "server")]
 pub(crate) use horae_server::{
-    auth, config, db, importers, init, jobs, notifications, ops, plugin, scheduler, seed, state,
-    timezone,
+    auth, config, db, importers, init, jobs, notifications, ops, plugin, seed, state, timezone,
 };
 
 mod app;
@@ -44,14 +43,28 @@ fn main() -> anyhow::Result<()> {
     };
     let remote = cli.remote.clone();
     let command = cli.command();
-    if matches!(&command, Commands::Import { .. } | Commands::Jobs { .. }) {
+    if matches!(
+        &command,
+        Commands::Import { .. }
+            | Commands::Jobs { .. }
+            | Commands::Mirror { .. }
+            | Commands::Parity { .. }
+    ) {
         let code = cli::imports::run(&command, &remote);
         std::process::exit(i32::from(code));
     }
     let cfg = AppConfig::from_env()?;
+    // Harvest owns what its mirror brought in while the mirror is on; the
+    // operations ask through `ops::upstream`.
+    ops::upstream::register(std::sync::Arc::new(
+        importers::harvest::mirror::HarvestMirror,
+    ));
 
     match command {
-        Commands::Import { .. } | Commands::Jobs { .. } => {
+        Commands::Import { .. }
+        | Commands::Jobs { .. }
+        | Commands::Mirror { .. }
+        | Commands::Parity { .. } => {
             anyhow::bail!("Remote command was not dispatched");
         }
         Commands::Init {
@@ -279,6 +292,7 @@ fn main() -> anyhow::Result<()> {
                         .with_oidc(cfg.oidc.clone())
                         .with_harvest(cfg.harvest.clone())
                         .with_harvest_api(cfg.harvest_api)
+                        .with_harvest_mirror(cfg.harvest_mirror)
                         .with_job_policy(cfg.job_policy)
                         .with_mail(cfg.mail.clone())
                         .with_oauth(cfg.oauth)
@@ -289,8 +303,9 @@ fn main() -> anyhow::Result<()> {
                 let v1 = horae_api::v1::V1State::new(pool.clone(), &cfg.api)
                     .with_app(state::global_state().await);
 
-                // Start the background poller for forgotten timers (US3).
-                scheduler::spawn(state::global_state().await);
+                // Every organization's sweeps (forgotten timers, budget alerts,
+                // OAuth cleanup), which the scheduler then enqueues.
+                jobs::ensure_all_schedules(&pool).await?;
 
                 // Session middleware (Postgres-backed, idempotent migrate).
                 let session_layer =
@@ -338,27 +353,37 @@ fn main() -> anyhow::Result<()> {
                 let worker = jobs::spawn(state::global_state().await);
                 let outbox = jobs::outbox::spawn(state::global_state().await);
                 let mail = notifications::spawn(state::global_state().await);
+                let sweeps = jobs::spawn_sweeps(state::global_state().await);
+                let scheduler = jobs::spawn_scheduler(state::global_state().await);
                 let stop_worker = worker.stop_sender();
+                let stop_sweeps = sweeps.stop_sender();
                 let stop_outbox = outbox.stop_sender();
                 let stop_mail = mail.stop_sender();
+                let stop_scheduler = scheduler.stop_sender();
                 tracing::info!("Listening on {addr}");
                 let server_result = axum::serve(listener, router)
                     .with_graceful_shutdown(async move {
                         shutdown_signal().await;
                         stop_worker.send_replace(true);
+                        stop_sweeps.send_replace(true);
                         stop_outbox.send_replace(true);
                         stop_mail.send_replace(true);
+                        stop_scheduler.send_replace(true);
                     })
                     .await;
                 let grace = std::time::Duration::from_secs(30);
-                let (worker_result, outbox_result, mail_result) = tokio::join!(
+                let (worker_result, sweeps_result, outbox_result, mail_result, scheduler_result) = tokio::join!(
                     worker.shutdown(grace),
+                    sweeps.shutdown(grace),
                     outbox.shutdown(grace),
-                    mail.shutdown(grace)
+                    mail.shutdown(grace),
+                    scheduler.shutdown(grace)
                 );
                 worker_result?;
+                sweeps_result?;
                 outbox_result?;
                 mail_result?;
+                scheduler_result?;
                 server_result?;
                 anyhow::Ok(())
             })?;

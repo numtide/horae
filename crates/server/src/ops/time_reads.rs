@@ -189,14 +189,17 @@ pub async fn sheet(
     let subject_id = query.subject_id.unwrap_or(actor_id);
     // A teammate can be archived independently of the requester. Hold its
     // activity stable across discovery and the subsequent entry query too.
-    sqlx::query_scalar!(
-        "SELECT id FROM users WHERE org_id = $1 AND id = $2 AND active FOR SHARE",
-        org_id,
-        subject_id
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .ok_or_else(|| OpError::forbidden(SHEET_FORBIDDEN))?;
+    // The actor's own row is already held: `Actor::load` locked it, active.
+    if subject_id != actor_id {
+        sqlx::query_scalar!(
+            "SELECT id FROM users WHERE org_id = $1 AND id = $2 AND active FOR SHARE",
+            org_id,
+            subject_id
+        )
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or_else(|| OpError::forbidden(SHEET_FORBIDDEN))?;
+    }
     let subject = fetch_people(
         tx,
         requester,
@@ -338,7 +341,11 @@ async fn fetch_entries(
             e.project_id, p.name AS project_name, e.task_id, t.name AS task_name,
             p.client_id, c.name AS client_name, e.spent_date AS "spent_date: _", e.minutes,
             e.rounded_minutes, e.notes, e.billable, e.is_running, e.started_at AS "started_at: _",
-            e.start_minute, e.sort_order, e.state AS "state: EntryState", e.created_at AS "created_at: _"
+            e.start_minute, e.sort_order, e.state AS "state: EntryState", e.created_at AS "created_at: _",
+            EXISTS (SELECT 1 FROM harvest_import_map hm
+                      JOIN harvest_mirrors mirror ON mirror.org_id=hm.org_id AND mirror.state<>'off'
+                     WHERE hm.org_id=e.org_id AND hm.harvest_entity_type='time_entry' AND hm.horae_id=e.id)
+              AS "synced_from_harvest!"
          FROM time_entries e
          JOIN users u ON u.id=e.user_id AND u.org_id=e.org_id
          JOIN projects p ON p.id=e.project_id AND p.org_id=e.org_id

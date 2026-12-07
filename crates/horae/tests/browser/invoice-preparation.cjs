@@ -121,7 +121,7 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     };
     // Different project values need a choice before anything can be created.
     await expect(page.getByRole('status').filter({ hasText: 'different invoice values' })).toBeVisible();
-    await rejectNavigation(() => page.locator('a.nav-item[href="/clients"]').click());
+    await rejectNavigation(() => page.locator('a.nav-item[href^="/clients"]').click());
     await rejectNavigation(() => page.evaluate(() => history.back()));
     await rejectNavigation(() => page.evaluate(() => history.replaceState(history.state, '', '/clients')));
     await expect(page.locator('#inv-to')).toContainText('30 Sep 2026');
@@ -320,7 +320,7 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     assert.equal(Number(sql('SELECT count(*) FROM project_fee_occurrences')), feesBefore + 1);
     assert.deepEqual(await page.evaluate(() => Object.entries(sessionStorage).filter(([key]) => key.startsWith('horae-invoice-request:v1:'))), [['horae-invoice-request:v1:another-org:another-user', 'Private other-account recovery']]);
     const saveChanges = page.getByRole('button', { name: 'Save draft', exact: true });
-    const saved = page.getByRole('status').filter({ hasText: 'Draft saved' });
+    const saved = page.locator('.toast').filter({ hasText: 'Draft saved' });
     await editValues(page);
     await expect(page.getByLabel('Fee amount (EUR)', { exact: true })).toHaveValue('125.00');
     await page.getByLabel('Discount (%)', { exact: true }).fill('10');
@@ -370,7 +370,7 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     await expect(saveChanges).toBeDisabled();
     await feeAmount.fill('60.00');
     await feeDescription.fill('First installment');
-    await rejectNavigation(() => page.locator('a.nav-item[href="/clients"]').click());
+    await rejectNavigation(() => page.locator('a.nav-item[href^="/clients"]').click());
     await rejectNavigation(() => page.evaluate(() => history.replaceState(history.state, '', '/clients')));
     await rejectNavigation(() => page.evaluate(() => location.reload()), 'beforeunload');
     await expect(feeDescription).toHaveValue('First installment');
@@ -396,7 +396,7 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     await expect(feeAmount).toBeDisabled();
     await expect(page.getByRole('button', { name: 'Discard changes', exact: true })).toBeDisabled();
     const committedRevision = sql(`SELECT edit_revision FROM invoices WHERE id='${result.invoice.id}'`);
-    await rejectNavigation(() => page.locator('a.nav-item[href="/clients"]').click(), 'pending');
+    await rejectNavigation(() => page.locator('a.nav-item[href^="/clients"]').click(), 'pending');
     // The editor was opened from the invoice inside the app, so going back is
     // an in-app navigation, blocked like the sidebar link.
     await rejectNavigation(() => page.evaluate(() => history.back()), 'pending');
@@ -433,6 +433,9 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     await expect(dialog).toContainText('excess EUR 0.10');
     await dialog.getByRole('button', { name: 'Confirm excess and save', exact: true }).click();
     await expect(saved).toBeVisible();
+    // Close it so the next "Draft saved" can only come from the next save.
+    await saved.getByRole('button', { name: 'Close', exact: true }).click();
+    await expect(saved).toHaveCount(0);
     assert.equal(Number(sql(`SELECT net_before_tax_cents FROM invoice_line_items WHERE invoice_id='${result.invoice.id}'`)), 12510);
     assert.equal(Number(sql(`SELECT amount_cents FROM project_fee_occurrences WHERE project_id='${project.id}'`)), 12500);
     assert.equal(Number(sql('SELECT count(*) FROM invoices')), invoicesBefore + 1);
@@ -542,9 +545,9 @@ const dayLabel = iso => new Date(`${iso}T00:00:00Z`).toLocaleDateString('en-GB',
     await expect(dialog).toContainText('excess EUR 12.00');
     await dialog.getByRole('button', { name: 'Cancel over-invoicing', exact: true }).click();
     assert.equal(Number(sql('SELECT count(*) FROM invoices')), invoicesBefore + 3);
-    await page.locator('a.nav-item[href="/clients"]').click();
+    await page.locator('a.nav-item[href^="/clients"]').click();
     await discardInvoice.click();
-    await expect(page).toHaveURL(`${base}/clients`);
+    await expect(page).toHaveURL(/\/clients\??$/);
     await page.evaluate(() => {
       window.originalInvoiceGetItem = Storage.prototype.getItem;
       Storage.prototype.getItem = function(key) {

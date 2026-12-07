@@ -46,7 +46,7 @@ async fn sync_pages(
             "projects" => json!([{"id":2,"name":"Project","client":{"id":1}}]),
             "tasks" => json!([{"id":3,"name":"Task"}]),
             "users" => json!([{"id":4,"email":"known@example.com"}]),
-            "invoices" => json!([]),
+            "task_assignments" | "user_assignments" | "invoices" => json!([]),
             "time_entries" => {
                 let page: usize = url
                     .query_pairs()
@@ -79,12 +79,7 @@ async fn sync_pages(
             pool,
             org,
             "USD",
-            &HarvestConfig {
-                client_id: "test".into(),
-                client_secret: "test".into(),
-                redirect_url: "http://localhost/auth/harvest/callback".into(),
-                encryption_key_hex: KEY.into(),
-            },
+            &HarvestConfig::for_tests(KEY),
             mode,
             SyncScope::Full,
             ApiHttp::local(server.base.clone()),
@@ -134,7 +129,13 @@ async fn negative_hours_are_reported_with_their_value(pool: PgPool) {
     let org = setup(&pool).await;
     for mode in [ImportMode::DryRun, ImportMode::Commit] {
         let report = sync(&pool, org, mode, json!({"hours":-0.5,"updated_at":day(3)})).await;
-        assert_eq!(reasons(&report), ["negative hours: -0.5"]);
+        assert_eq!(
+            reasons(&report),
+            [
+                "negative hours: -0.5; no imported entry with the same person, project, task, \
+              date and billable flag to correct"
+            ]
+        );
         assert_eq!(kinds(&report), [Some(EntryErrorKind::NegativeHours)]);
     }
     assert!(stored(&pool, org).await.is_empty());

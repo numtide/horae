@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO approvals (id, org_id, user_id, period_start, period_end)\n         VALUES ($1, $2, $3, '2026-11-02', '2026-11-08')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9fb5852e8d8236864b3c95e0a19056d2bed5dc47bcf6a3d29db70c083dc2faa7"
+}

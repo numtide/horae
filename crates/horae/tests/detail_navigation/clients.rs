@@ -41,6 +41,7 @@ pub(super) fn overview(probe: &Probe) -> client::ClientOverview {
             active_projects: 1,
             total_projects: 1,
             project_currencies: vec!["USD".into()],
+            synced_from_harvest: false,
         }],
     }
 }
@@ -56,6 +57,18 @@ fn mount(probe: &Probe) -> VirtualDom {
     dom.rebuild_in_place();
     settle(&mut dom);
     dom
+}
+
+/// The page without the toast region, and the region's text, so a toast
+/// naming a client does not count as the list showing it.
+fn page_and_toasts(dom: &VirtualDom) -> (String, String) {
+    let html = dioxus::ssr::render(dom);
+    let start = html.find("<section class=\"toast-container\"").unwrap();
+    let end = start + html[start..].find("</section>").unwrap() + "</section>".len();
+    (
+        format!("{}{}", &html[..start], &html[end..]),
+        html[start..end].to_string(),
+    )
 }
 
 fn list(probe: Probe) -> Probe {
@@ -217,12 +230,15 @@ async fn pending_refresh_withholds_previous_manager_controls_and_editor() {
     assert!(html.contains("Save changes"), "{html}");
     let (send, receive) = oneshot::channel();
     *probe.client_overview_response.borrow_mut() = Some(receive);
-    // Archiving is confirmed before anything is sent.
+    // Archiving one client applies at once, and its toast offers Undo.
     click(&mut dom, &format!("client-activity-{id}"));
-    assert!(probe.client_status_changes.borrow().is_empty());
-    click(&mut dom, "client-archive-dialog-confirm");
     assert_eq!(*probe.client_status_changes.borrow(), [(id, false)]);
-    let html = dioxus::ssr::render(&dom);
+    let (html, toasts) = page_and_toasts(&dom);
+    assert!(
+        toasts.contains("Client-1 archived") && toasts.contains("Undo"),
+        "{toasts}"
+    );
+    assert!(!html.contains("client-archive-dialog"), "{html}");
     assert!(html.contains("Loading clients"), "{html}");
     for hidden in [
         "Client-1",
@@ -259,7 +275,6 @@ async fn list_refresh_rejects_changed_account_or_organization() {
         let (send, receive) = oneshot::channel();
         *probe.client_overview_response.borrow_mut() = Some(receive);
         click(&mut dom, &format!("client-activity-{id}"));
-        click(&mut dom, "client-archive-dialog-confirm");
         let mut changed = overview(&probe);
         match change {
             "user" => changed.requester.user_id = Uuid::now_v7(),
@@ -268,8 +283,13 @@ async fn list_refresh_rejects_changed_account_or_organization() {
         changed.clients[0].client.name = "Other account client".into();
         send.send(Ok(changed)).unwrap();
         settle(&mut dom);
-        let html = dioxus::ssr::render(&dom);
+        let (html, toasts) = page_and_toasts(&dom);
         assert!(html.contains("Could not load clients"), "{change}: {html}");
+        // Undo needs the authority the rebound reload lost.
+        assert!(
+            toasts.contains("Client-1 archived") && !toasts.contains("Undo"),
+            "{change}: {toasts}"
+        );
         for hidden in ["Other account client", "Client-1"] {
             assert!(!html.contains(hidden), "{change} shown {hidden}: {html}");
         }
@@ -292,8 +312,10 @@ async fn rate_reader_sees_rate_without_management_or_invoices() {
     for prefix in ["/projects/new/client/", "/invoices/new/client/"] {
         assert!(!html.contains(prefix), "{html}");
     }
+    // The session's grant starts the invoice read beside the view; the view
+    // withholds invoices, so none show.
     assert!(!html.contains("Invoices"), "{html}");
-    assert!(probe.client_invoice_requests.borrow().is_empty());
+    assert_eq!(probe.client_invoice_requests.borrow().len(), 1);
     assert_eq!(*probe.client_view_requests.borrow(), [None]);
     // Project context stays reachable without client management.
     assert!(html.contains("href=\"/projects/client/"), "{html}");
@@ -313,6 +335,7 @@ async fn detail_distinguishes_restricted_from_unset_rate() {
     ] {
         let probe = detail(Probe {
             reader: true,
+            member: true,
             ..Probe::default()
         });
         let id = Uuid::from_u128(1);
@@ -326,6 +349,7 @@ async fn detail_distinguishes_restricted_from_unset_rate() {
                     client: client_record(id),
                     billing,
                 },
+                synced_from_harvest: false,
             }),
         );
         let dom = mount(&probe);
@@ -343,6 +367,7 @@ async fn detail_distinguishes_restricted_from_unset_rate() {
 async fn hidden_or_missing_client_detail_reveals_no_identity() {
     let probe = detail(Probe {
         reader: true,
+        member: true,
         ..Probe::default()
     });
     respond(

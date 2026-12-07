@@ -134,8 +134,8 @@ pub async fn run(pool: &PgPool) -> anyhow::Result<()> {
         (TASK_REVIEW_ID, "Code Review", true, 11000i64),
     ] {
         sqlx::query!(
-            "INSERT INTO tasks (id, org_id, name, billable_default, default_rate_cents, default_rate_currency)
-             VALUES ($1, $2, $3, $4, $5, 'EUR')",
+            "INSERT INTO tasks (id, org_id, name, billable_default, default_rate_cents)
+             VALUES ($1, $2, $3, $4, $5)",
             id,
             ORG_ID,
             name,
@@ -291,6 +291,10 @@ pub async fn run(pool: &PgPool) -> anyhow::Result<()> {
         .execute(&mut *tx)
         .await?;
     }
+
+    // The server may already run (the dev stack seeds after it starts); its
+    // scheduler picks these up at its next tick.
+    crate::jobs::ensure_schedules(&mut tx, ORG_ID).await?;
 
     tx.commit().await?;
     tracing::info!("Seed complete.");

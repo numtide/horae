@@ -38,8 +38,24 @@ pub enum MoneyError {
     UnknownCurrency(String),
     #[error("{amount} has more decimals than {currency} allows")]
     Precision { amount: String, currency: String },
+    #[error("rate {0} has more than two decimals")]
+    RatePrecision(String),
     #[error(transparent)]
     Invalid(#[from] ConvertError),
+}
+
+/// Convert a decimal hourly rate to hundredths, exactly: `150.5` → 15050.
+/// Rates are two-decimal in every currency (each line's amount is what rounds
+/// to the currency's step), so a third non-zero decimal is an error, never
+/// rounded. Rejects a negative value.
+pub fn rate_exact(rate: &str) -> Result<i64, MoneyError> {
+    let cents = money_to_cents(rate)?;
+    let text = rate.trim();
+    let (_, fraction) = text.split_once('.').unwrap_or((text, ""));
+    if fraction.bytes().skip(2).any(|digit| digit != b'0') {
+        return Err(MoneyError::RatePrecision(rate.to_owned()));
+    }
+    Ok(cents)
 }
 
 /// Convert a signed decimal amount of `currency` to the hundredths Horae
@@ -90,6 +106,20 @@ mod tests {
                 "{amount} {currency}"
             );
         }
+    }
+
+    #[test]
+    fn exact_rates_keep_two_decimals_in_any_currency() {
+        assert_eq!(rate_exact("150"), Ok(15_000));
+        assert_eq!(rate_exact("150.5"), Ok(15_050));
+        assert_eq!(rate_exact("12000.000"), Ok(1_200_000));
+        assert_eq!(rate_exact("0"), Ok(0));
+        assert_eq!(
+            rate_exact("1.005"),
+            Err(MoneyError::RatePrecision("1.005".into()))
+        );
+        assert!(matches!(rate_exact("-1"), Err(MoneyError::Invalid(_))));
+        assert!(matches!(rate_exact("abc"), Err(MoneyError::Invalid(_))));
     }
 
     #[test]

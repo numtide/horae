@@ -113,7 +113,8 @@ ______________________________________________________________________
   with the export's own limits, as a problem with its own code.
 - **An unknown status value** in the filter is refused as a bad request (022, *Unknown query
   parameters*).
-- **Money** is in hundredths with the invoice's currency, as every amount of v1.
+- **Money** is in the ISO 4217 minor unit of the invoice's currency, and a line's hourly rate is a
+  `Rate`, as every amount and rate of v1.
 
 ## Requirements *(mandatory)*
 

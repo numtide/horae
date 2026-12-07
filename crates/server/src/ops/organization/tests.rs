@@ -1,4 +1,5 @@
-//! Branding and the workspace time zone, allowed and refused by stored grants.
+//! Branding, invoice rounding and the workspace time zone, allowed and
+//! refused by stored grants.
 
 use std::time::Duration;
 
@@ -125,6 +126,19 @@ fn assert_forbidden<T: std::fmt::Debug>(result: Result<T, OpError>, context: imp
     );
 }
 
+/// A session whose person is inactive, foreign or unknown is signed out
+/// before the operation runs.
+#[track_caller]
+fn assert_signed_out<T: std::fmt::Debug>(
+    result: Result<T, OpError>,
+    context: impl std::fmt::Debug,
+) {
+    assert!(
+        matches!(result, Err(OpError::Unauthenticated(_))),
+        "{context:?}: {result:?}"
+    );
+}
+
 // ── Who may read and save the branding ───────────────────────────────────────
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -161,6 +175,44 @@ async fn branding_needs_invoice_write_for_everyone(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn invoice_rounding_needs_invoice_write_for_everyone(pool: PgPool) {
+    for (who, allowed) in [
+        (Who::Profile(Administrator), true),
+        (Who::Profile(Accounting), true),
+        (Who::Profile(ProjectManager), false),
+        (Who::Profile(Member), false),
+        (Who::Grants(&[InvoiceWriteAll]), true),
+        (Who::Grants(&[InvoiceReadAll]), false),
+        (Who::Grants(&[CompanyWrite]), false),
+    ] {
+        let ids = fixture(&pool, who).await;
+        let caller = Caller::session(ids.org_id, ids.user_id);
+        let mut read = crate::ops::begin_read(&pool, caller).await.unwrap();
+        let loaded = invoice_rounding(&mut read.tx, &read.actor).await;
+        let loaded = read.finish(loaded).await;
+        let mut write = crate::ops::begin(&pool, caller).await.unwrap();
+        let saved = set_invoice_rounding(&mut write.tx, &write.actor, RoundingMethod::Up).await;
+        let saved = write.commit(saved, &Recorder::default()).await;
+        let stored = sqlx::query_scalar!(
+            r#"SELECT invoice_rounding AS "rounding: RoundingMethod" FROM organizations WHERE id = $1"#,
+            ids.org_id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        if allowed {
+            assert_eq!(loaded.unwrap(), RoundingMethod::HalfUp, "{who:?}");
+            assert_eq!(saved.unwrap(), RoundingMethod::Up, "{who:?}");
+            assert_eq!(stored, RoundingMethod::Up, "{who:?}");
+        } else {
+            assert_forbidden(loaded, who);
+            assert_forbidden(saved, who);
+            assert_eq!(stored, RoundingMethod::HalfUp, "{who:?}");
+        }
+    }
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn branding_refuses_inactive_foreign_and_unknown_people_even_for_noops(pool: PgPool) {
     let ids = administrator(&pool).await;
     let foreign = administrator(&pool).await;
@@ -170,13 +222,13 @@ async fn branding_refuses_inactive_foreign_and_unknown_people_even_for_noops(poo
         .unwrap();
     let before = row_version(&pool, ids.org_id).await;
     for actor in [ids.user_id, foreign.user_id, Uuid::now_v7()] {
-        assert_forbidden(read(&pool, ids.org_id, actor).await, actor);
+        assert_signed_out(read(&pool, ids.org_id, actor).await, actor);
         for name in [None, Some("Unauthorized change")] {
             let requested = OrgBranding {
                 provider_name: name.map(str::to_owned),
                 ..default_branding()
             };
-            assert_forbidden(
+            assert_signed_out(
                 save(&pool, ids.org_id, actor, &requested).await,
                 (actor, name),
             );
@@ -195,7 +247,7 @@ async fn a_missing_organization_is_not_an_unchanged_save(pool: PgPool) {
         &default_branding(),
     )
     .await;
-    assert_forbidden(result, "missing organization");
+    assert_signed_out(result, "missing organization");
 }
 
 // ── What a save writes ───────────────────────────────────────────────────────
@@ -416,7 +468,11 @@ async fn branding_rechecks_authority_after_the_organization_wait(pool: PgPool) {
                 .unwrap()
                 .unwrap()
                 .unwrap();
-            assert_forbidden(result, (deactivate, change));
+            if deactivate {
+                assert_signed_out(result, (deactivate, change));
+            } else {
+                assert_forbidden(result, (deactivate, change));
+            }
             // The revocation itself moves the row, so compare its values.
             assert_eq!(stored(&pool, ids.org_id).await, default_branding());
         }
@@ -449,7 +505,7 @@ async fn branding_rechecks_authority_after_a_deactivation_wait(pool: PgPool) {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_forbidden(result, "deactivated");
+    assert_signed_out(result, "deactivated");
     assert_eq!(row_version(&pool, ids.org_id).await, before);
 }
 
@@ -506,7 +562,7 @@ async fn branding_holds_authority_until_its_write_commits(pool: PgPool) {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_forbidden(
+    assert_signed_out(
         save(&pool, ids.org_id, ids.user_id, &default_branding()).await,
         "after revocation",
     );
@@ -611,9 +667,22 @@ async fn the_settings_pages_need_company_write(pool: PgPool) {
 async fn an_administrator_of_another_organization_cannot_change_the_zone(pool: PgPool) {
     let ours = administrator(&pool).await;
     let theirs = administrator(&pool).await;
-    assert_forbidden(
+    assert_signed_out(
         set_zone(&pool, ours.org_id, theirs.user_id, "Asia/Tokyo").await,
-        "foreign",
+        "foreign session",
+    );
+    // A token naming the other organization reaches the operation, which
+    // refuses it.
+    let mut write = crate::ops::begin(
+        &pool,
+        Caller::token(ours.org_id, theirs.user_id, Uuid::now_v7()),
+    )
+    .await
+    .unwrap();
+    let result = set_timezone(&mut write.tx, &write.actor, "Asia/Tokyo").await;
+    assert_forbidden(
+        write.commit(result, &Recorder::default()).await,
+        "foreign token",
     );
     assert_eq!(workspace_zone(&pool, ours.org_id).await, "UTC");
 }
@@ -660,4 +729,80 @@ async fn the_zone_rechecks_authority_after_a_revocation_wait(pool: PgPool) {
         .unwrap();
     assert_forbidden(result, "revoked");
     assert_eq!(workspace_zone(&pool, ids.org_id).await, "UTC");
+}
+
+// ── A new zone replans the schedules read in it ──────────────────────────────
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_new_workspace_zone_replans_its_daily_schedules(pool: PgPool) {
+    let ids = seed(&pool, Administrator).await;
+    let nine = chrono::NaiveTime::from_hms_opt(9, 0, 0).unwrap();
+    let mut connection = pool.acquire().await.unwrap();
+    for (name, cadence, zone) in [
+        (
+            "daily",
+            horae_jobs::Cadence::Daily(nine),
+            horae_jobs::ZoneSource::Organization,
+        ),
+        // The person has no zone of their own, so they follow the workspace.
+        (
+            "person",
+            horae_jobs::Cadence::Daily(nine),
+            horae_jobs::ZoneSource::Person(ids.user_id),
+        ),
+        (
+            "every",
+            horae_jobs::Cadence::Every(60),
+            horae_jobs::ZoneSource::Organization,
+        ),
+    ] {
+        horae_jobs::upsert_schedule(
+            &mut connection,
+            horae_jobs::Schedule {
+                org_id: ids.org_id,
+                name,
+                kind: "reminder",
+                payload: serde_json::json!({}),
+                cadence,
+                zone,
+                concurrency_key: None,
+                priority: 0,
+                max_attempts: 1,
+            },
+        )
+        .await
+        .unwrap();
+    }
+    let plan = || {
+        sqlx::query!(
+            "UPDATE horae_job_schedules SET next_due_at = now() + interval '1 hour' WHERE org_id = $1",
+            ids.org_id
+        )
+        .execute(&pool)
+    };
+    let planned = || {
+        sqlx::query_scalar!(
+            "SELECT name FROM horae_job_schedules WHERE org_id = $1 AND next_due_at IS NOT NULL ORDER BY name",
+            ids.org_id
+        )
+        .fetch_all(&pool)
+    };
+    plan().await.unwrap();
+    set_zone(&pool, ids.org_id, ids.user_id, "America/New_York")
+        .await
+        .unwrap();
+    assert_eq!(planned().await.unwrap(), ["every"]);
+
+    // Saving the same zone again keeps the plans.
+    plan().await.unwrap();
+    set_zone(&pool, ids.org_id, ids.user_id, "America/New_York")
+        .await
+        .unwrap();
+    assert_eq!(planned().await.unwrap(), ["daily", "every", "person"]);
+
+    // A person's own new zone replans only their schedules.
+    crate::timezone::replan_for_person_zone(&mut connection, ids.user_id, Some("Asia/Kolkata"))
+        .await
+        .unwrap();
+    assert_eq!(planned().await.unwrap(), ["daily", "every"]);
 }

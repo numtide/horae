@@ -67,7 +67,7 @@ let restoreSeededStates = () => {};
     await cost.fill('40');
     await dialog.getByRole('button', { name: 'Save rates', exact: true }).click();
     await expect(dialog).not.toBeVisible();
-    await expect(page.getByRole('status').filter({ hasText: 'Rates saved.' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Rates saved.' })).toBeVisible();
     await expect(actions).toBeFocused();
     assert.equal(stored(), '9550/4000');
 

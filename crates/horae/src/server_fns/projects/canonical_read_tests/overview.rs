@@ -59,7 +59,7 @@ async fn overview_resolves_only_visible_client_identity_without_directory_or_rat
         "only id, name and active are workflow identity"
     );
     assert!(!payload.to_string().contains("Hidden client"));
-    assert!(!payload.to_string().contains("98765"));
+    assert!(!crate::testing::without_uuids(&payload.to_string()).contains("98765"));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -158,16 +158,9 @@ async fn overview_denies_unavailable_actor_instead_of_binding_an_empty_success(p
         .execute(&pool)
         .await
         .unwrap();
-    let error = fetch_project_overview(&pool, &viewer, Some(requester(&viewer)))
-        .await
-        .unwrap_err();
-    assert!(matches!(
-        error,
-        ServerFnError::ServerError {
-            code: FORBIDDEN,
-            ..
-        }
-    ));
+    // The deactivated session is signed out, not answered with an empty page.
+    let result = fetch_project_overview(&pool, &viewer, Some(requester(&viewer))).await;
+    assert!(crate::server_fns::signed_out(&result), "{result:?}");
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

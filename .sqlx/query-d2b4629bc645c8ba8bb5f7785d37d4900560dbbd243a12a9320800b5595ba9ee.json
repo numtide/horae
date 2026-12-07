@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_permission_grants (org_id, user_id, grants) VALUES ($1, $2, $3)\n             ON CONFLICT (org_id, user_id) DO UPDATE\n               SET grants = ARRAY(SELECT DISTINCT unnest(harvest_permission_grants.grants || EXCLUDED.grants))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d2b4629bc645c8ba8bb5f7785d37d4900560dbbd243a12a9320800b5595ba9ee"
+}

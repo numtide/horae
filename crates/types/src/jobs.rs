@@ -76,12 +76,58 @@ pub struct JobStatus {
 pub enum JobErrorKind {
     /// Harvest refused the connection (HTTP 401 or a refused token refresh).
     ReconnectRequired,
-    /// The connected Harvest user lacks permissions (HTTP 403).
+    /// The connected Harvest user lacks permissions (HTTP 403) outside any
+    /// one collection.
     Forbidden,
+    /// The connected Harvest user cannot read this collection (HTTP 403 on it).
+    CollectionForbidden(HarvestCollection),
     /// The connected Harvest user cannot read invoices (HTTP 403 on them).
     InvoicesForbidden,
     /// Harvest did not answer or answered with a server error.
     Unavailable,
+}
+
+/// A Harvest collection the import reads, other than invoices, which have
+/// their own [`JobErrorKind::InvoicesForbidden`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarvestCollection {
+    Clients,
+    Projects,
+    Tasks,
+    TaskAssignments,
+    Users,
+    UserAssignments,
+    TimeEntries,
+}
+
+impl HarvestCollection {
+    pub const ALL: [Self; 7] = [
+        Self::Clients,
+        Self::Projects,
+        Self::Tasks,
+        Self::TaskAssignments,
+        Self::Users,
+        Self::UserAssignments,
+        Self::TimeEntries,
+    ];
+
+    /// Its name in Harvest's API path, e.g. `user_assignments`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Clients => "clients",
+            Self::Projects => "projects",
+            Self::Tasks => "tasks",
+            Self::TaskAssignments => "task_assignments",
+            Self::Users => "users",
+            Self::UserAssignments => "user_assignments",
+            Self::TimeEntries => "time_entries",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|c| c.as_str() == name)
+    }
 }
 
 impl JobStatus {

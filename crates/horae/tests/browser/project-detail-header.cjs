@@ -97,7 +97,7 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     await expect(header).toContainText('Fixed Fee');
     await expect(header).toContainText('EUR');
     await expect(header).not.toContainText('Archived');
-    await expect(page.getByRole('link', { name: 'Back to Projects', exact: true })).toHaveAttribute('href', '/projects');
+    await expect(page.getByRole('link', { name: 'Back to Projects', exact: true })).toHaveAttribute('href', /^\/projects\??$/);
     await expect(header).toContainText('Header private note');
     await expect(header).toContainText('header-tag');
     await expect(header).toContainText('01 Sep 2026');
@@ -125,7 +125,8 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
         await ready();
       }
       await page.locator('#np-cancel').click();
-      await expect(page).toHaveURL(destination);
+      // The list's empty filter query still renders its `?`.
+      await expect(page).toHaveURL(destination === `${base}/projects` ? /\/projects\??$/ : destination);
     };
     await cancelTo(editUrl, `${base}/projects/${project}`);
     await expect(title).toBeVisible();
@@ -299,7 +300,7 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     await expect(header).toContainText('Time & Materials');
     await expect(header).toContainText('USD');
     await page.getByRole('link', { name: 'Back to Projects', exact: true }).click();
-    await expect(page).toHaveURL(`${base}/projects`);
+    await expect(page).toHaveURL(/\/projects\??$/);
     await page.goto(`${base}/projects/${project}`);
     await page.getByRole('link', { name: 'Edit project', exact: true }).click();
     await expect(page).toHaveURL(editUrl);
@@ -333,16 +334,18 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     release();
     assert.equal((await archived).status(), 200);
     await expect(dialog).toBeHidden();
-    const archivedToast = page.getByRole('status').filter({ hasText: 'Project archived.' });
+    const archivedToast = page.locator('.toast').filter({ hasText: 'Project archived' });
     await expect(archivedToast).toBeInViewport({ ratio: 1 });
-    // The fixed container's toast keeps the token minimum (280px) at desktop width, in both themes.
+    // The toast sits at the bottom centre of the viewport on the same black panel in both themes.
     assert.equal(page.viewportSize().width, 1440);
     for (const theme of ['light', 'dark']) {
       await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
-      const toastWidth = (await archivedToast.boundingBox()).width;
-      assert.ok(toastWidth >= 280, `${theme}: toast width ${toastWidth}`);
-      // H102: the archive result offers a direct Undo beside Dismiss.
-      for (const name of ['Undo', 'Dismiss']) {
+      const box = await archivedToast.boundingBox();
+      assert.ok(Math.abs(box.x + box.width / 2 - 720) <= 1, `${theme}: toast centre ${box.x + box.width / 2}`);
+      assert.ok(900 - (box.y + box.height) <= 48, `${theme}: toast bottom ${box.y + box.height}`);
+      assert.equal(await archivedToast.evaluate(el => getComputedStyle(el).backgroundColor), 'rgb(0, 0, 0)', `${theme}: toast panel`);
+      // H102: the archive result offers a direct Undo beside Close.
+      for (const name of ['Undo', 'Close']) {
         await expect(archivedToast.getByRole('button', { name, exact: true })).toBeInViewport({ ratio: 1 });
       }
     }
@@ -502,7 +505,7 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     await page.evaluate(() => { document.documentElement.style.fontSize = '200%'; });
     await expect(header.getByText('Archived', { exact: true })).toBeVisible();
     assert.deepEqual(await overflowing(), [], '320px/200% archived overflow');
-    for (const name of ['Undo', 'Dismiss']) await expect(toastAction(name)).toBeInViewport({ ratio: 1 });
+    for (const name of ['Undo', 'Close']) await expect(toastAction(name)).toBeInViewport({ ratio: 1 });
     // With an action beside it, the message must stay at least one word wide rather than
     // collapsing to a letter column; the handoff's action is semibold text.
     const [messageWidth, longestWord] = await page.locator('.toast .toast-msg').evaluate(el => {
@@ -523,7 +526,7 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     await dialog.getByRole('button', { name: 'Reactivate project', exact: true }).click();
     assert.equal((await reactivated).status(), 200);
     await expect(dialog).toBeHidden();
-    const toast = page.getByRole('status').filter({ hasText: 'Project reactivated.' });
+    const toast = page.locator('.toast').filter({ hasText: 'Project reactivated' });
     await expect(toast).toBeInViewport({ ratio: 1 });
     await expect(undo).toHaveCount(0);
     await expect(header).not.toContainText('Archived');
@@ -534,9 +537,9 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     const archivedAgain = page.waitForResponse(isStatusWrite);
     await archiveNow();
     assert.equal((await archivedAgain).status(), 200);
-    await expect(page.getByRole('status').filter({ hasText: 'Project reactivated.' })).toHaveCount(0);
+    await expect(page.locator('.toast').filter({ hasText: 'Project reactivated' })).toHaveCount(0);
     await expect(page.locator('.toast')).toHaveCount(1);
-    await expect(page.getByRole('status').filter({ hasText: 'Project archived.' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Project archived' })).toBeVisible();
     const restored = page.waitForResponse(isStatusWrite);
     await undo.click();
     assert.equal((await restored).status(), 200);
@@ -571,7 +574,7 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
       const done = page.waitForResponse(isStatusWrite);
       await dialog.getByRole('button', { name: 'Reactivate project', exact: true }).click();
       assert.equal((await done).status(), 200);
-      await expect(page.getByRole('status').filter({ hasText: 'Project reactivated.' })).toBeVisible();
+      await expect(page.locator('.toast').filter({ hasText: 'Project reactivated' })).toBeVisible();
       await expect(undo).toHaveCount(0);
       assert.equal(active(), 't');
     };
@@ -584,7 +587,8 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     const undone = page.waitForResponse(isStatusWrite);
     await undo.focus();
     await page.keyboard.press('Enter');
-    const pendingUndo = toastAction('Updating project…');
+    // A running Undo keeps its label and focus, marked unavailable.
+    const pendingUndo = undo;
     await expect(pendingUndo).toBeDisabled();
     await expect(trigger).toBeDisabled();
     await expect(dialog).toBeHidden();
@@ -642,7 +646,7 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
 
     await archive();
     sent = statusRequests.length;
-    await toastAction('Dismiss').focus();
+    await toastAction('Close').focus();
     await page.keyboard.press('Enter');
     await expect(page.locator('.toast')).toHaveCount(0);
     await settle();
@@ -677,9 +681,9 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
       const abandoned = page.waitForEvent('requestfailed', isStatusWrite);
       await undo.focus();
       await page.keyboard.press('Enter');
-      await expect(toastAction('Updating project…')).toBeDisabled();
+      await expect(undo).toBeDisabled();
       await toastFits('pending');
-      await toastAction('Dismiss').focus();
+      await toastAction('Close').focus();
       await page.keyboard.press('Enter');
       failHeld();
       await abandoned;
@@ -787,9 +791,9 @@ const active = () => sql(`SELECT active FROM projects WHERE id='${project}'`);
     await page.route('**/api/set_project_active*', async route => { await awayHeld; await route.continue().catch(() => {}); }, { times: 1 });
     const awaySettled = Promise.race([page.waitForResponse(isStatusWrite), page.waitForEvent('requestfailed', isStatusWrite)]);
     await undo.click();
-    await expect(toastAction('Updating project…')).toBeDisabled();
+    await expect(undo).toBeDisabled();
     await page.getByRole('link', { name: 'Back to Projects', exact: true }).click();
-    await expect(page).toHaveURL(`${base}/projects`);
+    await expect(page).toHaveURL(/\/projects\??$/);
     await page.getByRole('link', { name: 'Uncoded header project', exact: true }).click();
     await expect(page).toHaveURL(`${base}/projects/${uncoded}`);
     await expect(page.getByRole('heading', { level: 1, name: 'Uncoded header project', exact: true })).toBeVisible();

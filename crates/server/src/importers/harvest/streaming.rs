@@ -4,19 +4,21 @@ use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use chrono::{DateTime, Utc};
-use horae_core::importers::harvest::types::{EntityType, EntryScan, ImportMode, SourceKind};
+use horae_core::importers::harvest::types::{
+    EntityType, EntryScan, ImportMode, RowOutcome, SourceKind,
+};
 use sqlx::{PgConnection, Postgres, Transaction, pool::PoolConnection};
 use tokio::sync::{Mutex, mpsc};
 use uuid::Uuid;
 
 use super::api_source::http::ApiHttp;
 use super::api_source::{
-    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTimeEntry, ApiUser, HarvestData,
-    RowLookup,
+    ApiClient, ApiInvoice, ApiProject, ApiSource, ApiTask, ApiTaskAssignment, ApiTimeEntry,
+    ApiUser, ApiUserAssignment, HarvestData, RowLookup,
 };
 use super::report::ImportReport;
 use super::resolve::{OrgDefaults, RunCache};
-use super::{apply_rows, credentials, parents};
+use super::{ApiImportError, apply_rows, credentials, parents};
 
 pub(super) mod durable;
 
@@ -33,6 +35,8 @@ enum Settings<'a> {
         currency: &'a str,
         mode: ImportMode,
         captured_at: DateTime<Utc>,
+        limited_access: bool,
+        invoices_off: bool,
     },
     Durable(Box<durable::Checkpoint>),
 }
@@ -41,11 +45,20 @@ enum Settings<'a> {
 #[error("Harvest download ended before completion")]
 struct IncompleteDownload;
 
+/// Why an invoice listing proves no deletion: it received fewer invoices
+/// than Harvest's `total_entries`, as when a page shifts under a deletion.
+fn short_listing(received: usize, total: Option<u64>) -> Option<String> {
+    total
+        .filter(|&total| (received as u64) < total)
+        .map(|total| format!("received {received} of the {total} invoices Harvest listed"))
+}
+
 pub(super) fn fetch(
     mut http: ApiHttp,
     access: &str,
     account: &str,
     mut window: super::api_source::EntryWindow,
+    invoices_off: bool,
     pages: &mpsc::Sender<Page>,
 ) -> anyhow::Result<()> {
     let mut catalog = HarvestData::default();
@@ -59,7 +72,8 @@ pub(super) fn fetch(
             catalog.clients.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("clients"))?;
     http.pages::<ApiProject>(
         access,
         account,
@@ -70,7 +84,8 @@ pub(super) fn fetch(
             catalog.projects.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("projects"))?;
     http.pages::<ApiTask>(
         access,
         account,
@@ -81,7 +96,20 @@ pub(super) fn fetch(
             catalog.tasks.extend(page);
             Ok(())
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("tasks"))?;
+    http.pages::<ApiTaskAssignment>(
+        access,
+        account,
+        "task_assignments",
+        None,
+        || pages.is_closed(),
+        |page| {
+            catalog.task_assignments.extend(page);
+            Ok(())
+        },
+    )
+    .map_err(ApiImportError::reading("task_assignments"))?;
     http.pages::<ApiUser>(
         access,
         account,
@@ -92,21 +120,42 @@ pub(super) fn fetch(
             catalog.users.extend(page);
             Ok(())
         },
-    )?;
-    // Every state, every run: drafts tell which billed time stays open, and an
-    // unchanged invoice costs a comparison, not a write.
-    http.pages::<ApiInvoice>(
+    )
+    .map_err(ApiImportError::reading("users"))?;
+    http.pages::<ApiUserAssignment>(
         access,
         account,
-        "invoices",
+        "user_assignments",
         None,
         || pages.is_closed(),
         |page| {
-            catalog.invoices.extend(page);
+            catalog.user_assignments.extend(page);
             Ok(())
         },
     )
-    .map_err(super::ApiImportError::on_invoices)?;
+    .map_err(ApiImportError::reading("user_assignments"))?;
+    // Every state, every run: drafts tell which billed time stays open, and an
+    // unchanged invoice costs a comparison, not a write.
+    if !invoices_off {
+        let mut total = None;
+        http.cursor("invoices", None)
+            .and_then(|mut cursor| {
+                http.pages_from::<ApiInvoice>(
+                    access,
+                    account,
+                    "invoices",
+                    &mut cursor,
+                    || pages.is_closed(),
+                    |page, cursor| {
+                        catalog.invoices.extend(page);
+                        total = cursor.total();
+                        Ok(())
+                    },
+                )
+            })
+            .map_err(ApiImportError::reading("invoices"))?;
+        catalog.invoices_short = short_listing(catalog.invoices.len(), total);
+    }
     window.see(&catalog.invoices);
     let (scan, since) = window.scan();
     catalog.entry_scan = Some(scan);
@@ -124,7 +173,8 @@ pub(super) fn fetch(
                 .blocking_send(Page::Entries(page))
                 .context("Harvest import cancelled")
         },
-    )?;
+    )
+    .map_err(ApiImportError::reading("time_entries"))?;
     Ok(())
 }
 
@@ -132,12 +182,14 @@ pub(super) fn fetch(
 /// locking it. Cancelling SQL drops its transaction and receiver, but cannot
 /// release the advisory lock until the in-flight blocking HTTP request exits.
 /// This still needs only one pool connection, even when the pool maximum is one.
+#[allow(clippy::too_many_arguments)]
 pub(super) async fn run(
     connection: PoolConnection<Postgres>,
     org_id: Uuid,
     currency: &str,
     mode: ImportMode,
     captured_at: DateTime<Utc>,
+    (limited_access, invoices_off): (bool, bool),
     fetch: impl FnOnce(&mpsc::Sender<Page>) -> anyhow::Result<()> + Send + 'static,
     lease: Option<&crate::jobs::JobLease>,
 ) -> anyhow::Result<ImportReport> {
@@ -148,6 +200,8 @@ pub(super) async fn run(
             currency,
             mode,
             captured_at,
+            limited_access,
+            invoices_off,
         },
         fetch,
         lease,
@@ -179,13 +233,15 @@ async fn run_inner(
                     currency,
                     mode,
                     captured_at,
+                    limited_access,
+                    invoices_off,
                 } => {
                     apply(
                         &mut guard,
                         org_id,
                         currency,
                         mode,
-                        captured_at,
+                        (captured_at, limited_access, invoices_off),
                         &mut receive,
                         lease,
                     )
@@ -211,9 +267,37 @@ async fn run_inner(
     // Wake a backpressured producer on every SQL/error path before joining it.
     drop(receive);
     let fetched = worker.await.context("Harvest HTTP task failed");
-    let connection = Arc::try_unwrap(session)
+    let mut connection = Arc::try_unwrap(session)
         .map_err(|_| anyhow::anyhow!("Harvest session is still in use"))?
         .into_inner();
+    // Project manager flags the run committed, applied under the access gate.
+    // A preview changes nothing, not even flags an earlier run left pending.
+    let mut result = result;
+    if let Ok(report) = &mut result
+        && report.mode == ImportMode::Commit
+        && matches!(fetched, Ok(Ok(())))
+    {
+        let applied = super::managers::apply(&mut connection, org_id).await;
+        let unapplied = match applied {
+            Ok(unapplied) => unapplied,
+            Err(error) => {
+                super::release_import(connection).await?;
+                return Err(error);
+            }
+        };
+        // A durable job has stored its report already; it logs these.
+        for problem in unapplied {
+            report.record(
+                EntityType::Person,
+                &RowOutcome::Errored {
+                    source_location: format!("person {} permissions", problem.user_id),
+                    reason: problem.reason,
+                    person: None,
+                    entry_kind: None,
+                },
+            );
+        }
+    }
     super::release_import(connection).await?;
     // Preserve the download failure rather than the consumer's missing-complete
     // error. A producer cancelled by a SQL failure must not hide that SQL error.
@@ -232,7 +316,7 @@ async fn apply(
     org_id: Uuid,
     currency: &str,
     mode: ImportMode,
-    captured_at: DateTime<Utc>,
+    (captured_at, limited_access, invoices_off): (DateTime<Utc>, bool, bool),
     pages: &mut mpsc::Receiver<Page>,
     lease: Option<&crate::jobs::JobLease>,
 ) -> anyhow::Result<ImportReport> {
@@ -245,8 +329,11 @@ async fn apply(
         default_currency: currency,
     };
     let mut cache = RunCache::default();
+    cache.invoices_off = invoices_off;
     let mut report = ImportReport::new(SourceKind::HarvestApi, mode);
     report.invoice_scan = catalog.entry_scan;
+    report.limited_access = limited_access;
+    report.invoices_off = invoices_off;
     parents::apply(&mut tx, &mut cache, org, &catalog, &mut report).await?;
     let lookup = RowLookup::new(&catalog);
     let mut high_water = None;
@@ -278,6 +365,7 @@ async fn apply(
             }
         }
     }
+    super::finish_corrections(&mut tx, &mut cache, &mut report, org).await;
     advance_watermarks(
         &mut tx,
         org_id,
@@ -301,9 +389,15 @@ async fn advance_watermarks(
     invoice_mark: Option<DateTime<Utc>>,
     captured_at: DateTime<Utc>,
 ) -> anyhow::Result<()> {
+    if report.mode != ImportMode::Commit {
+        return Ok(());
+    }
+    if report.invoices_off {
+        super::invoices::forget_invoice_mark(tx, org_id).await?;
+    }
     // Errors, entry or invoice (Q10), hold the watermarks back so the next
     // run reads them again (`ImportReport::watermarks_held` says so).
-    if report.mode != ImportMode::Commit || report.error_count() != 0 {
+    if report.error_count() != 0 {
         return Ok(());
     }
     let mut marks = Vec::new();
@@ -315,7 +409,7 @@ async fn advance_watermarks(
     {
         marks.push((EntityType::TimeEntry, mark));
     }
-    if let Some(mark) = invoice_mark {
+    if let Some(mark) = invoice_mark.filter(|_| !report.invoices_off) {
         marks.push((EntityType::Invoice, mark));
     }
     credentials::advance_watermark(&mut **tx, org_id, &marks).await
@@ -338,6 +432,16 @@ async fn begin_transaction(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_listing_short_of_harvest_s_total_is_short() {
+        assert_eq!(
+            short_listing(1, Some(3)).as_deref(),
+            Some("received 1 of the 3 invoices Harvest listed")
+        );
+        assert_eq!(short_listing(3, Some(3)), None);
+        assert_eq!(short_listing(0, None), None);
+    }
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]
     async fn import_batches_join_the_access_gate_before_resource_locks(pool: sqlx::PgPool) {

@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM time_entries) AS \"entries!\",\n                  (SELECT count(*) FROM audit_log) AS \"audit!\",\n                  (SELECT count(*) FROM horae_outbox) AS \"outbox!\",\n                  (SELECT count(*) FROM project_budget_notifications) AS \"notifications!\",\n                  (SELECT count(*) FROM harvest_import_map) AS \"map!\",\n                  (SELECT format('%s %s %s', active, updated_at, activated_at)\n                     FROM users WHERE id = $1) AS \"person!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "entries!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "audit!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "outbox!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "notifications!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "map!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "person!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4d1578b11fa132bfd6c64411d5215b7fbf51a6c1e0dd71b9c8bf00002517836c"
+}

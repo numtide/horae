@@ -65,13 +65,7 @@ pub async fn read(
             projects: &[],
         },
     );
-    let organization_currency = sqlx::query_scalar!(
-        "SELECT default_currency FROM organizations WHERE id = $1",
-        org_id,
-    )
-    .fetch_one(&mut **tx)
-    .await
-    .map_err(storage)?;
+    let organization_currency = actor.organization()?.default_currency.clone();
     let mut clients = sqlx::query_as!(
         CreationClient,
         "SELECT id, name, currency, active, NULL::bigint AS default_rate_cents FROM clients
@@ -87,8 +81,7 @@ pub async fn read(
     let mut tasks = sqlx::query_as!(
         CreationTask,
         "SELECT id, name, billable_default AS billable,
-           CASE WHEN $4 THEN default_rate_cents END AS default_rate_cents,
-           CASE WHEN $4 THEN default_rate_currency END AS default_rate_currency
+           CASE WHEN $4 THEN default_rate_cents END AS default_rate_cents
          FROM tasks WHERE org_id=$1 AND active AND strpos(lower(name), lower($2)) > 0
          ORDER BY lower(name), id LIMIT 51 OFFSET $3",
         org_id,

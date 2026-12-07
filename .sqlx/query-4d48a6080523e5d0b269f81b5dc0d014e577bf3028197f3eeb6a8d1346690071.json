@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH owner AS (\n           SELECT u.id FROM users u\n           JOIN person_permission_states s ON s.org_id = u.org_id AND s.user_id = u.id\n           WHERE u.org_id = $1 AND s.is_administrator\n           ORDER BY u.active DESC, u.created_at, u.id LIMIT 1\n         )\n         INSERT INTO project_settings\n           (id, org_id, project_id, creator_id, rate_mode, report_visibility, include_nonbillable)\n         SELECT $2, $1, $3, owner.id, $4, 'project_members', true FROM owner\n         ON CONFLICT (project_id) DO UPDATE SET rate_mode = EXCLUDED.rate_mode\n           WHERE project_settings.rate_mode IS DISTINCT FROM EXCLUDED.rate_mode",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4d48a6080523e5d0b269f81b5dc0d014e577bf3028197f3eeb6a8d1346690071"
+}

@@ -15,7 +15,7 @@ use crate::components::menu::{Menu, MenuDivider, MenuItem};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{LoadError, Skeleton};
 use crate::components::table::DataTable;
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::toast::use_toast;
 use crate::i18n::use_tr;
 use crate::models::invoice::InvoiceDetailView;
 use crate::route::Route;
@@ -58,7 +58,7 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
     let mut error = use_signal(|| None::<String>);
     let mut confirm_void = use_signal(|| false);
     let mut void_error = use_signal(|| None::<String>);
-    let mut notice = use_signal(|| None::<String>);
+    let toasts = use_toast();
 
     let inv = data.invoice.clone();
     let id = inv.id;
@@ -68,6 +68,8 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
     // An invoice imported from Harvest is read only, apart from its status.
     let imported = data.imported.clone();
     let edits = prepares && inv.status == InvoiceStatus::Draft && imported.is_none();
+    // A draft imported from Harvest is issued there.
+    let sends = manages && inv.status == InvoiceStatus::Draft && imported.is_none();
     let duplicates = prepares && imported.is_none();
     let voids = manages && open;
     let writes_off = manages && imported.is_some() && inv.status == InvoiceStatus::Sent;
@@ -95,12 +97,12 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
             match server_fns::update_invoice_status(id.to_string(), wire.to_owned()).await {
                 Ok(_) => {
                     confirm_void.set(false);
-                    notice.set(Some(match target {
+                    toasts.success(match target {
                         InvoiceStatus::Sent => tr.invoices_marked_sent(),
                         InvoiceStatus::Paid => tr.invoices_marked_paid(),
                         InvoiceStatus::Closed => tr.invoices_written_off(),
                         _ => tr.invoices_voided(),
-                    }));
+                    });
                     if matches!(target, InvoiceStatus::Void | InvoiceStatus::Closed) {
                         // Voiding or writing off removes the menu that held it.
                         focus_soon(INVOICE_HEADING);
@@ -138,7 +140,6 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
             source: id,
         });
     });
-    let dismiss = use_callback(move |_: MouseEvent| notice.set(None));
 
     rsx! {
         PageHeader { title: tr.invoices_detail_title(inv.number.clone()), title_id: INVOICE_HEADING,
@@ -167,7 +168,7 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
                     }
                 }
                 a { class: "btn btn-secondary", href: "/api/invoices/{id}/export/pdf", target: "_blank", {tr.invoices_download_pdf()} }
-                if manages && inv.status == InvoiceStatus::Draft {
+                if sends {
                     Button { id: "invoice-mark-sent", label: tr.invoices_mark_sent(), disabled: busy(), onclick: mark_sent }
                 }
                 if manages && inv.status == InvoiceStatus::Sent {
@@ -213,7 +214,13 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
                 }
             }
             if imported.is_some() {
-                p { class: "text-sm text-muted mt-4", {tr.invoices_imported_note()} }
+                p { class: "text-sm text-muted mt-4",
+                    if inv.status == InvoiceStatus::Draft {
+                        {tr.invoices_imported_draft_note()}
+                    } else {
+                        {tr.invoices_imported_note()}
+                    }
+                }
             }
             if !inv.subject.is_empty() {
                 div { class: "mt-4",
@@ -284,11 +291,6 @@ fn Detail(data: InvoiceDetailView, onchanged: EventHandler<()>) -> Element {
             section { class: "mt-6",
                 h2 { class: "card-title", {tr.invoices_notes()} }
                 p { class: "text-secondary wrap-anywhere", "{notes}" }
-            }
-        }
-        ToastContainer {
-            if let Some(message) = notice() {
-                Toast { message, variant: "success", icon: "✓", dismissible: true, ondismiss: dismiss }
             }
         }
     }

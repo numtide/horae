@@ -58,6 +58,9 @@ pub mod screen_state;
 pub mod select_field;
 #[path = "../src/components/session.rs"]
 pub mod session;
+#[allow(dead_code)]
+#[path = "../src/components/synced.rs"]
+pub mod synced;
 #[path = "../src/components/table.rs"]
 pub mod table;
 #[path = "../src/components/toast.rs"]
@@ -69,7 +72,7 @@ mod components {
     pub use super::{
         back_link, badge, button, card, combobox, confirm_dialog, controls, date_field, debounce,
         filter_bar, form, icons, menu, modal, page_header, screen_state, select_field, session,
-        table, toast, today,
+        synced, table, toast, today,
     };
 }
 #[path = "../src/pages/clients.rs"]
@@ -91,8 +94,10 @@ mod models {
     };
     pub use super::{
         client::Client,
+        invoice::Invoice,
         organization::{OrgBranding, branding_value_error},
         project::{Project, ProjectBudgetOverview, ProjectDetails, ProjectTagLink},
+        server_fns::ProjectSpend,
     };
 }
 
@@ -170,7 +175,9 @@ fn app(probe: Probe) -> Element {
     use_context_provider(|| probe);
     // AppLayout provides the session above every page.
     session::use_session_provider()?;
+    toast::use_toast_provider();
     rsx! {
+        toast::ToastStack {}
         HistoryProvider {
             history: move |_| Rc::new(MemoryHistory::with_initial_path(initial_path.clone())) as Rc<dyn History>,
             Router::<route::Route> {}
@@ -179,8 +186,10 @@ fn app(probe: Probe) -> Element {
 }
 
 mod route {
+    pub use super::clients::ClientFilter;
     pub use super::edit_return::EditReturn;
     pub use super::invoices::InvoiceFilter;
+    pub use super::projects::ProjectFilter;
     use super::*;
     use clients::{ClientDetail, ClientList};
     use invoices::{
@@ -192,8 +201,8 @@ mod route {
     #[derive(Clone, PartialEq, Routable)]
     pub enum Route {
         #[layout(Layout)]
-        #[route("/clients")]
-        ClientList {},
+        #[route("/clients?:..filter")]
+        ClientList { filter: ClientFilter },
         #[route("/clients/:id")]
         ClientDetail { id: Uuid },
         #[route("/invoices?:..filter")]
@@ -210,8 +219,8 @@ mod route {
         EditInvoice { id: Uuid },
         #[route("/invoices/:id")]
         InvoiceDetail { id: Uuid },
-        #[route("/projects")]
-        ProjectList {},
+        #[route("/projects?:..filter")]
+        ProjectList { filter: ProjectFilter },
         #[route("/projects/client/:client")]
         ProjectsForClient { client: String },
         #[route("/projects/new")]
@@ -372,7 +381,12 @@ async fn pending_or_failed_client_navigation_never_shows_previous_identity_or_wo
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("Try again"), "{html}");
     assert!(!html.contains("No projects"), "{html}");
-    assert_eq!(*probe.client_invoice_requests.borrow(), [first]);
+    // The second client's invoices start beside its view (the session holds
+    // the grant) and show only once the view admits them.
+    assert_eq!(
+        *probe.client_invoice_requests.borrow(),
+        [first, Uuid::from_u128(2)]
+    );
 }
 
 #[tokio::test]
@@ -933,33 +947,18 @@ fn is_administrator(own: &Result<own_permissions::OwnPermissions, ServerFnError>
     matches!(own, Ok(own) if own.is_administrator)
 }
 
-// Mirrors the production helper only for tests that opt into client or project activity.
-fn run_action<O: 'static, T: 'static>(
-    future: impl std::future::Future<Output = Result<O, ServerFnError>> + 'static,
-    mut resource: Resource<T>,
-    mut error: Signal<Option<String>>,
-    on_ok: impl FnOnce() + 'static,
-) {
-    let probe = consume_context::<Probe>();
-    assert!(
-        probe.allow_client_activity || probe.allow_project_activity,
-        "navigation must not trigger a mutation"
-    );
-    spawn(async move {
-        match future.await {
-            Ok(_) => {
-                error.set(None);
-                on_ok();
-                resource.restart();
-            }
-            Err(problem) => error.set(Some(problem.to_string())),
-        }
-    });
-}
-
 mod server_fns {
     use super::*;
     use assignment::Assignment;
+
+    /// The Harvest mirror is off in these tests.
+    pub mod mirror {
+        use dioxus::prelude::ServerFnError;
+
+        pub async fn harvest_mirror_read_only() -> Result<bool, ServerFnError> {
+            Ok(false)
+        }
+    }
     use client::Client;
     use invoice::{Invoice, InvoiceDetailView, InvoiceListItem, InvoiceWithLines};
     use organization::OrgBranding;
@@ -1022,6 +1021,17 @@ mod server_fns {
         _branding: OrgBranding,
         _expected: OrgBranding,
     ) -> Result<OrgBranding, ServerFnError> {
+        unreachable!("detail navigation never opens invoice settings")
+    }
+
+    pub async fn get_invoice_rounding() -> Result<horae_core::types::RoundingMethod, ServerFnError>
+    {
+        unreachable!("detail navigation never opens invoice settings")
+    }
+
+    pub async fn set_invoice_rounding(
+        _method: horae_core::types::RoundingMethod,
+    ) -> Result<horae_core::types::RoundingMethod, ServerFnError> {
         unreachable!("detail navigation never opens invoice settings")
     }
 
@@ -1103,6 +1113,7 @@ mod server_fns {
             can_manage: !probe.member && !probe.reader,
             can_read_invoices: !probe.member && !probe.reader,
             details: get_client_details(id).await?,
+            synced_from_harvest: false,
         })
     }
     pub async fn create_client_profile(
@@ -1307,6 +1318,7 @@ mod server_fns {
             team,
             tasks,
             budget: None,
+            synced_from_harvest: false,
         })
     }
     pub async fn list_project_spend(

@@ -98,7 +98,7 @@ if (!selectionOnly && !fixturesOnly) {
     console.log('PASS: keyboard selection, mixed/select-all states and Actions count');
 
     await all.click();
-    const search = page.getByRole('textbox', { name: 'Search by project or client' });
+    const search = page.getByRole('searchbox', { name: 'Search by project or client' });
     await search.fill('Bulk project 1');
     await expect(first).toHaveAttribute('aria-checked', 'false');
     await all.click();
@@ -193,7 +193,7 @@ if (!selectionOnly && !fixturesOnly) {
     hold = false;
     release();
     await expect(dialog).not.toBeVisible();
-    await expect(page.getByRole('status').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
     await expect(page.locator('.proj-row')).toHaveCount(0);
     await page.getByRole('button', { name: /^Active projects/ }).click();
     await page.getByRole('menuitem', { name: /^Archived projects/ }).click();
@@ -201,7 +201,7 @@ if (!selectionOnly && !fixturesOnly) {
     await all.click();
     dialog = await confirmDialog('Reactivate');
     await dialog.getByRole('button', { name: 'Reactivate projects', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Reactivated 2 projects' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Reactivated 2 projects' })).toBeVisible();
     console.log('PASS: cancel/focus, failure retry, pending guard and archive/reactivate confirmation');
 
     amount = 101; fixtures = undefined;
@@ -229,7 +229,7 @@ if (!selectionOnly && !fixturesOnly) {
     await page.unroute('**/api/**');
     const sql = query => execFileSync('psql', [process.env.DATABASE_URL, '-XAt', '-v', 'ON_ERROR_STOP=1', '-c', query], { encoding: 'utf8' }).trim();
     const history = () => ['projects', 'tasks', 'project_tasks', 'assignments', 'time_entries', 'invoices', 'invoice_line_items']
-      .map(table => sql(`SELECT coalesce(jsonb_agg(${table === 'projects' ? "to_jsonb(t) - 'active' - 'edit_revision' - 'updated_at'" : 'to_jsonb(t)'} ORDER BY to_jsonb(t)), '[]') FROM ${table} t`));
+      .map(table => sql(`SELECT coalesce(jsonb_agg(${table === 'projects' ? "to_jsonb(t) - 'active' - 'archived_at' - 'edit_revision' - 'updated_at'" : 'to_jsonb(t)'} ORDER BY to_jsonb(t)), '[]') FROM ${table} t`));
     const revisions = () => JSON.parse(sql('SELECT jsonb_object_agg(id, edit_revision) FROM projects'));
     const originalRevisions = revisions();
     const originalHistory = history();
@@ -243,7 +243,7 @@ if (!selectionOnly && !fixturesOnly) {
     await trigger.click();
     await bulkMenu.getByRole('menuitem', { name: 'Archive projects', exact: true }).click();
     await page.getByRole('dialog').getByRole('button', { name: 'Archive projects', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Archived 2 projects' })).toBeVisible();
     assert.deepEqual(history(), originalHistory, 'Archiving changes status only, not billing/history/assignments');
     assert.deepEqual(revisions(), Object.fromEntries(Object.entries(originalRevisions).map(([id, revision]) => [id, revision + 1])),
       'Each archived project invalidates an open editor exactly once');

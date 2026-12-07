@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT grants FROM harvest_permission_grants\n                      WHERE org_id = $1 AND user_id = $2 AND suspended",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "grants",
+        "type_info": "TextArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "eac11e15d1ca43a8d7434650bb620475f75013fb63eaac1c45121caa617ed78a"
+}

@@ -34,9 +34,10 @@ fn AppPage(id: Uuid) -> Element {
     let dialog = use_signal(|| None::<AppDialog>);
     let mut change_error = use_signal(|| None::<String>);
     let toggling = use_signal(|| None::<Uuid>);
+    let toasts = crate::components::toast::use_toast();
     let on_toggle = use_callback(move |(id, enabled): (Uuid, bool)| {
         change_error.set(None);
-        super::toggle(id, enabled, toggling, change_error, tr, move || {
+        super::toggle(id, enabled, toggling, change_error, tr, toasts, move || {
             app.restart()
         });
     });
@@ -144,8 +145,9 @@ fn Authorizations(
     let mut revoking = use_signal(|| None::<(Uuid, String)>);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let toasts = crate::components::toast::use_toast();
     let revoke = use_callback(move |_| {
-        let Some((id, _)) = revoking.peek().clone() else {
+        let Some((id, name)) = revoking.peek().clone() else {
             return;
         };
         if busy() {
@@ -159,6 +161,7 @@ fn Authorizations(
             match result {
                 Ok(()) => {
                     revoking.set(None);
+                    toasts.success(tr.apps_revoked_toast(&name));
                     on_changed.call(());
                 }
                 Err(_) => error.set(Some(tr.apps_revoke_failed())),

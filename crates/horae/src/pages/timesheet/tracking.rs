@@ -19,6 +19,7 @@ pub(super) fn editable(
 ) -> bool {
     loaded
         && entry.state == horae_core::types::EntryState::Open
+        && !entry.synced_from_harvest
         && eligible(options, entry.project_id, entry.task_id)
 }
 

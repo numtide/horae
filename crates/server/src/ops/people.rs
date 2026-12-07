@@ -231,6 +231,11 @@ pub async fn add(
             if profile != BuiltInProfile::Member && !actor.administrator() {
                 return Err(OpError::forbidden(PROFILE_NEEDS_ADMINISTRATOR));
             }
+            // A sign-in's provisioning (System) and the operator's CLI still
+            // add people: they are how someone reaches Horae at all.
+            super::upstream::gate(tx, actor, super::upstream::Entity::Person, None)
+                .await?
+                .require()?;
         }
         Channel::Token { .. } | Channel::OAuth { .. } => {
             return Err(OpError::forbidden(TOKEN_ADDS_NO_ONE));
@@ -457,7 +462,11 @@ async fn identity(
 /// Whether another active administrator remains. Their accounts are locked
 /// `FOR SHARE` until commit, as the permission editor's check does, so they
 /// cannot be archived meanwhile.
-async fn other_administrator(tx: &mut Tx, org_id: Uuid, exclude: Uuid) -> Result<bool, OpError> {
+pub(crate) async fn other_administrator(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    exclude: Uuid,
+) -> sqlx::Result<bool> {
     let found = sqlx::query_scalar!(
         "SELECT u.id FROM users u
            JOIN person_permission_states p ON p.org_id = u.org_id AND p.user_id = u.id
@@ -467,7 +476,7 @@ async fn other_administrator(tx: &mut Tx, org_id: Uuid, exclude: Uuid) -> Result
         org_id,
         exclude,
     )
-    .fetch_all(&mut **tx)
+    .fetch_all(conn)
     .await?;
     Ok(!found.is_empty())
 }

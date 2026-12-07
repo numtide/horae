@@ -32,6 +32,8 @@ pub struct RowFailure {
     pub reason: String,
     pub person: Option<PersonError>,
     pub entry_kind: Option<EntryErrorKind>,
+    /// A correction with no original yet: the run may still bring one.
+    pub uncorrected: bool,
 }
 
 impl RowFailure {
@@ -40,6 +42,7 @@ impl RowFailure {
             reason: reason.into(),
             person: None,
             entry_kind: None,
+            uncorrected: false,
         }
     }
 
@@ -59,13 +62,12 @@ impl RowFailure {
         name: Option<&str>,
     ) -> Self {
         Self {
-            reason: reason.into(),
             person: Some(PersonError {
                 kind,
                 email: email.map(str::to_owned),
                 name: name.map(str::to_owned).filter(|n| !n.is_empty()),
             }),
-            entry_kind: None,
+            ..Self::new(reason)
         }
     }
 }
@@ -145,13 +147,25 @@ pub struct RunCache {
     /// What the invoice phase made of each Harvest invoice, by Harvest id.
     #[serde(default)]
     invoices: HashMap<i64, InvoiceSlot>,
+    /// The account has its invoices feature off: the run lists no invoices,
+    /// so it cannot tell whether an entry is still on an imported one.
+    #[serde(default)]
+    pub invoices_off: bool,
+    /// People whose inactive Harvest assignment makes them members of a
+    /// project billed by person once they have time on it, with the
+    /// assignment's rate, by project and person.
+    #[serde(default)]
+    members_on_time: HashMap<Uuid, HashMap<Uuid, Option<i64>>>,
+    /// Corrections (negative hours) whose original the run has not applied
+    /// yet: it may come on a later page.
+    #[serde(default)]
+    corrections: Vec<SourceRow>,
 }
 
 /// A Harvest invoice as the entries of the same run see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum InvoiceSlot {
     Imported { id: Uuid, voided: bool },
-    Draft,
     Failed,
 }
 
@@ -179,6 +193,31 @@ impl RunCache {
         self.failed_parents.contains(&(entity, id))
     }
 
+    /// Keep a correction for a later page, whose original may be there.
+    pub fn defer_correction(&mut self, row: SourceRow) {
+        self.corrections.push(row);
+    }
+
+    pub fn take_corrections(&mut self) -> Vec<SourceRow> {
+        std::mem::take(&mut self.corrections)
+    }
+
+    pub fn add_member_on_time(&mut self, project_id: Uuid, user_id: Uuid, rate: Option<i64>) {
+        self.members_on_time
+            .entry(project_id)
+            .or_default()
+            .insert(user_id, rate);
+    }
+
+    /// The rate the person joins the project at when they have time on it,
+    /// if their inactive assignment keeps them there.
+    pub fn member_on_time(&self, project_id: Uuid, user_id: Uuid) -> Option<Option<i64>> {
+        self.members_on_time
+            .get(&project_id)?
+            .get(&user_id)
+            .copied()
+    }
+
     pub fn set_invoice(&mut self, harvest_id: i64, slot: InvoiceSlot) {
         self.invoices.insert(harvest_id, slot);
     }
@@ -194,6 +233,18 @@ impl RunCache {
 
     pub fn project_by_harvest_id(&self, id: i64) -> Option<Uuid> {
         self.get(ParentKind::Project, &format!("hid:{id}"))
+    }
+
+    /// Records a parent an earlier run imported, so a row naming its Harvest
+    /// id resolves to it without a lookup and is not counted again.
+    pub fn seed_parent(&mut self, kind: ParentKind, harvest_id: i64, id: Uuid) {
+        self.map_mut(kind).insert(format!("hid:{harvest_id}"), id);
+    }
+
+    /// Records the account a normalized email resolves to.
+    pub fn seed_user(&mut self, email: &str, id: Uuid) {
+        self.users
+            .insert(UserKey::Email(keys::normalize(email)), id);
     }
 
     pub fn person_counted(&self, id: Uuid) -> bool {
@@ -436,12 +487,17 @@ pub async fn resolve_client(
         return Ok(Resolved::existing(ParentKind::Client, ck, id));
     }
 
-    // Natural-key fallback: normalized name within the org.
+    // Natural-key fallback: normalized name within the org, among the clients
+    // no other Harvest client was imported into.
     let nk = keys::client_key(row.client_name);
     if let Some(id) = sqlx::query_scalar!(
-        "SELECT id FROM clients WHERE org_id = $1 AND harvest_norm(name) = $2",
+        "SELECT id FROM clients c WHERE org_id = $1 AND harvest_norm(name) = $2
+           AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                            WHERE m.org_id = $1 AND m.harvest_entity_type = 'client'
+                              AND m.horae_id = c.id AND m.harvest_import_id <> $3)",
         org.org_id,
         nk,
+        row.harvest_client_id,
     )
     .fetch_optional(&mut *conn)
     .await?
@@ -526,7 +582,9 @@ pub async fn resolve_project(
         return Ok(Resolved::existing(ParentKind::Project, ck, id));
     }
 
-    // Natural key: code when present, else (client, name).
+    // Natural key: code when present, else (client, name). Harvest does not
+    // keep codes unique, so a project another Harvest project was imported
+    // into is never a match: two Harvest ids never share a Horae project.
     let code = row
         .project_code
         .map(keys::trim_ws)
@@ -534,20 +592,28 @@ pub async fn resolve_project(
     let existing_id = match code {
         Some(code) => {
             sqlx::query_scalar!(
-                "SELECT id FROM projects WHERE org_id = $1 AND harvest_norm(code) = $2",
+                "SELECT id FROM projects p WHERE org_id = $1 AND harvest_norm(code) = $2
+                   AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                                    WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'
+                                      AND m.horae_id = p.id AND m.harvest_import_id <> $3)",
                 org.org_id,
                 keys::normalize(code),
+                row.harvest_project_id,
             )
             .fetch_optional(&mut *conn)
             .await?
         }
         None => {
             sqlx::query_scalar!(
-                "SELECT id FROM projects
-             WHERE org_id = $1 AND client_id = $2 AND harvest_norm(name) = $3",
+                "SELECT id FROM projects p
+             WHERE org_id = $1 AND client_id = $2 AND harvest_norm(name) = $3
+               AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                                WHERE m.org_id = $1 AND m.harvest_entity_type = 'project'
+                                  AND m.horae_id = p.id AND m.harvest_import_id <> $4)",
                 org.org_id,
                 client_id,
                 keys::normalize(row.project_name),
+                row.harvest_project_id,
             )
             .fetch_optional(&mut *conn)
             .await?
@@ -657,9 +723,13 @@ pub async fn resolve_task(
 
     let nk = keys::task_key(row.task_name);
     if let Some(id) = sqlx::query_scalar!(
-        "SELECT id FROM tasks WHERE org_id = $1 AND harvest_norm(name) = $2",
+        "SELECT id FROM tasks t WHERE org_id = $1 AND harvest_norm(name) = $2
+           AND NOT EXISTS (SELECT 1 FROM harvest_import_map m
+                            WHERE m.org_id = $1 AND m.harvest_entity_type = 'task'
+                              AND m.horae_id = t.id AND m.harvest_import_id <> $3)",
         org.org_id,
         nk,
+        row.harvest_task_id,
     )
     .fetch_optional(&mut *conn)
     .await?
@@ -682,14 +752,6 @@ pub async fn resolve_task(
     }
     // Harvest reports a task without a default rate as 0; zero is no rate.
     let default_rate_cents = rate_cents(row.billable_rate)?.filter(|&cents| cents != 0);
-    let rate_currency = row
-        .rate_currency
-        .map(|value| value.trim().to_ascii_uppercase())
-        .filter(|value| {
-            default_rate_cents.is_some()
-                && value.len() == 3
-                && value.bytes().all(|byte| byte.is_ascii_uppercase())
-        });
     let id = Uuid::now_v7();
     let mut wanted =
         free_harvest_id(conn, org.org_id, EntityType::Task, row.harvest_task_id).await?;
@@ -697,15 +759,14 @@ pub async fn resolve_task(
     // nothing; the next attempt leaves the number to the trigger.
     let api_id = loop {
         let inserted = sqlx::query_scalar!(
-        "INSERT INTO tasks (id, org_id, name, billable_default, default_rate_cents, active, default_rate_currency, is_default, harvest_id)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (org_id, harvest_id) DO NOTHING RETURNING harvest_id",
+        "INSERT INTO tasks (id, org_id, name, billable_default, default_rate_cents, active, is_default, harvest_id)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (org_id, harvest_id) DO NOTHING RETURNING harvest_id",
         id,
         org.org_id,
         name,
         row.task_billable_default,
         default_rate_cents,
         row.task_active,
-        rate_currency,
         row.task_is_default,
         wanted,
     )
@@ -744,12 +805,15 @@ pub async fn ensure_project_task(
     row: &SourceRow,
 ) -> Result<(), RowFailure> {
     // A cached link must not hide a malformed rate on a later source row.
-    let rate = rate_cents(row.billable_rate.as_deref())?;
+    let mut rate = rate_cents(row.billable_rate.as_deref())?;
     if cache.project_tasks.contains(&(project_id, task_id)) {
         return Ok(());
     }
-    // Configured overrides are denominated in the project currency. Existing
-    // links ignore incoming rates, and legacy projects keep their import rules.
+    // Configured overrides are denominated in the project currency. An API
+    // row in another currency gets the link without its rate, as its project
+    // reported the difference once; a CSV row has no project record to report
+    // it, so the row fails. Existing links ignore incoming rates, and legacy
+    // projects keep their import rules.
     if rate.is_some()
         && let Some(project) = sqlx::query!(
             "SELECT p.currency, o.default_currency FROM projects p
@@ -771,9 +835,12 @@ pub async fn ensure_project_task(
             .unwrap_or(&project.default_currency)
             .eq_ignore_ascii_case(&project.currency)
     {
-        return Err(RowFailure::new(
-            "imported task rate currency differs from the configured project currency",
-        ));
+        if row.harvest_project_id.is_none() {
+            return Err(RowFailure::new(
+                "imported task rate currency differs from the configured project currency",
+            ));
+        }
+        rate = None;
     }
     sqlx::query!(
         "INSERT INTO project_tasks (project_id, task_id, billable, rate_cents, active)
@@ -886,6 +953,233 @@ fn ambiguous_person(email: &str, name: &str) -> RowFailure {
 /// another request created meanwhile is matched instead; one elsewhere is
 /// reported. The "user created" event is queued with the account, so it is
 /// delivered exactly when the account commits.
+/// A person the import or the mirror created takes Harvest's `is_active`
+/// whenever it differs from the last value a run read for them, and the
+/// first time a run reads them (harvest-parity D-022). An account they
+/// matched by email keeps its own state (spec 019 FR-003). The person running
+/// the import or the mirror, and the organization's last active
+/// administrator, are never archived. No sign-in binding changes; rates and
+/// the zone follow their own functions below. Returns whether the state
+/// changed.
+pub async fn follow_harvest_active(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+) -> sqlx::Result<bool> {
+    // Read without a lock: most people a run reads have nothing to change,
+    // and a row lock here would hold up their own writes until the batch
+    // commits.
+    let Some(person) = sqlx::query!(
+        r#"SELECT u.active, m.harvest_active, m.created_at = u.created_at AS "created!"
+             FROM users u
+             JOIN harvest_import_map m
+               ON m.org_id = u.org_id AND m.harvest_entity_type = 'person' AND m.horae_id = u.id
+            WHERE u.id = $2 AND u.org_id = $1"#,
+        org_id,
+        user_id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?
+    else {
+        return Ok(false);
+    };
+    if person.harvest_active == Some(active) {
+        return Ok(false);
+    }
+    // Only a change in Harvest moves the account, so an archive or an
+    // activation done in Horae stays until Harvest changes its value.
+    let moved = if person.created && person.active != active {
+        set_active_from_harvest(conn, org_id, user_id, active).await?
+    } else {
+        Some(false)
+    };
+    // A refused archive is not recorded as seen, so the next run retries it.
+    if moved.is_some() {
+        record_harvest_active(conn, org_id, user_id, active).await?;
+    }
+    Ok(moved == Some(true))
+}
+
+/// A person the import or the mirror created takes Harvest's zone when it
+/// differs from the last one a run read, so a zone set in Horae stays until
+/// Harvest changes it. An account they matched keeps its own (spec 019
+/// FR-003). A zone name Horae does not know is left out and returned as the
+/// reason. Returns whether the account changed.
+pub async fn follow_harvest_timezone(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    timezone: Option<&str>,
+) -> sqlx::Result<(bool, Option<String>)> {
+    let Some(timezone) = timezone.map(str::trim).filter(|zone| !zone.is_empty()) else {
+        return Ok((false, None));
+    };
+    let Some(zone) = super::zones::iana(timezone) else {
+        return Ok((
+            false,
+            Some(format!(
+                "Harvest's time zone {timezone:?} has no IANA zone Horae knows"
+            )),
+        ));
+    };
+    if !super::provenance::harvest_changed(
+        &mut *conn,
+        org_id,
+        EntityType::Person,
+        user_id,
+        "timezone",
+        &timezone.into(),
+    )
+    .await?
+    {
+        return Ok((false, None));
+    }
+    let moved = sqlx::query!(
+        "UPDATE users u SET timezone = $3
+           FROM harvest_import_map m
+          WHERE u.id = $2 AND u.org_id = $1 AND u.timezone IS DISTINCT FROM $3
+            AND m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+            AND m.horae_id = u.id AND m.created_at = u.created_at",
+        org_id,
+        user_id,
+        zone.name(),
+    )
+    .execute(&mut *conn)
+    .await?
+    .rows_affected();
+    Ok((moved > 0, None))
+}
+
+/// A person the import or the mirror created takes Harvest's default
+/// billable rate and cost rate, each when it differs from the last one a run
+/// read, so a rate set in Horae stays until Harvest changes it
+/// (harvest-parity D-024). An account they matched keeps its own (spec 019
+/// FR-003). A rate Horae cannot keep exactly is left out and returned with
+/// its field. Returns whether the account changed.
+pub async fn follow_harvest_rates(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    user: &super::api_source::ApiUser,
+) -> sqlx::Result<(bool, Vec<super::billing::Skipped>)> {
+    let mut changed = false;
+    let mut skipped = Vec::new();
+    for (field, value) in [
+        ("default_hourly_rate", user.default_hourly_rate.as_ref()),
+        ("cost_rate", user.cost_rate.as_ref()),
+    ] {
+        let cents = match super::billing::rate(value) {
+            Ok(cents) => cents,
+            Err(reason) => {
+                skipped.push(super::billing::Skipped { field, reason });
+                continue;
+            }
+        };
+        if !super::provenance::harvest_changed(
+            &mut *conn,
+            org_id,
+            EntityType::Person,
+            user_id,
+            field,
+            &cents.into(),
+        )
+        .await?
+        {
+            continue;
+        }
+        let moved = sqlx::query!(
+            "UPDATE users u
+                SET billable_rate_cents = CASE WHEN $3 THEN $4 ELSE u.billable_rate_cents END,
+                    cost_rate_cents = CASE WHEN $3 THEN u.cost_rate_cents ELSE $4 END
+               FROM harvest_import_map m
+              WHERE u.id = $2 AND u.org_id = $1
+                AND m.org_id = u.org_id AND m.harvest_entity_type = 'person'
+                AND m.horae_id = u.id AND m.created_at = u.created_at
+                AND (CASE WHEN $3 THEN u.billable_rate_cents ELSE u.cost_rate_cents END)
+                    IS DISTINCT FROM $4",
+            org_id,
+            user_id,
+            field == "default_hourly_rate",
+            cents,
+        )
+        .execute(&mut *conn)
+        .await?
+        .rows_affected();
+        changed |= moved > 0;
+    }
+    Ok((changed, skipped))
+}
+
+/// Applies a due change under the account's lock. Returns whether the
+/// account moved, or `None` when the archive is refused: the person runs
+/// the import or the mirror, or is the last administrator.
+async fn set_active_from_harvest(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+) -> sqlx::Result<Option<bool>> {
+    // The account is locked before the other administrators are, as
+    // `ops::people::set_active` locks its target.
+    let person = sqlx::query!(
+        r#"SELECT u.active,
+                  COALESCE(s.is_administrator, false) AS "administrator!",
+                  (EXISTS (SELECT 1 FROM horae_jobs j
+                            WHERE j.org_id = $1 AND j.status = 'running'
+                              AND j.kind IN ('harvest_api_import', 'harvest_csv_import',
+                                             'harvest_mirror_pass')
+                              AND j.original_requester_id = u.id)
+                   OR EXISTS (SELECT 1 FROM harvest_mirrors h
+                               WHERE h.org_id = $1 AND h.authority_id = u.id)) AS "runs!"
+             FROM users u
+             LEFT JOIN person_permission_states s ON s.org_id = u.org_id AND s.user_id = u.id
+            WHERE u.id = $2 AND u.org_id = $1
+            FOR NO KEY UPDATE OF u"#,
+        org_id,
+        user_id,
+    )
+    .fetch_one(&mut *conn)
+    .await?;
+    if person.active == active {
+        return Ok(Some(false));
+    }
+    if !active
+        && (person.runs
+            || person.administrator
+                && !crate::ops::people::other_administrator(&mut *conn, org_id, user_id).await?)
+    {
+        return Ok(None);
+    }
+    sqlx::query!(
+        "UPDATE users SET active = $3 WHERE id = $2 AND org_id = $1",
+        org_id,
+        user_id,
+        active,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(Some(true))
+}
+
+async fn record_harvest_active(
+    conn: &mut sqlx::PgConnection,
+    org_id: Uuid,
+    user_id: Uuid,
+    active: bool,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE harvest_import_map SET harvest_active = $3
+          WHERE org_id = $1 AND harvest_entity_type = 'person' AND horae_id = $2",
+        org_id,
+        user_id,
+        active,
+    )
+    .execute(&mut *conn)
+    .await?;
+    Ok(())
+}
+
 async fn create_person(
     conn: &mut sqlx::PgConnection,
     org_id: Uuid,
@@ -1070,7 +1364,7 @@ pub async fn resolve_user(
 }
 
 /// The row's currency when it is a plausible 3-letter code, else the org default.
-fn currency_or(row_currency: Option<&str>, default: &str) -> String {
+pub(super) fn currency_or(row_currency: Option<&str>, default: &str) -> String {
     match row_currency.map(str::trim).filter(|c| c.len() == 3) {
         Some(c) => c.to_uppercase(),
         None => default.to_string(),

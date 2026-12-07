@@ -21,6 +21,28 @@ pub struct SeedIds {
     pub task_id: Uuid,
 }
 
+/// `text` with every hyphenated UUID replaced by `<uuid>`. A test that checks
+/// a payload for a planted number (`!payload.contains("4321")`) checks this
+/// instead: a UUID's hex holds digit runs, and a v7 one starts with the clock,
+/// so the number turns up in an id now and then.
+pub fn without_uuids(text: &str) -> String {
+    let mut masked = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(next) = rest.chars().next() {
+        match rest.get(..36).filter(|head| Uuid::try_parse(head).is_ok()) {
+            Some(_) => {
+                masked.push_str("<uuid>");
+                rest = &rest[36..];
+            }
+            None => {
+                masked.push(next);
+                rest = &rest[next.len_utf8()..];
+            }
+        }
+    }
+    masked
+}
+
 /// Wait for a real database lock dependency, rather than guessing task timing.
 pub async fn wait_for_blocked(pool: &PgPool, blocker: i32) {
     wait_for_waiters(pool, blocker, 1).await;
@@ -123,6 +145,13 @@ pub async fn repeatable_read_pool(pool: &PgPool) -> PgPool {
             .unwrap();
     assert_eq!(isolation, "repeatable read");
     rr
+}
+
+/// The upstream a test build answers with when nothing registered one, as
+/// the binary registers it at startup: the operations meet the mirror's guard
+/// whichever test runs first.
+pub fn upstream() -> std::sync::Arc<dyn crate::ops::upstream::Upstream> {
+    std::sync::Arc::new(crate::importers::harvest::mirror::HarvestMirror)
 }
 
 /// Seed the minimal tenant, giving the user `profile`'s permission state, and
@@ -284,6 +313,44 @@ pub async fn assert_minutes_cannot_rise(pool: &PgPool, entry_id: Uuid) {
     );
 }
 
+/// The organization of `testing/pricing.sql` and the ids the tests use.
+pub struct PricingIds {
+    pub org_id: Uuid,
+    pub admin_id: Uuid,
+    pub manager_id: Uuid,
+    pub member_id: Uuid,
+    /// The project without settings, which every person works on.
+    pub legacy_project_id: Uuid,
+}
+
+/// Loads `testing/pricing.sql`, every way an entry is priced, and gives its
+/// administrator, project manager (of two projects) and member their
+/// built-in permission states.
+pub async fn pricing_fixture(pool: &PgPool) -> PricingIds {
+    sqlx::raw_sql(include_str!("testing/pricing.sql"))
+        .execute(pool)
+        .await
+        .unwrap();
+    let ids = PricingIds {
+        org_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000001),
+        admin_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000011),
+        manager_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000012),
+        member_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000013),
+        legacy_project_id: Uuid::from_u128(0x0195aaaa_0000_7000_8000_000000000031),
+    };
+    let mut connection = pool.acquire().await.unwrap();
+    for (user_id, profile) in [
+        (ids.admin_id, BuiltInProfile::Administrator),
+        (ids.manager_id, BuiltInProfile::ProjectManager),
+        (ids.member_id, BuiltInProfile::Member),
+    ] {
+        provisioning::provision(&mut connection, ids.org_id, user_id, profile)
+            .await
+            .unwrap();
+    }
+    ids
+}
+
 /// The built-in profile a person's permission state holds, and whether it is
 /// the Administrator state. `None` when the person has no state, or one that
 /// came from a template or an individual selection.
@@ -426,4 +493,16 @@ async fn lock_project_revision(
     .fetch_optional(db)
     .await
     .map(|row| row.is_some())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn without_uuids_masks_ids_but_not_numbers() {
+        let text = r#"{"id":"01a24321-8765-7abc-8def-0123456789ab","rate":4321,"note":"é"}"#;
+        assert_eq!(
+            super::without_uuids(text),
+            r#"{"id":"<uuid>","rate":4321,"note":"é"}"#
+        );
+    }
 }

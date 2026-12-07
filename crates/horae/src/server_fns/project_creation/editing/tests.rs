@@ -373,14 +373,13 @@ async fn saves_recheck_current_authority_and_do_not_repeat_noops(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+        // A member is refused; the deactivated session is signed out.
+        let refused = if active { FORBIDDEN } else { UNAUTHORIZED };
         assert!(matches!(
             save_editable_project(&pool, owner.user_id, owner.org_id, &request, false)
                 .await
                 .unwrap_err(),
-            ServerFnError::ServerError {
-                code: FORBIDDEN,
-                ..
-            }
+            ServerFnError::ServerError { code, .. } if code == refused
         ));
     }
 }
@@ -610,6 +609,50 @@ async fn foreign_actor_cannot_save_or_retry_another_organizations_edit(pool: PgP
             ..
         }
     ));
+}
+
+/// A legacy project keeps its currency, here JPY, and its money budget must be
+/// a whole number of yen: the form says so instead of the database refusing
+/// the row.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_legacy_yen_budget_with_decimals_is_refused_on_its_field(pool: PgPool) {
+    let owner = seed(&pool, BuiltInProfile::Administrator).await;
+    sqlx::query!(
+        "UPDATE projects SET project_type = 'retainer', currency = 'JPY' WHERE id = $1",
+        owner.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut request = edit_request(
+        load_editable_project(&pool, owner.user_id, owner.org_id, owner.project_id)
+            .await
+            .unwrap(),
+    );
+    request.form.budget_mode = BudgetMode::TotalFees;
+    request.form.budget_value = "10.50".into();
+    let error = save_editable_project(&pool, owner.user_id, owner.org_id, &request, false)
+        .await
+        .unwrap_err();
+    let ServerFnError::ServerError {
+        code,
+        message,
+        details,
+    } = &error
+    else {
+        panic!("{error:?}");
+    };
+    assert_eq!(*code, BAD_REQUEST, "{error:?}");
+    assert_eq!(message, "Budget: JPY amounts have no decimal places");
+    assert_eq!(
+        details.as_ref().and_then(|details| details.get("field")),
+        Some(&serde_json::json!("budget_value"))
+    );
+
+    request.form.budget_value = "10".into();
+    save_editable_project(&pool, owner.user_id, owner.org_id, &request, false)
+        .await
+        .unwrap();
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -988,12 +1031,11 @@ async fn editor_rechecks_tenant_grants_and_active_status(pool: PgPool) {
         let error = load_editable_project(&pool, owner.user_id, owner.org_id, owner.project_id)
             .await
             .unwrap_err();
+        // A member is refused; the deactivated session is signed out.
+        let refused = if active { FORBIDDEN } else { UNAUTHORIZED };
         assert!(matches!(
             error,
-            ServerFnError::ServerError {
-                code: FORBIDDEN,
-                ..
-            }
+            ServerFnError::ServerError { code, .. } if code == refused
         ));
     }
 }
@@ -1222,23 +1264,35 @@ async fn editor_recovers_each_budget_scope_without_turning_absence_into_zero(poo
 /// A task without a default (an imported Harvest 0) links with no rate, so
 /// task billing falls back to the client's default rate.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
-async fn linked_task_inherits_its_default_rate_only_in_the_project_currency(pool: PgPool) {
+async fn linked_task_applies_its_template_in_any_project_currency(pool: PgPool) {
     for (default, currency, rate, expected) in [
-        (Some(8000), None, "", None),
-        (Some(8000), Some("USD"), "", None),
-        (Some(8000), Some("EUR"), "", Some(Some(8000))),
-        (Some(8000), Some("USD"), "12.34", Some(Some(1234))),
-        (None, None, "", Some(None)),
+        (Some(8050), "EUR", "", Some(8050)),
+        // The editor saves only supported billing currencies, so no JPY here.
+        (Some(8050), "CHF", "", Some(8050)),
+        (Some(8050), "USD", "12.34", Some(1234)),
+        (None, "EUR", "", None),
     ] {
-        let (owner, original) = configured_fixture(&pool).await;
+        let (owner, mut original) = configured_fixture(&pool).await;
+        if currency != "EUR" {
+            sqlx::query!(
+                "UPDATE projects SET currency = $2 WHERE id = $1",
+                original.id,
+                currency
+            )
+            .execute(&pool)
+            .await
+            .unwrap();
+            original = load_editable_project(&pool, owner.user_id, owner.org_id, original.id)
+                .await
+                .unwrap();
+        }
         let task_id = Uuid::now_v7();
         sqlx::query!(
-            "INSERT INTO tasks (id,org_id,name,billable_default,default_rate_cents,default_rate_currency)
-             VALUES ($1,$2,'Catalog default',true,$3,$4)",
+            "INSERT INTO tasks (id,org_id,name,billable_default,default_rate_cents)
+             VALUES ($1,$2,'Catalog default',true,$3)",
             task_id,
             owner.org_id,
             default,
-            currency,
         )
         .execute(&pool)
         .await
@@ -1262,22 +1316,8 @@ async fn linked_task_inherits_its_default_rate_only_in_the_project_currency(pool
         .fetch_optional(&pool)
         .await
         .unwrap();
-        if let Some(expected) = expected {
-            result.unwrap();
-            assert_eq!(stored, Some(expected), "{default:?} {currency:?} {rate:?}");
-        } else {
-            assert!(
-                matches!(
-                    result,
-                    Err(ServerFnError::ServerError {
-                        code: BAD_REQUEST,
-                        ..
-                    })
-                ),
-                "{currency:?}: {result:?}"
-            );
-            assert_eq!(stored, None, "{currency:?}");
-        }
+        result.unwrap();
+        assert_eq!(stored, Some(expected), "{default:?} {currency} {rate:?}");
     }
 }
 
@@ -1295,8 +1335,8 @@ async fn added_task_links_inherit_default_rates_only_for_task_billing(pool: PgPo
         let (owner, original) = configured_fixture(&pool).await;
         let task_id = Uuid::now_v7();
         sqlx::query!(
-            "INSERT INTO tasks (id,org_id,name,billable_default,default_rate_cents,default_rate_currency)
-             VALUES ($1,$2,'Catalog default',true,8000,'EUR')",
+            "INSERT INTO tasks (id,org_id,name,billable_default,default_rate_cents)
+             VALUES ($1,$2,'Catalog default',true,8000)",
             task_id,
             owner.org_id,
         )

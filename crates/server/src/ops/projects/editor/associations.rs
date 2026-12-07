@@ -5,6 +5,7 @@ use crate::models::project_creation::{
 };
 use crate::plugin::AppEvent;
 use crate::plugin::event::AssignmentPayload;
+use horae_core::money::RateTemplate;
 use horae_core::permissions::rates::RateEdit;
 use std::collections::HashSet;
 
@@ -12,13 +13,14 @@ use std::collections::HashSet;
 /// to or removed from the team, to dispatch once the edit commits.
 pub async fn save(
     tx: &mut Tx,
-    org_id: Uuid,
+    actor: &Actor,
     before: &EditableProject,
     form: &ProjectForm,
     may_write_costs: bool,
     may_write_tasks: bool,
     unchanged: &[ProtectedProjectField],
 ) -> Result<Vec<AppEvent>, OpError> {
+    let org_id = actor.org_id();
     let org_currency = sqlx::query_scalar!(
         "SELECT default_currency FROM organizations WHERE id=$1",
         org_id
@@ -54,7 +56,7 @@ pub async fn save(
             save_member_budget(tx, org_id, before.id, member, form.budget_mode).await?;
         }
     }
-    save_tasks(tx, org_id, before, form, may_write_tasks, unchanged).await?;
+    save_tasks(tx, actor, before, form, may_write_tasks, unchanged).await?;
     // Remove access links before assignments; retained links must never depend
     // on cascading deletion of a still-used teammate.
     for member in &before.form.team {
@@ -262,12 +264,13 @@ async fn save_member_budget(
 
 async fn save_tasks(
     tx: &mut Tx,
-    org_id: Uuid,
+    actor: &Actor,
     before: &EditableProject,
     form: &ProjectForm,
     may_write_tasks: bool,
     unchanged: &[ProtectedProjectField],
 ) -> Result<(), OpError> {
+    let org_id = actor.org_id();
     let mut selected = HashSet::new();
     for task in &form.tasks {
         let task_id = match &task.source {
@@ -289,6 +292,10 @@ async fn save_tasks(
                             "Current task catalog editing authority is required",
                         ));
                     }
+                    // A new catalog task, which the mirror refuses like any other.
+                    crate::ops::upstream::gate(tx, actor, crate::ops::upstream::Entity::Task, None)
+                        .await?
+                        .require()?;
                     let id = Uuid::now_v7();
                     sqlx::query!(
                         "INSERT INTO tasks (id,org_id,name,billable_default) VALUES ($1,$2,$3,$4)",
@@ -321,9 +328,20 @@ async fn save_tasks(
                 ProjectFormField::Task(task.id),
             ));
         }
-        let catalog = sqlx::query!("SELECT active, default_rate_cents, default_rate_currency FROM tasks WHERE id=$1 AND org_id=$2 FOR SHARE", task_id, org_id)
-            .fetch_optional(&mut **tx).await.map_err(storage)?
-            .ok_or_else(|| with_field(OpError::not_found("Task not found"), ProjectFormField::Task(task.id)))?;
+        let catalog = sqlx::query!(
+            "SELECT active, default_rate_cents FROM tasks WHERE id=$1 AND org_id=$2 FOR SHARE",
+            task_id,
+            org_id
+        )
+        .fetch_optional(&mut **tx)
+        .await
+        .map_err(storage)?
+        .ok_or_else(|| {
+            with_field(
+                OpError::not_found("Task not found"),
+                ProjectFormField::Task(task.id),
+            )
+        })?;
         if !catalog.active && previous != Some(task) {
             return Err(with_field(
                 OpError::conflict(
@@ -346,20 +364,10 @@ async fn save_tasks(
         .map_err(|error| with_field(error, ProjectFormField::TaskRate(task.id)))?;
         let reset_rate = !unchanged.contains(&ProtectedProjectField::TaskRate(task.id));
         if before.configured && task_rates && reset_rate && rate.is_none() {
-            if catalog.default_rate_cents.is_some()
-                && !catalog
-                    .default_rate_currency
-                    .as_deref()
-                    .is_some_and(|currency| {
-                        currency.eq_ignore_ascii_case(super::save::project_currency(before))
-                    })
-            {
-                return Err(with_field(
-                    OpError::bad_input("Enter an explicit task rate in the project currency."),
-                    ProjectFormField::TaskRate(task.id),
-                ));
-            }
-            rate = catalog.default_rate_cents;
+            rate = catalog
+                .default_rate_cents
+                .and_then(RateTemplate::from_hundredths)
+                .map(|template| template.apply(super::save::project_currency(before)));
         }
         let billable = if previous.is_some_and(|previous| previous.billable == task.billable) {
             task.billable

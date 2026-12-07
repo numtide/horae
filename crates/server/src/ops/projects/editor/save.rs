@@ -1,5 +1,5 @@
 use super::super::form::{
-    ValidatedProject, form_payload, optional_amount, validate_project_form, with_field,
+    ValidatedProject, budget_step, form_payload, optional_amount, validate_project_form, with_field,
 };
 use super::*;
 use crate::models::Project;
@@ -46,6 +46,14 @@ pub async fn save(
     }
     let (org_id, actor_id) = (actor.org_id(), actor.id());
     authorize_write(tx, actor, request.project_id).await?;
+    crate::ops::upstream::gate(
+        tx,
+        actor,
+        crate::ops::upstream::Entity::Project,
+        Some(request.project_id),
+    )
+    .await?
+    .require()?;
     // `None` binds to no one, which an edit may not do.
     let changed_session =
         || OpError::conflict(SESSION_CHANGED).with_reason(PROJECT_EDITOR_SESSION_CHANGED);
@@ -352,7 +360,7 @@ pub async fn save(
         save_tags(tx, org_id, request.project_id, &parsed.tags).await?;
         team_events = super::associations::save(
             tx,
-            org_id,
+            actor,
             &before,
             form,
             may_write_costs,
@@ -451,6 +459,9 @@ fn validate_edit(
     validation_form.project_type = ProjectType::TimeAndMaterials;
     validation_form.rate_mode = RateMode::Person;
     let mut parsed = validate_project_form(&validation_form, "EUR", email_available)?;
+    // The budget's step is the project's own currency, not the stand-in above.
+    budget_step(parsed.budget_cents, project_currency(before))
+        .map_err(|error| with_field(error, ProjectFormField::BudgetValue))?;
     parsed.rate_cents = optional_amount(&form.project_rate, "Project rate")
         .map_err(|error| with_field(error, ProjectFormField::ProjectRate))?;
     Ok(parsed)

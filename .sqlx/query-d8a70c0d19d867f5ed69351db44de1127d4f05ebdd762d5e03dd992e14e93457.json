@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT enabled, local_time AS \"local_time: NaiveTime\",\n                  next_due_at AS \"next_due_at: chrono::DateTime<Utc>\"\n             FROM horae_job_schedules WHERE org_id = $1 AND name = $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "local_time: NaiveTime",
+        "type_info": "Time"
+      },
+      {
+        "ordinal": 2,
+        "name": "next_due_at: chrono::DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "d8a70c0d19d867f5ed69351db44de1127d4f05ebdd762d5e03dd992e14e93457"
+}

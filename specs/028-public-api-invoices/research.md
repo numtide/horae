@@ -57,6 +57,7 @@ confirming it exists); the export then checks again, as before, and its statuses
 ## R6. Public types
 
 **Decision**: `Invoice` (list), `InvoiceDetail` (`Invoice` flattened, plus `lines`),
-`InvoiceLine`, `InvoiceStatus`, `InvoiceSource`. Money as `Money` (hundredths and currency). The
+`InvoiceLine`, `InvoiceStatus`, `InvoiceSource`. Amounts as `Money` (ISO 4217 minor units and
+currency), a line's hourly rate as `Rate`, as the rest of v1 since #485. The
 second tax's name is `null` without one. An imported line gives description and amount only.
 `client_name` is the name now, as the Invoices page shows it.

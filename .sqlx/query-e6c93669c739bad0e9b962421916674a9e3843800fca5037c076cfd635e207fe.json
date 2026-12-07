@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT min(w.value::timestamptz) AS \"at: DateTime<Utc>\"\n             FROM harvest_mirrors m\n             JOIN harvest_credentials c ON c.org_id = m.org_id\n             CROSS JOIN LATERAL jsonb_each_text(c.synced_watermark) w\n            WHERE m.org_id = $1 AND m.state <> 'off' AND m.last_success_at IS NOT NULL\n              AND w.key = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "at: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e6c93669c739bad0e9b962421916674a9e3843800fca5037c076cfd635e207fe"
+}

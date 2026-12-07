@@ -11,17 +11,21 @@
 pub mod account_switch;
 pub mod api_source;
 pub mod apply;
+pub mod billing;
 pub mod client_settings;
 pub mod credentials;
 pub mod csv_source;
 pub mod ids;
 mod invoices;
+pub mod managers;
+pub mod mirror;
 pub mod oauth;
 mod parents;
 pub mod provenance;
 pub mod report;
 pub mod resolve;
 mod streaming;
+pub(crate) mod zones;
 
 #[cfg(test)]
 mod engine_tests;
@@ -42,6 +46,8 @@ use resolve::{OrgDefaults, RunCache};
 
 use crate::config::HarvestConfig;
 use crate::jobs::JobLease;
+pub(crate) use api_source::decimal;
+use credentials::HarvestConnection;
 
 async fn begin_import_transaction(
     connection: &mut sqlx::PgConnection,
@@ -117,7 +123,9 @@ pub async fn run_import<S: RowSource>(
     let result = async {
         let mut tx = begin_import_transaction(&mut connection, org_id).await?;
         let mut report = ImportReport::new(source, mode);
-        apply_rows(&mut tx, &mut RunCache::default(), &mut report, org, src).await?;
+        let mut cache = RunCache::default();
+        apply_rows(&mut tx, &mut cache, &mut report, org, src).await?;
+        finish_corrections(&mut tx, &mut cache, &mut report, org).await;
         match mode {
             ImportMode::Commit => tx.commit().await?,
             ImportMode::DryRun => tx.rollback().await?,
@@ -138,17 +146,48 @@ async fn apply_rows<S: RowSource>(
 ) -> anyhow::Result<()> {
     // A source yields one page of rows: their billing is written together.
     let mut writes = Vec::new();
+    // Corrections go after the other rows, so an original on the same page
+    // is there to correct, and earlier pages' unmatched ones try again.
+    let mut corrections = cache.take_corrections();
     while let Some(row) = src.next_row().await? {
+        if apply::is_correction(&row) {
+            corrections.push(row);
+            continue;
+        }
         writes.extend(
             apply::apply_row(tx, cache, org, &row, report.source, report.mode)
                 .await
                 .record_into(report),
         );
     }
+    for row in corrections {
+        let result = apply::apply_row(tx, cache, org, &row, report.source, report.mode).await;
+        if result.uncorrected {
+            cache.defer_correction(row);
+        } else {
+            writes.extend(result.record_into(report));
+        }
+    }
     apply::write_links(tx, org.org_id, &mut writes, report).await?;
 
     debug_assert!(report.reconciles());
     Ok(())
+}
+
+/// Records the corrections no page of the run had an original for, once the
+/// run has applied its last page.
+async fn finish_corrections(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    cache: &mut RunCache,
+    report: &mut ImportReport,
+    org: OrgDefaults<'_>,
+) {
+    for row in cache.take_corrections() {
+        // A correction writes no billing.
+        let _ = apply::apply_row(tx, cache, org, &row, report.source, report.mode)
+            .await
+            .record_into(report);
+    }
 }
 
 /// An in-memory row source for tests that hand-build rows.
@@ -189,6 +228,12 @@ pub enum ApiImportError {
         "Harvest refused access (HTTP 403) — reconnect Harvest as a user who can see all clients, projects, people and time entries"
     )]
     Forbidden,
+    /// The connected Harvest user cannot read one collection the import needs.
+    #[error(
+        "Harvest refused access to {} (HTTP 403): the connected Harvest user can't read them — ask a Harvest administrator to connect Harvest",
+        collection_label(*.0)
+    )]
+    CollectionForbidden(crate::models::HarvestCollection),
     /// A manager can read the rest of the account but not its invoices.
     #[error(
         "Harvest refused access to invoices (HTTP 403) — reconnect Harvest as an administrator, or as a manager who can create and edit invoices"
@@ -227,16 +272,24 @@ impl ApiImportError {
                 Self::NotConnected
                     | Self::ReconnectRequired
                     | Self::Forbidden
+                    | Self::CollectionForbidden(_)
                     | Self::InvoicesForbidden
             )
         )
     }
 
-    /// A 403 while reading invoices names what the connection lacks.
-    pub(super) fn on_invoices(error: anyhow::Error) -> anyhow::Error {
-        match error.downcast_ref() {
-            Some(horae_harvest::Error::Forbidden) => Self::InvoicesForbidden.into(),
-            _ => error,
+    /// A 403 while reading `collection` names the collection the connection
+    /// cannot read.
+    pub(super) fn reading(collection: &str) -> impl FnOnce(anyhow::Error) -> anyhow::Error + '_ {
+        move |error| {
+            if !matches!(error.downcast_ref(), Some(horae_harvest::Error::Forbidden)) {
+                return error;
+            }
+            match crate::models::HarvestCollection::from_name(collection) {
+                Some(collection) => Self::CollectionForbidden(collection).into(),
+                None if collection == "invoices" => Self::InvoicesForbidden.into(),
+                None => error,
+            }
         }
     }
 
@@ -246,10 +299,33 @@ impl ApiImportError {
         match error.downcast_ref::<Self>()? {
             Self::ReconnectRequired => Some(JobErrorKind::ReconnectRequired),
             Self::Forbidden => Some(JobErrorKind::Forbidden),
+            Self::CollectionForbidden(collection) => {
+                Some(JobErrorKind::CollectionForbidden(*collection))
+            }
             Self::InvoicesForbidden => Some(JobErrorKind::InvoicesForbidden),
             Self::Unavailable(_) => Some(JobErrorKind::Unavailable),
             Self::Busy | Self::NotConnected | Self::Other(_) => None,
         }
+    }
+}
+
+/// Whether a Harvest user with these roles sees only part of the account's
+/// assignments, and so of its rates.
+pub(crate) fn limited(roles: &[String]) -> bool {
+    !roles.iter().any(|role| role == "administrator")
+}
+
+/// What a Harvest collection holds, in the words of a job's error.
+fn collection_label(collection: crate::models::HarvestCollection) -> &'static str {
+    use crate::models::HarvestCollection;
+    match collection {
+        HarvestCollection::Clients => "clients",
+        HarvestCollection::Projects => "projects",
+        HarvestCollection::Tasks => "tasks",
+        HarvestCollection::TaskAssignments => "the tasks of each project",
+        HarvestCollection::Users => "people",
+        HarvestCollection::UserAssignments => "people's project assignments",
+        HarvestCollection::TimeEntries => "time entries",
     }
 }
 
@@ -339,7 +415,7 @@ pub async fn complete_cli_api_fixture(
             "projects" => json!([{"id":102,"name":"CLI API Project","client":{"id":101}}]),
             "tasks" => json!([{"id":103,"name":"CLI API Task"}]),
             "users" => json!([{"id":104,"email":email}]),
-            "invoices" => json!([]),
+            "task_assignments" | "user_assignments" | "invoices" => json!([]),
             "time_entries" => json!([{
                 "id":105,"spent_date":"2026-09-14","hours":1,
                 "notes":"cli-api-acceptance","project":{"id":102},
@@ -396,7 +472,29 @@ pub async fn run_api_import(
         cfg,
         mode,
         sync,
-        api_source::http::ApiHttp::new()?,
+        api_source::http::ApiHttp::at(&cfg.api_base)?,
+        None,
+    )
+    .await
+}
+
+/// A full committed import from `http` (a loopback test server), as the
+/// parity tests' starting point.
+#[cfg(test)]
+pub(crate) async fn import_from_for_test(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+    http: api_source::http::ApiHttp,
+) -> Result<ImportReport, ApiImportError> {
+    run_api_import_with_http(
+        pool,
+        org_id,
+        "USD",
+        cfg,
+        ImportMode::Commit,
+        SyncScope::Full,
+        http,
         None,
     )
     .await
@@ -418,7 +516,7 @@ pub(crate) async fn run_api_import_with_lease(
         cfg,
         mode,
         sync,
-        api_source::http::ApiHttp::new()?,
+        api_source::http::ApiHttp::at(&cfg.api_base)?,
         Some(lease),
     )
     .await
@@ -442,13 +540,142 @@ async fn run_api_import_with_http(
         lease.check_organization(org_id)?;
     }
     let mut connection = lock_import(pool, org_id).await?;
-    let key = &cfg.encryption_key_hex;
     if let Some(lease) = lease
         && let Err(error) = lease.check_account_generation(&mut connection).await
     {
         release_import(connection).await?;
         return Err(error.into());
     }
+    let (connection, conn) = load_connection(connection, org_id, cfg).await?;
+
+    // A manager sees only some assignments, with no 403 for the rest: the
+    // run goes on and its report says so. An account with its invoices
+    // feature off answers 403 to `/invoices` whoever asks: the run skips them.
+    let (access, account) = (conn.access_token.clone(), conn.account_id.clone());
+    let (connection, (http, facts)) = blocking_import_call(connection, move || {
+        let mut http = http;
+        let facts = http.access_roles(&access, &account).and_then(|roles| {
+            let company = http.company(&access, &account, || false)?;
+            Ok((limited(&roles), !company.invoice_feature))
+        });
+        (http, facts)
+    })
+    .await?;
+    let (limited_access, invoices_off) = match facts {
+        Ok(facts) => facts,
+        Err(error) => {
+            release_import(connection).await?;
+            return Err(error.into());
+        }
+    };
+
+    // Per-entity `updated_since` for an incremental run (FR-025).
+    let since = match sync {
+        SyncScope::Full => None,
+        SyncScope::Incremental => conn.watermark_for(EntityType::TimeEntry),
+    };
+    // With invoices off there is nothing to link, so the entries need no full
+    // read (`api_source::entry_scan`) for want of an invoice mark.
+    let invoice_mark = if invoices_off {
+        since
+    } else {
+        conn.watermark_for(EntityType::Invoice)
+    };
+
+    // A bounded queue joins blocking HTTP pages to the async row pipeline.
+    let capture_started_at = Utc::now();
+    if let Some(lease) = lease {
+        return streaming::durable::run(
+            connection,
+            org_id,
+            streaming::durable::Request {
+                account_id: conn.account_id,
+                currency: default_currency.to_owned(),
+                sync,
+                since,
+                invoice_mark,
+                captured_at: capture_started_at,
+                limited_access,
+                invoices_off,
+            },
+            mode,
+            conn.access_token,
+            http,
+            lease,
+        )
+        .await
+        .map_err(Into::into);
+    }
+    let mut connection = connection;
+    let voided = match invoices::voided_versions(&mut connection, org_id).await {
+        Ok(voided) => voided,
+        Err(error) => {
+            release_import(connection).await?;
+            return Err(anyhow::Error::from(error).into());
+        }
+    };
+    let window = api_source::EntryWindow::new(since, invoice_mark, voided);
+    streaming::run(
+        connection,
+        org_id,
+        default_currency,
+        mode,
+        capture_started_at,
+        (limited_access, invoices_off),
+        move |pages| {
+            streaming::fetch(
+                http,
+                &conn.access_token,
+                &conn.account_id,
+                window,
+                invoices_off,
+                pages,
+            )
+        },
+        lease,
+    )
+    .await
+    .map_err(Into::into)
+}
+
+/// Holds the organization's import session (the same lock an import takes,
+/// so nothing writes Harvest data meanwhile) and loads its connection with a
+/// fresh access token. [`release_session`] ends it.
+pub(crate) async fn open_session(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+) -> Result<
+    (
+        sqlx::pool::PoolConnection<sqlx::Postgres>,
+        HarvestConnection,
+    ),
+    ApiImportError,
+> {
+    let connection = lock_import(pool, org_id).await?;
+    load_connection(connection, org_id, cfg).await
+}
+
+pub(crate) async fn release_session(
+    connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+) -> anyhow::Result<()> {
+    release_import(connection).await
+}
+
+/// Loads the stored connection on the locked session, refreshing an access
+/// token about to expire (FR-024). Releases the session on any failure.
+async fn load_connection(
+    mut connection: sqlx::pool::PoolConnection<sqlx::Postgres>,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+) -> Result<
+    (
+        sqlx::pool::PoolConnection<sqlx::Postgres>,
+        HarvestConnection,
+    ),
+    ApiImportError,
+> {
+    let key = &cfg.encryption_key_hex;
     let loaded = credentials::load(&mut *connection, org_id, key)
         .await
         .map_err(ApiImportError::from)
@@ -494,55 +721,7 @@ async fn run_api_import_with_http(
         conn.refresh_token = refreshed.refresh_token;
         conn.token_expires_at = refreshed.expires_at;
     }
-
-    // Per-entity `updated_since` for an incremental run (FR-025).
-    let since = match sync {
-        SyncScope::Full => None,
-        SyncScope::Incremental => conn.watermark_for(EntityType::TimeEntry),
-    };
-    let invoice_mark = conn.watermark_for(EntityType::Invoice);
-
-    // A bounded queue joins blocking HTTP pages to the async row pipeline.
-    let capture_started_at = Utc::now();
-    if let Some(lease) = lease {
-        return streaming::durable::run(
-            connection,
-            org_id,
-            streaming::durable::Request {
-                account_id: conn.account_id,
-                currency: default_currency.to_owned(),
-                sync,
-                since,
-                invoice_mark,
-                captured_at: capture_started_at,
-            },
-            mode,
-            conn.access_token,
-            http,
-            lease,
-        )
-        .await
-        .map_err(Into::into);
-    }
-    let voided = match invoices::voided_versions(&mut connection, org_id).await {
-        Ok(voided) => voided,
-        Err(error) => {
-            release_import(connection).await?;
-            return Err(anyhow::Error::from(error).into());
-        }
-    };
-    let window = api_source::EntryWindow::new(since, invoice_mark, voided);
-    streaming::run(
-        connection,
-        org_id,
-        default_currency,
-        mode,
-        capture_started_at,
-        move |pages| streaming::fetch(http, &conn.access_token, &conn.account_id, window, pages),
-        lease,
-    )
-    .await
-    .map_err(Into::into)
+    Ok((connection, conn))
 }
 
 // ── OAuth connect ─────────────────────────────────────────────────────────────
@@ -596,7 +775,7 @@ pub async fn complete_connect(
     let cfg_owned = cfg.clone();
     let (tokens, account_id) = tokio::task::spawn_blocking(move || {
         let tokens = oauth::exchange_code(&cfg_owned, &code)?;
-        let account_id = oauth::fetch_account_id(&tokens.access_token)?;
+        let account_id = oauth::fetch_account_id(&cfg_owned.id_host, &tokens.access_token)?;
         anyhow::Ok((tokens, account_id))
     })
     .await??;

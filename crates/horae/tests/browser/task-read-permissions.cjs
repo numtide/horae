@@ -32,7 +32,6 @@ let restoreSeededStates = () => {};
   const rateFree = rows => {
     for (const row of rows) {
       assert.ok(!Object.hasOwn(row, 'default_rate_cents'));
-      assert.ok(!Object.hasOwn(row, 'default_rate_currency'));
     }
   };
   const popover = page.locator('.sidebar-timer-pop');
@@ -41,8 +40,10 @@ let restoreSeededStates = () => {};
     await page.locator('.sidebar-timer-wrap').getByRole('button', { name: 'Start timer', exact: true }).click();
     const rows = await (await response).json();
     rateFree(rows);
-    await popover.getByRole('combobox', { name: 'Project', exact: true }).selectOption(project);
-    await expect(popover.getByRole('combobox', { name: 'Task', exact: true }).locator('option')).toHaveText(['Select task…', 'Enabled scoped task']);
+    await popover.locator('#timer-project').click();
+    await popover.locator(`#timer-project-option-${project}`).click();
+    // The closed popover's options are hidden, so getByRole would skip them.
+    await expect(popover.locator('#timer-task-options [role="option"]')).toHaveText(['Enabled scoped task']);
     return rows;
   };
   try {
@@ -52,10 +53,10 @@ let restoreSeededStates = () => {};
       INSERT INTO project_settings (id,org_id,project_id,creator_id,rate_mode,report_visibility)
         VALUES ('${id(7)}','${org}','${project}','${actor.id}','project','managers');
       INSERT INTO assignments (id,project_id,user_id) VALUES ('${id(8)}','${project}','${actor.id}');
-      INSERT INTO tasks (id,org_id,name,active,default_rate_cents,default_rate_currency) VALUES
-        ('${historical}','${org}','Archived timer task',false,45678,'EUR'),
-        ('${enabled}','${org}','Enabled scoped task',true,56789,'EUR'),
-        ('${unlinked}','${org}','Unlinked catalog task',true,67890,'EUR');
+      INSERT INTO tasks (id,org_id,name,active,default_rate_cents) VALUES
+        ('${historical}','${org}','Archived timer task',false,45678),
+        ('${enabled}','${org}','Enabled scoped task',true,56789),
+        ('${unlinked}','${org}','Unlinked catalog task',true,67890);
       INSERT INTO project_tasks (project_id,task_id,billable) VALUES ('${project}','${historical}',true),('${project}','${enabled}',true);
       INSERT INTO time_entries (id,org_id,user_id,project_id,task_id,spent_date,minutes,billable,is_running,started_at)
         VALUES ('${timer}','${org}','${actor.id}','${project}','${historical}',CURRENT_DATE,0,true,true,now());
@@ -78,7 +79,8 @@ let restoreSeededStates = () => {};
     await expect(page.locator('.sidebar-timer-live')).toHaveCount(0);
     assert.equal(sql(`SELECT is_running FROM time_entries WHERE id='${timer}'`), 'f');
     await openPicker();
-    await popover.getByRole('combobox', { name: 'Task', exact: true }).selectOption(enabled);
+    await popover.locator('#timer-task').click();
+    await popover.locator(`#timer-task-option-${enabled}`).click();
     await popover.getByRole('button', { name: 'Start timer', exact: true }).click();
     await expect(page.locator('.sidebar-timer-proj')).toHaveText('Task reader project · Enabled scoped task');
     assert.equal(sql(`SELECT task_id FROM time_entries WHERE user_id='${actor.id}' AND is_running`), enabled);
@@ -95,9 +97,16 @@ let restoreSeededStates = () => {};
     const catalog = await context.request.get(`${base}/harvest/v2/tasks/${unlinked}`);
     assert.equal(catalog.status(), 200);
     assert.equal((await catalog.json()).default_hourly_rate, 678.9);
-    await expect(page.locator('.sidebar-resize')).toHaveCSS('pointer-events', 'none');
+    // The open panel sits in the top layer, over the rail's resize handle.
+    const handleUnderPanel = await page.evaluate(() => {
+      const handle = document.querySelector('.sidebar-resize').getBoundingClientRect();
+      const panel = document.querySelector('.sidebar-timer-pop').getBoundingClientRect();
+      const hit = document.elementFromPoint(handle.left + handle.width / 2, (panel.top + panel.bottom) / 2);
+      return hit.closest('.sidebar-timer-pop') !== null;
+    });
+    assert.ok(handleUnderPanel, 'the open timer panel must cover the resize handle');
     await popover.getByRole('button', { name: 'Cancel', exact: true }).click();
-    await expect(popover).toHaveCount(0);
+    await expect(popover).toBeHidden();
     await expect(page.locator('.sidebar-resize')).toHaveCSS('pointer-events', 'auto');
     const handle = await page.locator('.sidebar-resize').boundingBox();
     await page.mouse.move(handle.x + handle.width / 2, 100);

@@ -62,7 +62,7 @@ let restoreSeededStates = () => {};
     if (evidence) await page.screenshot({ path: join(evidence, 'people-add-1440.png') });
     await dialog.getByRole('button', { name: 'Add person', exact: true }).click();
     await expect(dialog).not.toBeVisible();
-    await expect(page.getByRole('status').filter({ hasText: 'Person added' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Person added' })).toBeVisible();
     await expect(row('Managed Person')).toBeVisible();
     assert.equal(sql(`SELECT p.built_in_profile || '/' || u.active FROM users u
       JOIN person_permission_states p ON p.user_id = u.id WHERE u.email='${email}'`), 'people_admin/true');
@@ -72,7 +72,7 @@ let restoreSeededStates = () => {};
     await rowAction('Managed Person', 'Archive');
     await expect(row('Managed Person')).toHaveCount(0);
     assert.equal(sql(`SELECT active FROM users WHERE email='${email}'`), 'f');
-    const toast = page.getByRole('status').filter({ hasText: 'Person archived' });
+    const toast = page.locator('.toast').filter({ hasText: 'Person archived' });
     await toast.getByRole('button', { name: 'Undo', exact: true }).click();
     await expect(row('Managed Person')).toBeVisible();
     assert.equal(sql(`SELECT active FROM users WHERE email='${email}'`), 't');

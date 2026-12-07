@@ -53,10 +53,12 @@ action-restoring = Restoring…
 action-copy = Copy
 action-copied = Copied
 action-load-more = Load more
+action-clear-filters = Clear filters
 
 ## Common words
 
 common-session-ended = Your session has ended. Sign in again to continue.
+common-settings-saved = Settings saved
 
 ## Navigation and shell
 
@@ -107,6 +109,21 @@ confirm-dialog-type-word = Type <word>{ $word }</word> to confirm
 bulk-bar-label = Actions for the selected rows
 bulk-bar-selected = { $count } selected
 bulk-bar-clear = Clear
+export-format = Format
+export-csv = CSV
+export-excel = Excel
+export-download = Export
+select-field-choose = Choose…
+# The picker's accessible names; the label is the field's name in lower or title case.
+select-field-choose-label = Choose { $label }
+select-field-search-label = Search { $label }
+select-field-search-placeholder = Search…
+select-field-loading = Loading choices…
+toast-region-label = Notifications
+toast-close = Close
+toast-undo = Undo
+# A failed Undo; `reason` is the server's message.
+toast-undo-failed = Could not undo: { $reason }
 
 ## Settings
 
@@ -125,7 +142,7 @@ settings-profile-zone-hint = Decides which day is today on your timesheet and wh
 # Completes "Choose …" and "Search …" in the picker's accessible names.
 settings-profile-zone-choice = time zone
 settings-profile-zone-default = Workspace default ({ $zone })
-settings-profile-saved = Profile saved.
+settings-profile-saved = Profile saved
 settings-profile-save-failed = Could not save your profile. Try again.
 settings-profile-cancel = Cancel
 settings-profile-save = Save
@@ -133,6 +150,8 @@ settings-profile-saving = Saving…
 settings-preferences-title = Preferences
 settings-theme-label = Theme
 settings-theme-hint = Choose how { -brand } looks on this device.
+settings-theme-dark = Dark
+settings-theme-light = Light
 
 settings-access-title = Your access
 settings-access-intro = What you can see and do in this workspace.
@@ -292,6 +311,12 @@ apps-revoke-title = Revoke { $name }’s access?
 apps-revoke-body = The app loses access to { $name }’s account at once. They can allow it again later.
 apps-revoke-confirm = Revoke
 apps-revoke-failed = Could not revoke the authorization. Try again.
+apps-revoked-toast = { $name }’s access revoked
+apps-saved-toast = App saved
+apps-registered-toast = { $name } registered
+apps-deleted-toast = { $name } deleted
+apps-enabled-toast = App enabled
+apps-disabled-toast = App disabled
 
 ## API tokens
 
@@ -307,6 +332,7 @@ api-tokens-revoke-body = Anything that uses this token loses access at once. A r
 api-tokens-revoke = Revoke
 api-tokens-revoke-action = Revoke…
 api-tokens-revoke-failed = Could not revoke the token. Try again.
+api-tokens-revoked-toast = Token revoked
 api-tokens-loading = Loading your tokens…
 api-tokens-what = your tokens
 api-tokens-created = Token “{ $name }” created
@@ -373,33 +399,149 @@ oauth-consent-send-failed = Could not finish. Try again.
 
 ## Tasks
 
-tasks-load-failed = Could not load tasks
+tasks-title = Tasks
+tasks-new = New task
+tasks-export = Export
+tasks-loading = Loading tasks…
+tasks-load-subject = tasks
+tasks-read-only = You have read-only access to tasks.
+tasks-group-common = Common tasks
+tasks-group-common-hint = Active common tasks are added to every new project.
+tasks-group-other = Other tasks
+tasks-group-other-hint = Added to a project from its task list.
+tasks-column-task = Task
+tasks-column-billable = Billable by default
+tasks-yes = Yes
+tasks-no = No
+tasks-select-group = Select every task in { $group }
+tasks-filter-active = Active tasks ({ $count })
+tasks-filter-archived = Archived tasks ({ $count })
+tasks-search-label = Search tasks
+tasks-none-match-search = No tasks match “{ $query }”
+tasks-none-match-search-hint = Search looks at task names in this list.
+tasks-clear-search = Clear search
+tasks-none-active = No active tasks
+tasks-none-active-hint = Create a task to track time against it.
+tasks-none-archived = No archived tasks
+tasks-none-archived-hint = Archived tasks are listed here, where you can restore them.
+tasks-restore-named = Restore { $name }
 tasks-archive-title = Archive this task?
 tasks-archive-body = It is archived in every project. Existing time is kept. Stop running timers using this task first.
-tasks-restore-title = Restore this task?
-tasks-restore-body = It returns to the catalog. To use it again in an existing project, restore it separately in that project's editor.
 tasks-archive-confirm = Confirm archive
-tasks-restore-confirm = Confirm restore
 tasks-activity-keep = Keep current status
 tasks-archived-notice = Task archived.
-tasks-restored-notice = Task restored to the catalog. Restore it in each project where needed.
-tasks-activity-failed = Could not confirm the change. Refresh tasks to check whether it was applied before retrying.
+tasks-restored-notice = Task restored to the catalog. Its project links stay archived.
+tasks-restored-add-all-notice = Task restored to the catalog. Its project links stay archived: use Add to all projects to put it back on every active project.
+tasks-action-failed = Could not confirm the change. The list was loaded again: check it before retrying.
 tasks-access-changed = Your session or task permissions changed. Check your access before retrying.
+tasks-add-all = Add to all projects…
+tasks-add-all-title = Add this task to all projects?
+tasks-add-all-body = “{ $name }” is added to every active project that does not have it, billable as its default says and at its default rate where the project bills by task rate. Projects that already have it keep their settings; where its link was archived, it is turned back on. Archived projects are left alone.
+tasks-add-all-confirm = Add to all projects
+tasks-added-all-notice = { $reactivated ->
+    [0] { $added ->
+        [0] The task was already on every active project.
+        [one] Task added to 1 project.
+       *[other] Task added to { $added } projects.
+    }
+   *[other] { $added ->
+        [0] { $reactivated ->
+            [one] Task turned back on in 1 project where it was archived.
+           *[other] Task turned back on in { $reactivated } projects where it was archived.
+        }
+        [one] { $reactivated ->
+            [one] Task added to 1 project and turned back on in 1 where it was archived.
+           *[other] Task added to 1 project and turned back on in { $reactivated } where it was archived.
+        }
+       *[other] { $reactivated ->
+            [one] Task added to { $added } projects and turned back on in 1 where it was archived.
+           *[other] Task added to { $added } projects and turned back on in { $reactivated } where it was archived.
+        }
+    }
+}
+tasks-delete = Delete…
+tasks-delete-has-time = It has tracked time: archive it instead.
+tasks-delete-title = Delete this task?
+tasks-delete-body = “{ $name }” has no tracked time. It is removed from the catalog and from every project. This cannot be undone.
+tasks-delete-confirm = Delete task
+tasks-deleted-notice = Task deleted.
+tasks-keep = Keep task
+tasks-bulk-remove = Archive or delete…
+tasks-bulk-title = { $count ->
+    [one] Archive or delete 1 task?
+   *[other] Archive or delete { $count } tasks?
+}
+tasks-bulk-rule = Tasks with tracked time are archived, so their time stays attributed. Tasks without time are deleted.
+tasks-bulk-archived = { $count ->
+    [one] 1 task has time and will be archived.
+   *[other] { $count } tasks have time and will be archived.
+}
+tasks-bulk-deleted = { $count ->
+    [one] 1 task has no time and will be deleted.
+   *[other] { $count } tasks have no time and will be deleted.
+}
+tasks-bulk-confirm = Archive or delete
+tasks-bulk-notice = { $archived } archived, { $deleted } deleted.
+tasks-editor-new = New task
+tasks-editor-edit = Edit task
+tasks-name-label = Task name
+tasks-name-required = Enter a task name.
+tasks-common-label = Common task
+tasks-common-hint = While active, it is added to every new project.
+tasks-defaults-hint = Changes to defaults apply when adding the task to projects; existing project settings stay unchanged.
+tasks-add-all-label = Add to all existing projects
+tasks-add-all-hint = It joins every active project now, as Add to all projects does.
+tasks-save = Save task
+tasks-saving = Saving…
+tasks-created = Task created.
+tasks-created-added = { $count ->
+    [0] Task created. There is no active project to add it to.
+    [one] Task created and added to 1 project.
+   *[other] Task created and added to { $count } projects.
+}
+tasks-created-not-added = Task created, but it could not be added to all projects. Use Add to all projects in its menu.
+tasks-updated = Task updated.
+tasks-save-unconfirmed = Could not confirm the save. Your inputs are kept. Check the list before retrying.
+tasks-export-title = Export tasks
+tasks-export-scope = Which tasks?
+tasks-export-hint = The file holds every task in the chosen list; the search does not apply.
 tasks-status-active = Active
 tasks-status-archived = Archived
+tasks-rate-label = Default hourly rate
+tasks-rate-keep = Keep current rate
+tasks-rate-set = Set a new rate
+tasks-rate-clear = Clear default rate
 tasks-rate-none = No rate
 tasks-rate-per-hour = { $amount } / h
-# A default rate stored without a currency, such as one imported from Harvest.
-tasks-rate-currency-not-set = { $amount } / h · currency not set
+tasks-rate-current = Current default: { $rate }
+tasks-rate-amount-label = New hourly rate
+# A task's default rate is a template with no currency.
+tasks-rate-template-hint = Default rates have no currency: each project uses them in its own currency.
+tasks-rate-optional-hint = Optional. Leave blank or enter 0 for no default rate.
+tasks-rate-invalid = Enter a positive rate with at most two decimal places, or 0 for no rate.
 
 ## Clients
 
+clients-new = New client
 clients-edit = Edit client
 clients-archive = Archive client
 clients-restore = Restore client
 clients-restoring = Restoring client…
 clients-archived-toast = { $name } archived
 clients-restored-toast = { $name } restored
+# `reason` is the server's message.
+clients-status-failed = Could not change client status: { $reason }
+clients-view-projects = View this client's projects
+clients-created-toast = Client created
+clients-saved-toast = Client saved
+clients-form-currency = Currency
+clients-status-active = Active clients ({ $count })
+clients-status-archived = Archived clients ({ $count })
+clients-status-all = All clients ({ $count })
+clients-currency-any = All currencies
+clients-search-label = Search clients by name
+clients-none-match = No clients match your filters
+clients-none-match-hint = Try another name, status or currency.
 
 ## Invoices
 
@@ -490,6 +632,7 @@ invoices-write-off = Write off
 invoices-written-off = Invoice written off
 invoices-imported = From Harvest
 invoices-imported-note = This invoice was imported from Harvest. It can be marked as paid, written off or voided here, but not edited.
+invoices-imported-draft-note = This draft was imported from Harvest, where it is edited and sent. Its time stays out of new invoices. It can be voided here.
 invoices-paid = Paid
 invoices-amount-due = Amount due
 invoices-paid-on = Paid on
@@ -593,6 +736,7 @@ invoices-save-uncertain = The draft may have been saved. Retry the same changes 
 invoices-column-last-invoice = Last invoice
 invoices-last-invoice-date = on { $date }
 invoices-never-invoiced = Never invoiced
+invoices-client-archived = Archived
 invoices-period-since-last = Since the last invoice
 invoices-period-since = Since { $number }, from { $date }
 invoices-preview-empty = No billable time or fees in this period
@@ -633,7 +777,6 @@ invoices-settings-save-company = Save company information
 invoices-settings-save-payment = Save payment details
 invoices-settings-save-defaults = Save default values
 invoices-settings-saving = Saving…
-invoices-settings-saved = Saved.
 invoices-settings-name = Company name
 invoices-settings-address = Address
 invoices-settings-tax-id = Tax ID
@@ -656,6 +799,17 @@ invoices-settings-preview-routing = Routing
 invoices-settings-preview-account = Account
 invoices-settings-preview-line = { $label }: { $value }
 invoices-settings-preview-terms = Terms
+invoices-settings-rounding = Rounding
+invoices-settings-rounding-hint = How new invoices round their discount and taxes: to whole units in currencies without decimals, such as yen, and to hundredths otherwise. Existing invoices keep the rounding they were created with.
+invoices-settings-rounding-loading = Loading the rounding setting…
+invoices-settings-rounding-what = the rounding setting
+invoices-settings-rounding-half-up = Nearest, halves up
+invoices-settings-rounding-half-up-hint = 12.345 becomes 12.35, and 12.344 becomes 12.34.
+invoices-settings-rounding-down = Down
+invoices-settings-rounding-down-hint = Never above the exact amount: 12.349 becomes 12.34.
+invoices-settings-rounding-up = Up
+invoices-settings-rounding-up-hint = Never below the exact amount: 12.341 becomes 12.35.
+invoices-settings-save-rounding = Save rounding
 
 ## Importers: connection
 
@@ -663,11 +817,37 @@ harvest-client-remove-title = Remove the OAuth app?
 harvest-client-remove-confirm = Remove and disconnect
 harvest-client-change-title = Change the client ID?
 harvest-client-change-confirm = Save and disconnect
+harvest-client-saved-toast = OAuth app saved
+harvest-client-removed-toast = OAuth app removed
+harvest-disconnected-toast = Harvest disconnected
 
 ## Importers: runs
 
 harvest-run-invoices-forbidden = The Harvest user who connected Horae can't read invoices, which the import needs.
 harvest-run-invoices-forbidden-hint = Reconnect as a Harvest administrator, or ask one to let this user create and edit invoices.
+# The Harvest collection the connected user cannot read, by its API name.
+harvest-run-collection-forbidden = { $collection ->
+    [clients] The Harvest user who connected Horae can't read clients, which the import needs.
+    [projects] The Harvest user who connected Horae can't read projects, which the import needs.
+    [tasks] The Harvest user who connected Horae can't read tasks, which the import needs.
+    [task_assignments] The Harvest user who connected Horae can't read the tasks of each project, which the import needs.
+    [users] The Harvest user who connected Horae can't read people, which the import needs.
+    [user_assignments] The Harvest user who connected Horae can't read people's project assignments, which the import needs.
+   *[time_entries] The Harvest user who connected Horae can't read time entries, which the import needs.
+}
+harvest-run-collection-forbidden-hint = Ask a Harvest administrator to connect Horae.
+harvest-run-limited-access = The Harvest user who connected Horae is not a Harvest administrator, so Harvest listed only the project assignments that user manages. Memberships and rates may be incomplete; connect as a Harvest administrator and import again to bring all of them.
+# On an import run, a mirror pass and a parity run alike.
+harvest-invoices-off = Invoices are off in this Harvest account; skipped.
+# On an import run and a mirror pass alike.
+harvest-drafts-removed = { $count ->
+    [one] Removed draft invoice { $numbers }: Harvest deleted it, and its time is open again.
+   *[other] Removed draft invoices { $numbers }: Harvest deleted them, and their time is open again.
+}
+harvest-drafts-unchecked = Drafts deleted in Harvest were not looked for: the Harvest user who connected Horae is not a Harvest administrator, so Harvest listed only some invoices. Connect as a Harvest administrator to remove them.
+harvest-run-new-people = New { -people(case: "lower") } are members, active or deactivated as in Harvest; a CSV file adds them deactivated. Only active members can sign in: activate the others in { -people } if they should.
+harvest-errors-new-people-title = { -people } new to Horae, added as members
+harvest-errors-new-people-hint = Their time comes across under their name. They are active or deactivated as in Harvest, or deactivated from a CSV file, and only active members can sign in. Not an error; listed so you can check the emails.
 harvest-history-ready = Ready to import
 harvest-history-imported = Imported
 harvest-history-replaced = Replaced by a newer run
@@ -681,9 +861,7 @@ harvest-billing-unlinked = No longer billed, open again
 harvest-billing-without-invoice = Billed with no invoice in Horae
 harvest-billing-without-invoice-hint = Harvest billed this time on an invoice that was not imported. It stays out of new invoices.
 harvest-billing-conflicts = Already billed or submitted in Horae
-harvest-billing-drafts = Draft invoices left out: { $count }
 harvest-billing-no-longer-listed = Imported invoices Harvest no longer lists: { $count }
-harvest-billing-voided-drafts = Imported invoices Harvest turned back into drafts, now void: { $count }
 harvest-billing-removed = { $count ->
     [one] Removed imported invoice { $numbers }: Harvest deleted it, and a new invoice uses its number.
    *[other] Removed imported invoices { $numbers }: Harvest deleted them, and new invoices use their numbers.
@@ -696,6 +874,149 @@ harvest-billing-conflicts-more = { $count ->
     [one] and one more
    *[other] and { $count } more
 }
+
+## Harvest mirror
+
+harvest-mirror-synced = Synced from Harvest
+# Why a mirrored record, or a new one of its kind, can't be changed in Horae.
+harvest-mirror-read-only = Synced from Harvest: keep tracking and editing in Harvest while the mirror runs.
+harvest-mirror-title = Harvest mirror
+harvest-mirror-failed = Could not load the mirror's status.
+harvest-mirror-state-on = On
+harvest-mirror-state-on-not-running = On, not running
+harvest-mirror-state-paused = Paused
+harvest-mirror-state-off = Off
+harvest-mirror-off-hint = The mirror is off: Horae doesn't read from Harvest, and every record can be edited here.
+harvest-mirror-paused-administrator = An administrator paused it.
+harvest-mirror-paused-connection = Harvest refused the connection. Reconnect Harvest, then resume the mirror.
+harvest-mirror-paused-authority = The administrator it ran as lost that role. Resume it to run it as you.
+harvest-mirror-interval = { $minutes ->
+    [one] Every minute
+   *[other] Every { $minutes } minutes
+}
+harvest-mirror-interval-label = Interval
+harvest-mirror-authority-label = Runs as
+harvest-mirror-lag-label = Behind Harvest by
+harvest-mirror-next-pass-label = Next pass
+harvest-mirror-next-pass-none = None scheduled
+harvest-mirror-last-pass-title = Last pass
+harvest-mirror-last-pass-none = No pass has finished yet.
+harvest-mirror-last-pass-summary = Started { $started }, took { $duration }: { $status }
+harvest-mirror-entity-label = Records
+harvest-mirror-created = Created
+harvest-mirror-updated = Updated
+harvest-mirror-skipped = Skipped
+harvest-mirror-unsupported = Unsupported
+harvest-mirror-errored = Errors
+harvest-mirror-entity-person = People
+harvest-mirror-entity-client = Clients
+harvest-mirror-entity-project = Projects
+harvest-mirror-entity-task = Tasks
+harvest-mirror-entity-task-assignment = Project tasks
+harvest-mirror-entity-user-assignment = Project members
+harvest-mirror-entity-invoice = Invoices
+harvest-mirror-entity-time-entry = Time entries
+harvest-mirror-entity-expense = Expenses
+harvest-mirror-entity-estimate = Estimates
+harvest-mirror-rate-limit = Waiting for Harvest's rate limit until { $time }.
+harvest-mirror-clock-skew = Harvest's clock and this server's differ by { $seconds } seconds. Passes allow five minutes; check the server's time.
+harvest-mirror-errors-title = Errors of recent passes
+harvest-mirror-errors-none = No recent pass failed.
+harvest-mirror-differences-title = Left for you to settle in Horae
+harvest-mirror-differences-hint = The mirror never changes who can do what. These differ from Harvest; change them here if Harvest is right.
+harvest-mirror-differences-none = Nothing differs.
+harvest-mirror-difference-member = Project member
+harvest-mirror-difference-manager = Project manager
+harvest-mirror-difference-email = Email
+harvest-mirror-difference-active = Active
+harvest-mirror-difference-billing = Project billing
+# A kind of difference and how many people or projects have it.
+harvest-mirror-difference-group = { $kind } ({ $count })
+harvest-mirror-switch-off = Passes don't run on this server, so nothing is read from Harvest. What came from Harvest stays read only until you turn the mirror off. To start passes, ask whoever runs this server to turn the Harvest mirror on for it.
+harvest-mirror-difference-row ={ $person }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-difference-project-row = { $person } on { $project }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-difference-billing-row = { $project }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-pause = Pause
+harvest-mirror-pause-title = Pause the mirror?
+harvest-mirror-pause-hint = No pass runs until you resume it. Records stay read only while it is paused.
+harvest-mirror-resume = Resume
+harvest-mirror-resume-title = Resume the mirror?
+harvest-mirror-resume-hint = Passes run as you from now on, and the next one reads everything that changed while it was paused.
+harvest-mirror-run = Start a pass
+harvest-mirror-run-full = Start a full pass
+harvest-mirror-run-full-title = Start a full pass?
+harvest-mirror-run-full-hint = A full pass reads every record from Harvest again, which takes longer and uses more of Harvest's rate limit.
+harvest-mirror-pass-queued = Pass queued.
+harvest-mirror-interval-minutes-label = Minutes between passes
+harvest-mirror-interval-invalid = Enter a whole number of minutes from 1 to 60.
+harvest-mirror-save-interval = Save interval
+
+## Importers: parity
+
+harvest-parity-title = Parity with Harvest
+harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it. Changes the mirror replayed through { -brand }'s own rules count the first time.
+harvest-parity-not-ready = Run a full import first: the check compares Horae with what it imported.
+harvest-parity-run = Run parity check
+harvest-parity-starting = Starting…
+harvest-parity-checking = Checking against Harvest…
+harvest-parity-loading = Loading parity runs…
+harvest-parity-failed = Could not load the parity runs
+harvest-parity-empty = No parity check has run yet.
+harvest-parity-nightly-on = Runs every night at { $time }.
+harvest-parity-nightly-off = The nightly check is off.
+harvest-parity-turn-on = Run every night
+harvest-parity-turn-off = Stop the nightly check
+harvest-parity-nightly-on-toast = Nightly check on
+harvest-parity-nightly-off-toast = Nightly check off
+harvest-parity-snapshot = Compared with the import of { $date }.
+harvest-parity-status = { $status ->
+    [running] Running
+    [succeeded] Finished
+    [partial] Partly finished
+   *[failed] Failed
+}
+harvest-parity-unexplained = { $count ->
+    [one] 1 unexplained difference
+   *[other] { $count } unexplained differences
+}
+harvest-parity-pending = { $count ->
+    [one] 1 difference seen for the first time
+   *[other] { $count } differences seen for the first time
+}
+harvest-parity-days-since = { $days ->
+    [one] 1 day since the last unexplained difference
+   *[other] { $days } days since the last unexplained difference
+}
+harvest-parity-never-unexplained = No run has found an unexplained difference.
+harvest-parity-counts-label = Results by layer
+harvest-parity-layer = Layer
+harvest-parity-layer-records = Records
+harvest-parity-layer-totals = Report totals
+harvest-parity-layer-invoices = Invoices
+harvest-parity-layer-operations = Replayed changes
+harvest-parity-equal = Equal
+harvest-parity-missing = Missing in { -brand }
+harvest-parity-extra = Only in { -brand }
+harvest-parity-different = Different
+harvest-parity-refused = Refused by { -brand }
+harvest-parity-explained = Explained
+harvest-parity-not-compared = Not compared yet
+harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
+harvest-parity-skipped = { $count ->
+    [one] 1 change was skipped instead of replayed. The download says why.
+   *[other] { $count } changes were skipped instead of replayed. The download says why for each.
+}
+harvest-parity-not-imported-title = Fields the import does not bring in yet
+harvest-parity-not-imported-row = { $entity } { $field }: { $count ->
+    [one] 1 record
+   *[other] { $count } records
+}
+harvest-parity-changes-amount = changes amounts
+harvest-parity-expenses = Expenses left out, { $from } to { $to }: { $amount }
+harvest-parity-download = Download findings
+harvest-parity-download-label = Download the findings of the check of { $date } as CSV
+harvest-parity-history = Earlier checks
+harvest-parity-run-failed = The check failed: { $error }
 
 ## People and permissions
 
@@ -743,7 +1064,6 @@ people-rates = Rates…
 people-permission-history = Permission history
 people-archive = Archive
 people-restore = Restore
-people-undo = Undo
 people-added = Person added
 people-archived-toast = Person archived
 people-restored = Person restored
@@ -771,6 +1091,9 @@ people-profile-individual = Custom
 
 permissions-discard-title = Discard unsaved permission changes?
 permissions-discard-body = The changes in this form are lost. Saved permissions stay as they are.
+permissions-profile-label = Profile
+permissions-profile-current = Current configuration
+permissions-profile-custom = { $name } (custom profile)
 permissions-profile-delete-title = Delete this custom profile?
 permissions-profile-delete-pending = Deleting a custom profile. Confirm or go back in the dialog.
 permissions-profile-delete-hint = This does not save the person's draft. Reloading discards unsaved person changes.
@@ -846,12 +1169,38 @@ audit-clear-filters = Clear filters
 
 reports-time-label = Time report
 reports-detailed-label = Detailed time report
+reports-from = From
+reports-to = To
+reports-client = Client
+reports-client-any = All clients
+reports-project = Project
+reports-project-any = All projects
+reports-teammate = Teammate
+reports-teammate-any = All teammates
+reports-tag-any = All tags
+reports-tag-named = Tag: { $name }
+reports-tag-unavailable = Selected tag unavailable
+reports-group-by = Group by
+reports-group-project = Project
+reports-group-client = Client
+reports-group-task = Task
+reports-group-person = Person
+reports-hours-all = All hours
+reports-hours-billable = Billable hours
+reports-hours-non-billable = Non-billable hours
+reports-active-projects-only = Active projects only
 
 ## New project
+
+new-project-client-currency = Currency
+new-project-task-rate-hint = A blank rate uses the task's default rate in this project's currency, then the client's default.
 
 ## Approvals
 
 approvals-approve-all = Approve all
+approvals-view-pending = Pending
+approvals-view-approved = Approved
+approvals-view-all = All
 approvals-awaiting = { $count ->
     [one] { $count } timesheet awaiting your approval
    *[other] { $count } timesheets awaiting your approval
@@ -860,14 +1209,47 @@ approvals-approved-notice = { $requested ->
     [one] Approved { $approved } of { $requested } timesheet
    *[other] Approved { $approved } of { $requested } timesheets
 }
+approvals-approved-toast = Timesheet approved
+approvals-reopened-toast = Timesheet reopened
 approvals-approve-for = Approve { $name }'s week
 approvals-reopen-for = Reopen { $name }'s week
 
 ## Projects
 
 projects-title = Projects
+projects-new = New project
 projects-load-failed = Could not load projects
 projects-archive-failed = Could not archive the project. Try again, or refresh the page.
+projects-bulk-archived = { $count ->
+    [one] Archived { $count } project
+   *[other] Archived { $count } projects
+}
+projects-bulk-reactivated = { $count ->
+    [one] Reactivated { $count } project
+   *[other] Reactivated { $count } projects
+}
+projects-created-toast = Project created
+projects-saved-toast = Project saved
+projects-archived-toast = Project archived
+projects-reactivated-toast = Project reactivated
+projects-undo-failed = Could not confirm restore. Retry Undo.
+projects-status-active = Active projects ({ $count })
+projects-status-budgeted = Budgeted projects ({ $count })
+projects-status-archived = Archived projects ({ $count })
+projects-client-any = All clients
+projects-tag-any = All tags
+projects-tag-named = Tag: { $name }
+projects-tag-unavailable = Selected tag unavailable
+projects-search-label = Search by project or client
+projects-none-match = No projects match your filters
+projects-none-match-hint = Try another search, client, tag or project status.
+
+## Timer
+
+timer-project = Project
+timer-task = Task
+timer-no-enabled-tasks = No enabled tasks
+timer-contexts-failed = Could not load projects and tasks: { $error }
 
 ## Timesheet
 

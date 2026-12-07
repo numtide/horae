@@ -9,9 +9,11 @@ use crate::ops::{Actor, OpError, Tx};
 
 /// One per-currency sum of a client's unbilled time (`kind = 'time'`) or of
 /// its fees due (`'fee'`), with the client's last invoice.
+#[cfg_attr(test, derive(Debug, PartialEq))]
 struct Sum {
     client_id: Uuid,
     client_name: String,
+    client_active: bool,
     kind: String,
     currency: String,
     minutes: i64,
@@ -22,62 +24,82 @@ struct Sum {
     last_covered_to: Option<NaiveDate>,
 }
 
-/// Every active client with unbilled time or fees due up to the
-/// organization's today, as preparing an invoice from the earliest date would
-/// find them, in one read. Like a preview, it prices time from current
-/// billable rates.
+/// Every client with unbilled time or fees due up to the organization's
+/// today, as preparing an invoice from the earliest date would find them, in
+/// one read. Like a preview, it prices time from current billable rates.
+/// Archived clients and projects are listed too, as Harvest's uninvoiced
+/// report lists them: archiving does not settle work that was never billed.
 ///
 /// Time is eligible on the same conditions as `entries::read` (billable, not
 /// running, not invoiced, open or approved), and fees on those of
 /// `fees::preview_fees`: an occurrence already stored is due for what its
 /// non-void invoices have not billed, and a scheduled one not stored yet for
-/// its whole amount. A change to what can be invoiced changes all three.
+/// its whole amount. A single fee is also due only for what issued invoices
+/// imported from Harvest have not billed for its project
+/// (`harvest_invoiced_cents`). A change to what can be invoiced changes all
+/// three.
 pub async fn list(tx: &mut Tx, actor: &Actor) -> Result<Vec<UninvoicedClient>, OpError> {
     // Prices work and names each client's last invoice.
     authorize_read(actor, PREPARE)?;
     authorize_read(actor, READ)?;
-    let org_id = actor.org_id();
-    let today = crate::timezone::today_for_org(&mut **tx, org_id).await?;
-    let rows = sqlx::query_as!(
+    let today = actor.organization()?.today();
+    Ok(collect(sums(tx, actor.org_id(), today).await?))
+}
+
+/// The per-currency sums `list` folds, clients by name.
+async fn sums(tx: &mut Tx, org_id: Uuid, today: NaiveDate) -> Result<Vec<Sum>, sqlx::Error> {
+    sqlx::query_as!(
         Sum,
-        r#"WITH unbilled_time AS (
-             SELECT p.client_id,
-                    CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END AS currency,
-                    sum(m.minutes)::bigint AS minutes,
-                    sum(line_amount_cents(COALESCE(resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
-                          CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
-                          CASE WHEN p.currency = c.currency THEN c.default_rate_cents END), 0), m.minutes,
-                          CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END))::bigint AS cents
+        r#"WITH entries AS MATERIALIZED (
+             -- Entries that price alike, counted, so each group is priced once:
+             -- the per-line rounding gives every entry of a group the same amount.
+             -- The time_entries_pricing statistics (migration 0018) size the groups.
+             SELECT te.project_id, te.task_id, te.user_id, te.minutes, te.rounded_minutes, count(*) AS n
              FROM time_entries te
-             JOIN projects p ON p.id = te.project_id
-             JOIN clients c ON c.id = p.client_id
-             LEFT JOIN project_settings ps ON ps.project_id = p.id
-             JOIN tasks t ON t.id = te.task_id
-             LEFT JOIN project_tasks pt ON pt.project_id = te.project_id AND pt.task_id = te.task_id
-             LEFT JOIN assignments a ON a.project_id = te.project_id AND a.user_id = te.user_id
-             JOIN users u ON u.id = te.user_id
-             JOIN organizations o ON o.id = te.org_id
-             CROSS JOIN LATERAL (SELECT effective_minutes(te.minutes, te.rounded_minutes, o.round_minutes, o.round_dir) AS minutes) m
              WHERE te.org_id = $1
                AND te.billable = true
-               AND p.project_type <> 'non_billable'
-               AND (ps.project_id IS NULL OR p.project_type = 'time_and_materials')
-               AND COALESCE(pt.billable, t.billable_default)
                AND NOT te.is_running
                AND te.invoice_id IS NULL
                AND te.state IN ('open', 'approved')
                AND te.spent_date <= $2
+             GROUP BY 1, 2, 3, 4, 5
+           ),
+           unbilled_time AS (
+             SELECT p.client_id,
+                    CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END AS currency,
+                    sum(m.minutes * g.n)::bigint AS minutes,
+                    sum(g.n::numeric * line_amount_cents(COALESCE(resolve_project_rate(ps.rate_mode, pt.rate_cents, a.rate_cents, p.rate_cents,
+                          CASE WHEN ps.project_id IS NULL OR p.currency = o.default_currency THEN u.billable_rate_cents END,
+                          CASE WHEN p.currency = c.currency THEN c.default_rate_cents END), 0), m.minutes,
+                          CASE WHEN ps.project_id IS NULL THEN c.currency ELSE p.currency END))::bigint AS cents
+             FROM entries g
+             JOIN projects p ON p.id = g.project_id
+             JOIN clients c ON c.id = p.client_id
+             LEFT JOIN project_settings ps ON ps.project_id = p.id
+             JOIN tasks t ON t.id = g.task_id
+             LEFT JOIN project_tasks pt ON pt.project_id = g.project_id AND pt.task_id = g.task_id
+             LEFT JOIN assignments a ON a.project_id = g.project_id AND a.user_id = g.user_id
+             JOIN users u ON u.id = g.user_id
+             JOIN organizations o ON o.id = $1
+             CROSS JOIN LATERAL (SELECT effective_minutes(g.minutes, g.rounded_minutes, o.round_minutes, o.round_dir) AS minutes) m
+             WHERE p.project_type <> 'non_billable'
+               AND (ps.project_id IS NULL OR p.project_type = 'time_and_materials')
+               AND COALESCE(pt.billable, t.billable_default)
              GROUP BY 1, 2
            ),
            fee_projects AS (
              SELECT p.id, p.client_id, p.currency, s.fee_mode, s.fee_amount_cents, s.monthly_day,
                     COALESCE(p.starts_on, (p.created_at AT TIME ZONE 'UTC')::date) AS starts_on,
-                    LEAST(COALESCE(p.ends_on, $2), $2) AS ends_on
+                    LEAST(p.ends_on, $2, (p.archived_at AT TIME ZONE o.timezone)::date,
+                          (c.archived_at AT TIME ZONE o.timezone)::date) AS ends_on
              FROM projects p JOIN project_settings s ON s.project_id = p.id
+             JOIN clients c ON c.id = p.client_id
+             JOIN organizations o ON o.id = p.org_id
              WHERE p.org_id = $1 AND p.project_type = 'fixed_fee' AND s.fee_mode IS NOT NULL
            ),
            scheduled AS (
-             SELECT f.id AS project_id, f.client_id, f.currency, 'single' AS period_key, f.fee_amount_cents AS amount
+             SELECT f.id AS project_id, f.client_id, f.currency, 'single' AS period_key,
+                    f.fee_amount_cents - harvest_invoiced_cents(f.id) AS amount
              FROM fee_projects f WHERE f.fee_mode = 'single' AND f.starts_on <= $2
              UNION ALL
              SELECT f.id, f.client_id, f.currency, 'milestone:' || m.id, m.amount_cents
@@ -103,7 +125,9 @@ pub async fn list(tx: &mut Tx, actor: &Actor) -> Result<Vec<UninvoicedClient>, O
              SELECT p.client_id, f.currency, f.amount_cents::numeric - billed.amount
              FROM project_fee_occurrences f JOIN projects p ON p.id = f.project_id
              CROSS JOIN LATERAL (
-               SELECT COALESCE(sum(l.net_before_tax_cents::numeric), 0) AS amount
+               SELECT COALESCE(sum(l.net_before_tax_cents::numeric), 0)
+                        + CASE WHEN f.period_key = 'single' THEN harvest_invoiced_cents(f.project_id) ELSE 0 END
+                        AS amount
                FROM invoice_line_items l JOIN invoices i ON i.id = l.invoice_id
                WHERE l.fee_occurrence_id = f.id AND i.org_id = f.org_id AND i.status <> 'void'
              ) billed
@@ -115,11 +139,11 @@ pub async fn list(tx: &mut Tx, actor: &Actor) -> Result<Vec<UninvoicedClient>, O
              UNION ALL
              SELECT client_id, 'fee', currency, 0::bigint, sum(cents)::bigint FROM fees_due GROUP BY 1, 2, 3
            )
-           SELECT c.id AS "client_id!", c.name AS "client_name!", s.kind AS "kind!",
+           SELECT c.id AS "client_id!", c.name AS "client_name!", c.active AS "client_active!", s.kind AS "kind!",
                   btrim(s.currency) AS "currency!", s.minutes AS "minutes!", s.cents AS "cents!",
                   last.id AS "last_id?", last.number AS "last_number?",
                   last.issued_on AS "last_issued_on?: NaiveDate", last.covered_to AS "last_covered_to?: NaiveDate"
-           FROM sums s JOIN clients c ON c.id = s.client_id AND c.org_id = $1 AND c.active
+           FROM sums s JOIN clients c ON c.id = s.client_id AND c.org_id = $1
            LEFT JOIN LATERAL (
              SELECT i.id, i.number, i.issued_on,
                     COALESCE(GREATEST(max(te.spent_date), max(f.due_on),
@@ -139,8 +163,7 @@ pub async fn list(tx: &mut Tx, actor: &Actor) -> Result<Vec<UninvoicedClient>, O
         today as NaiveDate,
     )
     .fetch_all(&mut **tx)
-    .await?;
-    Ok(collect(rows))
+    .await
 }
 
 /// Folds the per-currency rows into one entry per client, in the order read,
@@ -169,6 +192,7 @@ fn collect(rows: Vec<Sum>) -> Vec<UninvoicedClient> {
             clients.push(UninvoicedClient {
                 client_id: row.client_id,
                 client_name: row.client_name,
+                client_active: row.client_active,
                 unbilled_minutes: 0,
                 time: Vec::new(),
                 fees: Vec::new(),
@@ -232,6 +256,7 @@ mod tests {
         Sum {
             client_id: client,
             client_name: "Acme".into(),
+            client_active: true,
             kind: kind.into(),
             currency: currency.into(),
             minutes,
@@ -266,5 +291,59 @@ mod tests {
     #[test]
     fn a_client_with_only_zero_minutes_has_no_row() {
         assert!(collect(vec![row(Uuid::now_v7(), "time", "EUR", 0, 0)]).is_empty());
+    }
+
+    type PerEntryRow = (
+        Uuid,
+        String,
+        bool,
+        String,
+        String,
+        i64,
+        i64,
+        Option<Uuid>,
+        Option<String>,
+        Option<NaiveDate>,
+        Option<NaiveDate>,
+    );
+
+    /// `sums` prices groups of entries that price alike. It must return, to
+    /// the cent, what pricing every entry on its own returns
+    /// (`uninvoiced/per_entry.sql`).
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn grouped_sums_equal_pricing_each_entry(pool: sqlx::PgPool) {
+        let ids = crate::testing::pricing_fixture(&pool).await;
+        let mut read =
+            crate::ops::begin_read(&pool, crate::ops::Caller::session(ids.org_id, ids.admin_id))
+                .await
+                .unwrap();
+        let today = read.actor.organization().unwrap().today();
+        let grouped = sums(&mut read.tx, ids.org_id, today).await.unwrap();
+        let per_entry: Vec<PerEntryRow> = sqlx::query_as(include_str!("uninvoiced/per_entry.sql"))
+            .bind(ids.org_id)
+            .bind(today)
+            .fetch_all(&mut *read.tx)
+            .await
+            .unwrap();
+        read.finish(Ok(())).await.unwrap();
+        let per_entry: Vec<Sum> = per_entry
+            .into_iter()
+            .map(|row| Sum {
+                client_id: row.0,
+                client_name: row.1,
+                client_active: row.2,
+                kind: row.3,
+                currency: row.4,
+                minutes: row.5,
+                cents: row.6,
+                last_id: row.7,
+                last_number: row.8,
+                last_issued_on: row.9,
+                last_covered_to: row.10,
+            })
+            .collect();
+        // Time in four currencies, with amounts, so prices were compared.
+        assert_eq!(grouped.iter().filter(|sum| sum.cents > 0).count(), 4);
+        assert_eq!(grouped, per_entry);
     }
 }

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_operation_replays o\n            WHERE CASE WHEN o.run_id IS NULL THEN o.replayed_at < now() - interval '90 days'\n                       ELSE EXISTS (SELECT 1 FROM harvest_parity_runs r\n                                     WHERE r.id = o.run_id\n                                       AND r.started_at < now() - interval '90 days') END",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "5b0709a25e05fea44fe32df8d794b772e5934c03b3136509f4d01b512beef869"
+}

@@ -146,7 +146,7 @@ pub async fn list_items(
     let names = client_names(tx, org_id, &client_ids).await?;
     let ids: Vec<_> = invoices.iter().map(|invoice| invoice.id).collect();
     let mut imported = imported(tx, org_id, &ids).await?;
-    let today = crate::timezone::today_for_org(&mut **tx, org_id).await?;
+    let today = actor.organization()?.today();
     invoices
         .into_iter()
         .map(|invoice| {
@@ -266,7 +266,7 @@ pub async fn detail(
         .await?
         .remove(&invoice.client_id)
         .ok_or_else(|| OpError::not_found("Invoice client not found"))?;
-    let today = crate::timezone::today_for_org(&mut **tx, org_id).await?;
+    let today = actor.organization()?.today();
     let (imported, imported_lines) = match fetch_imported(tx, org_id, invoice_id).await? {
         Some((imported, lines)) => (Some(imported), lines),
         None => (None, Vec::new()),
@@ -378,6 +378,9 @@ pub async fn set_status(
     target: InvoiceStatus,
 ) -> Result<Done<Invoice>, OpError> {
     authorize_write(actor)?;
+    super::upstream::gate(tx, actor, super::upstream::Entity::Invoice, Some(id))
+        .await?
+        .require()?;
     let org_id = actor.org_id();
     balances::lock_invoices(tx, org_id).await?;
 
@@ -395,15 +398,15 @@ pub async fn set_status(
     let current_status = current.status;
 
     // Horae's own: draft->sent, sent->paid, draft|sent->void. An invoice
-    // imported from Harvest was sent there, and can only be paid, written
-    // off (closed) or voided here.
+    // imported from Harvest is issued there: a sent one can only be paid,
+    // written off (closed) or voided here, and a draft only voided.
     let valid = if current.imported {
         matches!(
             (current_status, target),
             (
                 InvoiceStatus::Sent,
                 InvoiceStatus::Paid | InvoiceStatus::Closed | InvoiceStatus::Void
-            )
+            ) | (InvoiceStatus::Draft, InvoiceStatus::Void)
         )
     } else {
         matches!(
@@ -424,6 +427,16 @@ pub async fn set_status(
     // Reopened time is editable again, so its previously frozen rounding no
     // longer represents a locked duration. Invoice lines remain unchanged.
     if target == InvoiceStatus::Void {
+        // An invoice made in Horae may bill entries that came from Harvest;
+        // reopening them would change them under the mirror.
+        let billed = sqlx::query_scalar!("SELECT id FROM time_entries WHERE invoice_id = $1", id)
+            .fetch_all(&mut **tx)
+            .await?;
+        for entry in billed {
+            super::upstream::gate(tx, actor, super::upstream::Entity::TimeEntry, Some(entry))
+                .await?
+                .require()?;
+        }
         sqlx::query!(
             r#"UPDATE time_entries
                SET invoice_id = NULL, state = 'open', rounded_minutes = NULL
@@ -434,7 +447,7 @@ pub async fn set_status(
         .await?;
     }
     if current.imported && target == InvoiceStatus::Paid {
-        let today = crate::timezone::today_for_org(&mut **tx, org_id).await?;
+        let today = actor.organization()?.today();
         sqlx::query!(
             "UPDATE harvest_invoices SET due_cents = 0, paid_on = $3
              WHERE invoice_id = $1 AND org_id = $2",

@@ -5,6 +5,8 @@ use super::connect_banner::ConnectBanner;
 use super::connect_outcome::ConnectOutcome;
 use super::connection_card::ConnectionCard;
 use super::history_table::HistoryTable;
+use super::mirror::MirrorPanel;
+use super::parity::ParityPanel;
 use super::run_panel::RunPanel;
 use super::{Conn, go_to_harvest, pause, presentation, use_connection};
 use crate::components::screen_state::{EmptyState, ErrorState, LOAD_FAILED, Loading};
@@ -32,7 +34,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
         async move {
             let mut was_active = false;
             loop {
-                let current = server_fns::list_harvest_import_jobs(None, Some(5))
+                let current = server_fns::list_harvest_import_jobs(None, Some(5), None)
                     .await
                     .map_err(|e| e.to_string());
                 let active = matches!(&current, Ok(jobs) if jobs.iter().any(JobStatus::is_active));
@@ -217,6 +219,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     div { class: "alert alert-danger", role: "alert", "{message}" }
                 }
             }
+            MirrorPanel {}
             section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "history-title",
                 // The flush table draws its own rule under the header; the other states need one.
                 div { class: if matches!(&*history.read(), Some(Ok(jobs)) if !jobs.is_empty()) { "flex items-center justify-between gap-3 px-6 py-4" } else { "flex items-center justify-between gap-3 px-6 py-4 border-b" },
@@ -236,6 +239,9 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     },
                     Some(Ok(jobs)) => rsx! { HistoryTable { jobs: jobs.clone(), flush: true } },
                 }
+            }
+            if connection.as_ref().is_some_and(|status| status.connected) {
+                ParityPanel {}
             }
         }
     }

@@ -33,6 +33,8 @@ pub mod menu;
 pub mod modal;
 
 mod models {
+    pub use horae_types::harvest_mirror;
+    pub use horae_types::harvest_parity;
     pub use horae_types::jobs::*;
 
     pub mod user {
@@ -80,16 +82,27 @@ pub mod card;
 #[path = "../src/components/confirm_dialog.rs"]
 pub mod confirm_dialog;
 #[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
+#[allow(dead_code)]
 #[path = "../src/components/table.rs"]
 pub mod table;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 
 mod components {
     pub use crate::{
-        back_link, badge, card, confirm_dialog, icons, menu, page_header, screen_state, table,
+        back_link, badge, card, confirm_dialog, debounce, icons, menu, page_header, screen_state,
+        table, toast,
     };
 }
 
 /// The importer routes, as the app declares them.
+#[path = "../src/pages/projects/filter.rs"]
+#[allow(dead_code)]
+mod project_filter;
+
 mod route {
     use crate::importers::{
         ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestRun, HarvestRuns,
@@ -98,8 +111,11 @@ mod route {
     use dioxus::prelude::*;
     use uuid::Uuid;
 
+    pub use super::project_filter::ProjectFilter;
+
     #[component]
-    fn ProjectList() -> Element {
+    fn ProjectList(filter: ProjectFilter) -> Element {
+        let _ = filter;
         rsx! { "projects" }
     }
 
@@ -110,8 +126,8 @@ mod route {
 
     #[derive(Routable, Clone, PartialEq)]
     pub enum Route {
-        #[route("/projects")]
-        ProjectList {},
+        #[route("/projects?:..filter")]
+        ProjectList { filter: ProjectFilter },
         #[route("/people")]
         People {},
         #[route("/admin/importers")]
@@ -539,6 +555,11 @@ async fn a_stopped_run_says_what_to_do_for_each_error_kind() {
             "Reconnect as another user",
         ),
         (
+            models::JobErrorKind::CollectionForbidden(models::HarvestCollection::UserAssignments),
+            "project assignments, which the import needs",
+            "Reconnect as another user",
+        ),
+        (
             models::JobErrorKind::Unavailable,
             "respond after several tries",
             "Continue preview",
@@ -561,9 +582,18 @@ async fn a_stopped_run_says_what_to_do_for_each_error_kind() {
         assert!(html.contains("data-testid=\"new-preview\""), "{html}");
         if matches!(
             kind,
-            models::JobErrorKind::Forbidden | models::JobErrorKind::InvoicesForbidden
+            models::JobErrorKind::Forbidden
+                | models::JobErrorKind::CollectionForbidden(_)
+                | models::JobErrorKind::InvoicesForbidden
         ) {
             assert!(html.contains("Harvest account 1000001"), "{html}");
+        }
+        if matches!(kind, models::JobErrorKind::CollectionForbidden(_)) {
+            assert!(
+                html.contains("Ask a Harvest administrator to connect Horae."),
+                "{html}"
+            );
+            assert!(!html.contains("create and edit invoices"), "{html}");
         }
     }
 }
@@ -1564,6 +1594,28 @@ fn stale_confirmation_keeps_the_dialog_and_shows_the_error() {
 
 mod server_fns {
     use super::*;
+    use horae_types::harvest_parity::{ParityMonths, ParityOverview, ParitySchedule};
+
+    /// The parity panel beside the import: no run yet, and none can start.
+    pub async fn harvest_parity_overview() -> Result<ParityOverview, ServerFnError> {
+        Ok(ParityOverview {
+            schedule: None,
+            runs: Vec::new(),
+            days_since_unexplained: None,
+            ready: false,
+        })
+    }
+
+    pub async fn run_harvest_parity(_months: ParityMonths) -> Result<Uuid, ServerFnError> {
+        Err(ServerFnError::new("parity is not started by these tests"))
+    }
+
+    pub async fn set_harvest_parity_schedule(
+        _enabled: bool,
+        _local_time: String,
+    ) -> Result<ParitySchedule, ServerFnError> {
+        Err(ServerFnError::new("parity is not scheduled by these tests"))
+    }
 
     pub async fn harvest_client_settings() -> Result<ClientSettings, ServerFnError> {
         Ok(consume_context::<Probe>().client.borrow().clone())
@@ -1634,9 +1686,41 @@ mod server_fns {
         Ok(probe.connection.borrow().clone())
     }
 
+    /// The mirror panel's functions. Its status is refused, as for anyone
+    /// the mirror is not shown to, so the panel stays out of these tests.
+    pub mod mirror {
+        use super::super::models::harvest_mirror::{MirrorStatus, PassScope};
+        use dioxus::prelude::ServerFnError;
+
+        fn refused<T>() -> Result<T, ServerFnError> {
+            Err(ServerFnError::ServerError {
+                message: "Administrator access required".into(),
+                code: 403,
+                details: None,
+            })
+        }
+
+        pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+        pub async fn pause_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+        pub async fn resume_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+        pub async fn run_harvest_mirror_pass(_: PassScope) -> Result<uuid::Uuid, ServerFnError> {
+            refused()
+        }
+        pub async fn set_harvest_mirror_interval(_: u32) -> Result<MirrorStatus, ServerFnError> {
+            refused()
+        }
+    }
+
     pub async fn list_harvest_import_jobs(
         before: Option<Uuid>,
         limit: Option<i64>,
+        _kind: Option<String>,
     ) -> Result<Vec<models::JobStatus>, ServerFnError> {
         let probe = consume_context::<Probe>();
         probe.history_cursors.borrow_mut().push(before);

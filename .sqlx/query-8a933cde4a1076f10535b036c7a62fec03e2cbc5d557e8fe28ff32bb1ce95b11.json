@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.oidc_issuer, u.timezone, o.timezone AS workspace_timezone,\n                  EXISTS(SELECT 1 FROM harvest_import_map m\n                          WHERE m.org_id = u.org_id AND m.harvest_entity_type = 'person'\n                            AND m.horae_id = u.id)\n                  AND EXISTS(SELECT 1 FROM harvest_mirrors h\n                              WHERE h.org_id = u.org_id AND h.state <> 'off') AS \"name_synced!\"\n         FROM users u JOIN organizations o ON o.id = u.org_id\n         WHERE u.id = $1 AND u.active",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "oidc_issuer",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "timezone",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "workspace_timezone",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "name_synced!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "8a933cde4a1076f10535b036c7a62fec03e2cbc5d557e8fe28ff32bb1ce95b11"
+}

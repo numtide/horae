@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, months AS \"months: Vec<NaiveDate>\", weeks AS \"weeks: Vec<NaiveDate>\"\n             FROM harvest_parity_runs\n            WHERE org_id = $1 AND id <> $2 AND status IN ('succeeded', 'partial')\n            ORDER BY started_at DESC, id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "months: Vec<NaiveDate>",
+        "type_info": "DateArray"
+      },
+      {
+        "ordinal": 2,
+        "name": "weeks: Vec<NaiveDate>",
+        "type_info": "DateArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "fad629709f9653e32aa836e809a9219a0165638302b1749adb11d6ec062f5d0c"
+}

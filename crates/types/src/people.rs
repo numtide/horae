@@ -42,6 +42,9 @@ pub struct PersonSummary {
     pub can_change_active: bool,
     /// Whether the requester may read this person's rates.
     pub can_read_rates: bool,
+    /// From Harvest while its mirror runs: Harvest's fields are read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 /// Where a person's permissions come from. The app labels it; a custom

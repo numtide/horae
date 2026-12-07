@@ -11,7 +11,8 @@ use chrono::{DateTime, Utc};
 use horae_core::importers::harvest::types::{EntryScan, SourceRow};
 pub(super) use horae_harvest::http;
 pub use horae_harvest::v2::{
-    ApiClient, ApiInvoice, ApiInvoiceLine, ApiProject, ApiTask, ApiTimeEntry, ApiUser,
+    ApiClient, ApiInvoice, ApiInvoiceLine, ApiProject, ApiTask, ApiTaskAssignment, ApiTimeEntry,
+    ApiUser, ApiUserAssignment,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,10 +25,21 @@ pub struct HarvestData {
     pub clients: Vec<ApiClient>,
     pub projects: Vec<ApiProject>,
     pub tasks: Vec<ApiTask>,
+    /// Absent from checkpoints saved before task assignments were imported.
+    #[serde(default)]
+    pub task_assignments: Vec<ApiTaskAssignment>,
     pub users: Vec<ApiUser>,
+    /// Absent from checkpoints saved before assignments were imported.
+    #[serde(default)]
+    pub user_assignments: Vec<ApiUserAssignment>,
     /// Absent from checkpoints saved before invoices were imported.
     #[serde(default)]
     pub invoices: Vec<ApiInvoice>,
+    /// Set when the invoice listing received fewer invoices than Harvest
+    /// said it had: a page may have shifted, so a missing invoice proves no
+    /// deletion.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invoices_short: Option<String>,
     /// How an inline run's download reads time entries, for its report.
     #[serde(skip)]
     pub entry_scan: Option<EntryScan>,
@@ -41,7 +53,7 @@ pub struct HarvestData {
 /// Expand ordinary JSON exponents without changing the user-input grammar.
 /// Exponents beyond the core converter's precision remain unexpanded for its
 /// validation, rather than allocating an attacker-controlled output size.
-pub(super) fn decimal(n: &serde_json::Number) -> String {
+pub(crate) fn decimal(n: &serde_json::Number) -> String {
     let text = n.to_string();
     let Some((mantissa, exponent)) = text.split_once(['e', 'E']) else {
         return text;

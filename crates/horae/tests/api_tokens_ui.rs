@@ -21,6 +21,9 @@ pub mod button;
 #[path = "../src/components/confirm_dialog.rs"]
 pub mod confirm_dialog;
 #[allow(dead_code)]
+#[path = "../src/components/debounce.rs"]
+pub mod debounce;
+#[allow(dead_code)]
 #[path = "../src/components/form.rs"]
 pub mod form;
 #[allow(dead_code)]
@@ -39,12 +42,18 @@ pub mod revealed_secret;
 #[allow(dead_code)]
 #[path = "../src/components/screen_state.rs"]
 pub mod screen_state;
+#[path = "../src/components/select_field.rs"]
+pub mod select_field;
 #[allow(dead_code)]
 #[path = "../src/components/table.rs"]
 pub mod table;
+#[allow(dead_code)]
+#[path = "../src/components/toast.rs"]
+pub mod toast;
 mod components {
     pub use super::{
-        badge, confirm_dialog, form, icons, menu, page_header, revealed_secret, screen_state, table,
+        badge, confirm_dialog, debounce, form, icons, menu, page_header, revealed_secret,
+        screen_state, select_field, table, toast,
     };
 }
 mod models {

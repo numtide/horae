@@ -20,6 +20,7 @@ pub(super) fn ErrorGroups(
     id_notices: Vec<IdNotice>,
     omitted_id_notices: u64,
 ) -> Element {
+    let tr = crate::i18n::use_tr();
     if groups.is_empty() && new_people.is_empty() && id_notices.is_empty() {
         return rsx! {};
     }
@@ -73,10 +74,8 @@ pub(super) fn ErrorGroups(
                         summary {
                             span { class: "himp-group-count text-secondary", "{presentation::count(new_people.len() as u64)}" }
                             span { class: "flex-1 flex flex-col gap-1",
-                                strong { "People new to Horae, added as deactivated members" }
-                                span { class: "text-sm text-secondary",
-                                    "Their time comes across under their name. They can't sign in until you activate them on Team. Not an error; listed so you can check the emails."
-                                }
+                                strong { {tr.harvest_errors_new_people_title()} }
+                                span { class: "text-sm text-secondary", {tr.harvest_errors_new_people_hint()} }
                             }
                         }
                         DataTable { flush: true, compact: true,

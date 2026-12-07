@@ -1,0 +1,82 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.name AS person, c.name AS client, p.name AS project, t.name AS task,\n                  t.default_rate_cents, pt.rate_cents, b.budget_minutes,\n                  te.minutes, te.notes, te.state::text AS \"state!\", i.number AS \"invoice?\"\n             FROM time_entries te\n             JOIN users u ON u.id = te.user_id\n             JOIN projects p ON p.id = te.project_id\n             JOIN clients c ON c.id = p.client_id\n             JOIN tasks t ON t.id = te.task_id\n             JOIN project_tasks pt ON pt.project_id = p.id AND pt.task_id = t.id\n             JOIN project_member_budgets b ON b.project_id = p.id AND b.user_id = u.id\n             LEFT JOIN invoices i ON i.id = te.invoice_id\n            WHERE te.org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "person",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "client",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "project",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "task",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "default_rate_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "rate_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "budget_minutes",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "notes",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "state!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "invoice?",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      null,
+      false
+    ]
+  },
+  "hash": "20c1dc51284f5ed3b984957bd12e5e9cc5a935970fcd80857fc755b0d948dd99"
+}

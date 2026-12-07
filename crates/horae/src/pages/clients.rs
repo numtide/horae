@@ -3,17 +3,22 @@ use std::collections::BTreeSet;
 use uuid::Uuid;
 
 use crate::components::badge::Badge;
+use crate::components::button::{Button, ButtonVariant};
+use crate::components::debounce::{SEARCH_DEBOUNCE, use_debounced};
+use crate::components::filter_bar::{FilterBar, SearchField};
 use crate::components::menu::{Menu, MenuDivider, MenuItem, RowActions};
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{EmptyState, ErrorState, Loading, NoAccess};
 use crate::components::session::use_session;
-use crate::components::toast::{Toast, ToastContainer};
+use crate::components::synced::{SyncedBadge, UnavailableNew, use_mirror_read_only};
+use crate::components::toast::{ToastId, ToastSpec, use_toast};
 use crate::models::permission_editor::PermissionRequester;
 use crate::route::Route;
 use crate::server_fns;
 
 #[path = "clients/filters.rs"]
 mod filters;
+pub use filters::ClientFilter;
 use filters::{ClientScope, matches_query_currency};
 
 #[path = "clients/detail.rs"]
@@ -59,36 +64,95 @@ fn restore_opener_focus(opener: &str, fallback: &str) {
 }
 
 #[component]
-pub fn ClientList() -> Element {
+pub fn ClientList(filter: ClientFilter) -> Element {
     let tr = crate::i18n::use_tr();
-    // Management view: include inactive clients so managers can reactivate them.
-    let mut query = use_signal(String::new);
-    let mut scope = use_signal(ClientScope::default);
-    let mut currency_filter = use_signal(String::new);
-
+    let navigator = use_navigator();
     let mut show_form = use_signal(|| false);
+    // Management view: include inactive clients so managers can reactivate them.
+    // The search box answers at once; the URL follows when typing pauses.
+    let mut query = use_signal(|| filter.search.clone());
+    let settled = use_debounced(query, SEARCH_DEBOUNCE);
+    // Only a newly settled search moves the URL, once. Reading the route
+    // subscribes this effect to it, so a route change alone (Back to an older
+    // search, or an editor's guard holding the replace) must do nothing.
+    let acted = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(filter.search.clone())));
+    use_effect(move || {
+        let search = settled();
+        // An open editor holds navigation; the URL catches up once it closes.
+        if show_form() || *acted.borrow() == search {
+            return;
+        }
+        let Route::ClientList { filter: current } = dioxus::router::router().current::<Route>()
+        else {
+            return;
+        };
+        *acted.borrow_mut() = search.clone();
+        if search != current.search {
+            navigator.replace(Route::ClientList {
+                filter: ClientFilter { search, ..current },
+            });
+        }
+    });
+    // Back, or a shared link, brings another search: show it in the box.
+    let external = filter.search.clone();
+    use_effect(use_reactive!(|external| {
+        if external != *settled.peek() {
+            query.set(external);
+        }
+    }));
+    let scope = filter.scope;
+    let currency_filter = filter.currency.clone();
+    let go = {
+        let current = filter.clone();
+        move |next: ClientFilter| {
+            if next != current {
+                navigator.push(Route::ClientList { filter: next });
+            }
+        }
+    };
+    let pick_scope = {
+        let go = go.clone();
+        let current = filter.clone();
+        use_callback(move |scope: ClientScope| {
+            go(ClientFilter {
+                scope,
+                ..current.clone()
+            })
+        })
+    };
+    let pick_currency = {
+        let go = go.clone();
+        let current = filter.clone();
+        use_callback(move |currency: String| {
+            go(ClientFilter {
+                currency,
+                ..current.clone()
+            })
+        })
+    };
+    let clear_filters = use_callback(move |_: MouseEvent| {
+        query.set(String::new());
+        go(ClientFilter::cleared());
+    });
+
     // `Some(id)` while editing an existing client, `None` while creating.
     let mut editing_id = use_signal(|| None::<Uuid>);
-    let mut action_error = use_signal(|| None::<String>);
-    let mut archiving = use_signal(|| None::<status::ArchiveTarget>);
-    // The client whose archive is in flight, shared with the confirmation.
-    let archive_pending = use_signal(|| None::<Uuid>);
+    let mut action_error = use_signal(|| None::<status::StatusError>);
+    // The client whose archive is in flight; one at a time.
+    let mut archive_pending = use_signal(|| None::<Uuid>);
     // Clients whose restore is in flight; each control ignores its own repeats.
     let mut restoring = use_signal(BTreeSet::<Uuid>::new);
-    let mut saved = use_signal(|| None::<String>);
+    let toasts = use_toast();
+    // The clients each archive toast's Undo restores.
+    let mut archived = use_signal(Vec::<(ToastId, Uuid, String)>::new);
     // The opener to refocus after a save's reload; see `restore_opener_focus`.
     let mut refocus = use_signal(|| None::<String>);
 
     let binding = use_signal(|| None::<Binding>);
     let mut clients = use_resource(move || async move {
-        // An editor or idle confirmation opened under the previous authority must
-        // not survive a refresh. An archive already in flight keeps its
-        // confirmation through an ordinary refresh; the settled result decides.
+        // An editor opened under the previous authority must not survive a refresh.
         editing_id.set(None);
         show_form.set(false);
-        if archive_pending.peek().is_none() {
-            archiving.set(None);
-        }
         let overview = server_fns::client_overview(*binding.peek()).await?;
         bind(binding, overview.requester)?;
         Ok::<_, ServerFnError>(overview)
@@ -100,11 +164,11 @@ pub fn ClientList() -> Element {
             return;
         }
         let managed = matches!(&*clients.peek(), Some(Ok(overview)) if overview.can_manage);
-        // A notice or confirmation names a client of the bound account; a failed,
-        // denied or rebound reload must not keep it, even while it is pending.
+        // Undo needs the authority to manage clients; a failed, denied or
+        // rebound reload takes it off the toasts this page raised.
         if !managed {
-            saved.set(None);
-            archiving.set(None);
+            toasts.drop_actions();
+            archived.write().clear();
         }
         // One-shot: a failed, denied or rebound reload consumes it without focusing.
         if let Some(opener) = refocus.take()
@@ -122,6 +186,7 @@ pub fn ClientList() -> Element {
         .flatten();
     // `can_manage` reflects `ClientWriteAll`; every write rechecks it.
     let can_manage = overview.is_some_and(|overview| overview.can_manage);
+    let mirror_read_only = use_mirror_read_only();
     // The Harvest importer is for administrators; it rechecks that itself.
     let can_import = can_manage && super::is_administrator(&own.read());
     let denied = overview.is_some_and(|overview| !overview.can_read);
@@ -131,7 +196,7 @@ pub fn ClientList() -> Element {
     let matching: Vec<_> = list
         .into_iter()
         .flatten()
-        .filter(|row| matches_query_currency(row, &query(), &currency_filter()))
+        .filter(|row| matches_query_currency(row, &query(), &currency_filter))
         .collect();
     let count_scope = |status: ClientScope| {
         matching
@@ -139,24 +204,30 @@ pub fn ClientList() -> Element {
             .filter(|row| status.matches(row.client.active))
             .count()
     };
-    let active_count = count_scope(ClientScope::Active);
-    let inactive_count = count_scope(ClientScope::Inactive);
-    let all_count = matching.len();
-    let scope_label = format!("{} ({})", scope().label(), count_scope(scope()));
+    let scope_label = |status: ClientScope| {
+        let count = count_scope(status) as i64;
+        match status {
+            ClientScope::Active => tr.clients_status_active(count),
+            ClientScope::Inactive => tr.clients_status_archived(count),
+            ClientScope::All => tr.clients_status_all(count),
+        }
+    };
+    let scope_labels = ClientScope::ALL.map(|status| (status, scope_label(status)));
+    let scope_shown = scope_label(scope);
     let currencies: BTreeSet<String> = list
         .into_iter()
         .flatten()
         .flat_map(|row| std::iter::once(&row.client.currency).chain(row.project_currencies.iter()))
         .map(|currency| currency.trim().to_owned())
         .collect();
-    let currency_label = if currency_filter().is_empty() {
-        "All currencies".to_owned()
+    let currency_label = if currency_filter.is_empty() {
+        tr.clients_currency_any()
     } else {
-        currency_filter()
+        currency_filter.clone()
     };
     let visible: Vec<_> = matching
         .into_iter()
-        .filter(|row| scope().matches(row.client.active))
+        .filter(|row| scope.matches(row.client.active))
         .collect();
 
     let mut reset_form = move || {
@@ -167,28 +238,69 @@ pub fn ClientList() -> Element {
         editing_id.set(Some(id));
         show_form.set(true);
     });
-    // One archive request at a time, even after its confirmation was closed by
-    // a failed reload.
-    let on_archive = use_callback(move |target: status::ArchiveTarget| {
-        if archive_pending.peek().is_none() {
-            archiving.set(Some(target));
-        }
-    });
-    let on_restore = use_callback(move |(id, name): (Uuid, String)| {
+    // Restores a client from its row, or from the Undo of the toast that
+    // confirmed its archive, which then confirms the restore instead.
+    let mut restore = move |id: Uuid, name: String, toast: Option<ToastId>| {
         if !restoring.write().insert(id) {
             return;
         }
+        let before = toast.and_then(|toast| toasts.begin(toast));
         spawn(async move {
             let result = server_fns::set_client_active(id.to_string(), true).await;
             restoring.write().remove(&id);
-            match result {
-                Ok(_) => {
+            match (result, toast) {
+                (Ok(_), toast) => {
                     action_error.set(None);
-                    saved.set(Some(tr.clients_restored_toast(&name)));
+                    let done = ToastSpec::success(tr.clients_restored_toast(&name));
+                    match toast {
+                        Some(toast) => {
+                            archived.write().retain(|(t, ..)| *t != toast);
+                            toasts.update(toast, done)
+                        }
+                        None => toasts.show(done),
+                    };
                     refocus.set(Some(actions_trigger(id)));
                     clients.restart();
                 }
-                Err(error) => action_error.set(Some(error.to_string())),
+                (Err(error), Some(toast)) => {
+                    let shown = toasts.fail(toast, before, tr.toast_undo_failed(error.to_string()));
+                    for entry in archived.write().iter_mut().filter(|(t, ..)| *t == toast) {
+                        entry.0 = shown;
+                    }
+                }
+                (Err(error), None) => action_error.set(Some(status::StatusError::new(id, error))),
+            }
+        });
+    };
+    let on_restore = use_callback(move |(id, name): (Uuid, String)| restore(id, name, None));
+    let undo_archive = use_callback(move |toast: ToastId| {
+        let found = archived.peek().iter().find(|(t, ..)| *t == toast).cloned();
+        if let Some((_, id, name)) = found {
+            restore(id, name, Some(toast));
+        }
+    });
+    // Archiving one client carries no other record, so it applies at once and
+    // its toast offers Undo. One archive request at a time.
+    let on_archive = use_callback(move |client: status::ArchiveTarget| {
+        if archive_pending.peek().is_some() {
+            return;
+        }
+        archive_pending.set(Some(client.id));
+        action_error.set(None);
+        spawn(async move {
+            let result = server_fns::set_client_active(client.id.to_string(), false).await;
+            archive_pending.set(None);
+            match result {
+                Ok(_) => {
+                    let toast = toasts.show(
+                        ToastSpec::success(tr.clients_archived_toast(&client.name))
+                            .with_action(tr.toast_undo(), undo_archive),
+                    );
+                    archived.write().push((toast, client.id, client.name));
+                    refocus.set(Some(actions_trigger(client.id)));
+                    clients.restart();
+                }
+                Err(error) => action_error.set(Some(status::StatusError::new(client.id, error))),
             }
         });
     });
@@ -197,7 +309,9 @@ pub fn ClientList() -> Element {
         div {
             PageHeader { title: "Clients", title_id: "clients-heading",
                 actions: rsx! {
-                    if can_manage {
+                    if can_manage && mirror_read_only() {
+                        UnavailableNew { label: tr.clients_new() }
+                    } else if can_manage {
                         button {
                             id: "clients-new",
                             class: "btn btn-primary",
@@ -208,61 +322,44 @@ pub fn ClientList() -> Element {
                     if can_import {
                         Link { to: Route::ImporterIndex {}, class: "btn btn-secondary", "Import" }
                     }
-                    // Without access the header keeps no controls.
-                    if !denied { input {
-                        id: "clients-search",
-                        class: "form-input client-search w-form-select max-w-full",
-                        r#type: "search",
-                        aria_label: "Search clients by name",
-                        placeholder: "Search clients by name",
-                        value: "{query}",
-                        oninput: move |event| query.set(event.value()),
-                        // Text typed into the server-rendered field before hydration
-                        // never reaches `query`, and every render rewrites `value`
-                        // from `query`. Read the field now, before the next render.
-                        onmounted: move |_| {
-                            let typed = document::eval("return document.getElementById('clients-search')?.value ?? '';");
-                            async move {
-                                if let Ok(typed) = typed.join::<String>().await
-                                    && !typed.is_empty()
-                                    && query.peek().is_empty()
-                                {
-                                    query.set(typed);
-                                }
-                            }
-                        },
-                    } }
                 },
             }
 
-            if ready && list.is_some() {
-                div { class: "flex flex-wrap items-center gap-4 mb-5",
-                    Menu { id: "client-scope-menu", label: scope_label, trigger_class: "text-sm px-4",
-                        MenuItem { selected: scope() == ClientScope::Active,
-                            onclick: move |_| scope.set(ClientScope::Active), "Active clients ({active_count})" }
-                        MenuItem { selected: scope() == ClientScope::Inactive,
-                            onclick: move |_| scope.set(ClientScope::Inactive), "Archived clients ({inactive_count})" }
-                        MenuItem { selected: scope() == ClientScope::All,
-                            onclick: move |_| scope.set(ClientScope::All), "All clients ({all_count})" }
-                    }
-                    div { class: "flex-1" }
-                    Menu { id: "client-currency-menu", label: currency_label, align_right: true, trigger_class: "text-sm px-4",
-                        MenuItem { selected: currency_filter().is_empty(),
-                            onclick: move |_| currency_filter.set(String::new()), "All currencies" }
-                        for code in currencies {
-                            MenuItem { key: "{code}", selected: currency_filter() == code,
-                                onclick: { let code = code.clone(); move |_| currency_filter.set(code.clone()) },
-                                "{code}"
+            // Without access the screen keeps no controls. The menus wait for
+            // the list, whose counts and currencies they show.
+            if !denied {
+                FilterBar {
+                    filters: rsx! {
+                        Menu { id: "client-scope-menu", label: scope_shown, trigger_class: "text-sm px-4", disabled: list.is_none(),
+                            for (status, label) in scope_labels {
+                                MenuItem { key: "{status:?}", selected: scope == status, onclick: move |_| pick_scope.call(status), "{label}" }
                             }
                         }
-                    }
+                        Menu { id: "client-currency-menu", label: currency_label, trigger_class: "text-sm px-4", disabled: list.is_none(),
+                            MenuItem { selected: currency_filter.is_empty(), onclick: move |_| pick_currency.call(String::new()),
+                                {tr.clients_currency_any()}
+                            }
+                            for code in currencies {
+                                MenuItem { key: "{code}", selected: currency_filter == code,
+                                    onclick: { let code = code.clone(); move |_| pick_currency.call(code.clone()) },
+                                    "{code}"
+                                }
+                            }
+                        }
+                    },
+                    search: rsx! { SearchField { id: "clients-search", label: tr.clients_search_label(), query } },
                 }
             }
 
             form::ClientEditor { open: show_form() && can_manage, client_id: editing_id(), focus_fallback: "clients-heading",
                 on_dismiss: move |_| reset_form(),
                 on_saved: move |_| {
-                    refocus.set(Some(match *editing_id.peek() {
+                    let editing = *editing_id.peek();
+                    toasts.success(match editing {
+                        Some(_) => tr.clients_saved_toast(),
+                        None => tr.clients_created_toast(),
+                    });
+                    refocus.set(Some(match editing {
                         Some(id) => actions_trigger(id),
                         None => "clients-new".to_owned(),
                     }));
@@ -271,23 +368,8 @@ pub fn ClientList() -> Element {
                 },
             }
 
-            status::ArchiveDialog { target: archiving, pending: archive_pending, focus_fallback: "clients-heading",
-                on_archived: move |client: status::ArchiveTarget| {
-                    action_error.set(None);
-                    saved.set(Some(tr.clients_archived_toast(&client.name)));
-                    refocus.set(Some(actions_trigger(client.id)));
-                    clients.restart();
-                },
-            }
-            ToastContainer {
-                // Only beside the settled, bound list it describes.
-                if let (true, Some(message)) = (can_manage, saved()) {
-                    Toast { message, variant: "success", dismissible: true, ondismiss: move |_| saved.set(None) }
-                }
-            }
-
-            if let Some(message) = action_error() {
-                div { class: "alert alert-danger", role: "alert", "Could not change client status: {message}" }
+            if let Some(error) = action_error() {
+                status::StatusAlert { error }
             }
 
             // A failed list stays up, its retry disabled, while the retry runs.
@@ -312,7 +394,7 @@ pub fn ClientList() -> Element {
                             title: "No clients yet",
                             body: "Clients group your projects and billing information.",
                             actions: rsx! {
-                                if can_manage {
+                                if can_manage && !mirror_read_only() {
                                     button { class: "btn btn-primary", onclick: move |_| { reset_form(); show_form.set(true); }, "New client" }
                                 }
                                 if can_import {
@@ -323,12 +405,10 @@ pub fn ClientList() -> Element {
                     } else {
                         EmptyState {
                             icon: "clients",
-                            title: "No clients match your filters",
-                            body: "Try another name, status or currency.",
+                            title: tr.clients_none_match(),
+                            body: tr.clients_none_match_hint(),
                             actions: rsx! {
-                                button { class: "btn btn-secondary", onclick: move |_| {
-                                    query.set(String::new()); currency_filter.set(String::new()); scope.set(ClientScope::All);
-                                }, "Clear filters" }
+                                Button { id: "clients-clear-filters", variant: ButtonVariant::Secondary, label: tr.action_clear_filters(), onclick: clear_filters }
                             },
                         }
                     }
@@ -366,13 +446,18 @@ pub fn ClientList() -> Element {
                                                     } else {
                                                         Badge { variant: "neutral", "Archived" }
                                                     }
+                                                    if summary.synced_from_harvest {
+                                                        SyncedBadge {}
+                                                    }
                                                 }
                                                 if can_manage {
                                                     td { class: "text-right",
+                                                        if !summary.synced_from_harvest {
                                                         ClientActions { id: c.id, name: c.name.clone(), active: c.active,
                                                             restoring: restoring.read().contains(&c.id),
                                                             archive_pending: archive_pending().is_some(),
                                                             on_edit, on_archive, on_restore,
+                                                        }
                                                         }
                                                     }
                                                 }

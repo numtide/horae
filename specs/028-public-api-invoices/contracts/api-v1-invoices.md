@@ -58,7 +58,7 @@ OAuth access tokens are refused: 403 `insufficient_scope` with
     "description": "Design review",
     "time_entry_id": "019abe…",
     "minutes": 90,
-    "hourly_rate": { "amount_minor": 8000, "currency": "EUR" },
+    "hourly_rate": { "amount": "80.00", "currency": "EUR" },
     "amount": { "amount_minor": 12000, "currency": "EUR" }
   }
 ]

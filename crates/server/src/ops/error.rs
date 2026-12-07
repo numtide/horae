@@ -1,3 +1,9 @@
+/// What a signed-out session is told, here and before any transaction.
+pub const ACCOUNT_NOT_ACTIVE: &str = "Account is not active";
+
+/// A serialization failure or deadlock: retrying the same request can succeed.
+pub const LOST_RACE: &str = "The record changed while saving. Reload and try again.";
+
 /// Why an operation did not complete, independent of any wire format. Each
 /// adapter maps it: server functions to `ServerFnError` status codes, HTTP
 /// adapters to their own responses.
@@ -8,6 +14,10 @@ pub enum OpError {
     NotFound(String),
     #[error("{0}")]
     Forbidden(String),
+    /// The session's person is gone or no longer active: the caller is
+    /// signed out, whatever the operation.
+    #[error("{0}")]
+    Unauthenticated(String),
     /// The request conflicts with the current state; reloading may help.
     #[error("{0}")]
     Conflict(String),
@@ -95,6 +105,11 @@ impl OpError {
         Self::Forbidden(message.into())
     }
 
+    /// The refusal of a session whose account is gone or deactivated.
+    pub fn unauthenticated() -> Self {
+        Self::Unauthenticated(ACCOUNT_NOT_ACTIVE.into())
+    }
+
     pub fn conflict(message: impl Into<String>) -> Self {
         Self::Conflict(message.into())
     }
@@ -124,7 +139,7 @@ impl From<sqlx::Error> for OpError {
         // Serialization failures and deadlocks are a lost race, not a fault:
         // the same request can succeed when retried.
         if matches!(code.as_deref(), Some("40001" | "40P01")) {
-            return Self::conflict("The record changed while saving. Reload and try again.");
+            return Self::conflict(LOST_RACE);
         }
         tracing::error!(%error, "Operation storage failed");
         Self::Internal("Could not complete the request. Please retry.".into())

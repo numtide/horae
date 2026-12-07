@@ -28,6 +28,8 @@ mod entity_table;
 mod error_groups;
 #[path = "harvest/history_table.rs"]
 mod history_table;
+#[path = "harvest/mirror.rs"]
+mod mirror;
 #[path = "harvest/missing_people.rs"]
 mod missing_people;
 #[path = "harvest/missing_person_row.rs"]
@@ -36,6 +38,8 @@ mod missing_person_row;
 mod oauth;
 #[path = "harvest/overview.rs"]
 mod overview;
+#[path = "harvest/parity.rs"]
+mod parity;
 #[path = "harvest/presentation.rs"]
 mod presentation;
 #[path = "harvest/redirect_url_field.rs"]

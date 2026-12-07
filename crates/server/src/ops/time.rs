@@ -9,6 +9,7 @@ use horae_core::permissions::oauth::Scope;
 use horae_core::types::EntryState;
 use uuid::Uuid;
 
+use super::upstream::{self, Entity};
 use super::{Actor, Done, OpError, Tx};
 use crate::models::TimeEntry;
 use crate::models::scoped_time::{
@@ -21,6 +22,10 @@ use crate::plugin::event::time_entry_payload;
 const ACTIVE_ACCOUNT_REQUIRED: &str = "Active account required";
 const NO_RUNNING_TIMER: &str = "No running timer found for this entry";
 const TIME_WRITE_REQUIRED: &str = "Current time-write scope required";
+/// The refusal of a change to time an approval, a submission or an invoice
+/// covers. The mirror's replay classifies it by this text.
+pub const APPROVAL_COVERAGE: &str =
+    "Approval or billing coverage requires the approval editing integration";
 
 fn require_active(actor: &Actor) -> Result<(), OpError> {
     if actor.is_active() {
@@ -235,6 +240,9 @@ pub async fn start_timer(
     if !(actor.has(Permission::TimeWriteOwn) || actor.has(Permission::TimeWriteAll)) {
         return Err(OpError::forbidden(TIME_WRITE_REQUIRED));
     }
+    upstream::gate(tx, actor, Entity::TimeEntry, None)
+        .await?
+        .require()?;
     let user_id = actor.id();
     let running = sqlx::query_scalar!(
         "SELECT id FROM time_entries WHERE user_id = $1 AND is_running",
@@ -298,6 +306,9 @@ pub async fn stop_timer(
     // Stopping an own running timer remains possible after task access is revoked.
     begin_own_time_write(tx, actor).await?;
     actor.require_scope(Scope::TimeWrite)?;
+    upstream::gate(tx, actor, Entity::TimeEntry, Some(entry_id))
+        .await?
+        .require()?;
     let user_id = actor.id();
 
     // The row is locked before the day, as on every other write path, so
@@ -477,10 +488,11 @@ async fn authorize(
         "Timesheet identity changed; refresh the page",
     )?;
     let org = actor.org_id();
-    if !actor.is_active() || !subject_is_active(tx, org, context.subject_id).await? {
+    let owner = actor.id() == context.subject_id;
+    // An active actor's own row is already held: `Actor::load` locked it.
+    if !actor.is_active() || (!owner && !subject_is_active(tx, org, context.subject_id).await?) {
         return Err(OpError::forbidden(ACTIVE_ACCOUNTS_REQUIRED));
     }
-    let owner = actor.id() == context.subject_id;
     let mut authority = Authority {
         org,
         subject: context.subject_id,
@@ -702,6 +714,25 @@ async fn write(
     if ids.iter().collect::<BTreeSet<_>>().len() != ids.len() {
         return Err(OpError::invalid("entry_ids", "Duplicate entry identifiers"));
     }
+    if matches!(
+        write,
+        Write::Command(
+            TimesheetCommand::Create { .. }
+                | TimesheetCommand::StartTimer { .. }
+                | TimesheetCommand::RestartTimer { .. }
+        )
+    ) {
+        upstream::gate(tx, actor, Entity::TimeEntry, None)
+            .await?
+            .require()?;
+    }
+    // A reorder too: it rewrites each entry's order and day, which moves
+    // `updated_at`, and the mirror then never updates that entry again.
+    for id in &ids {
+        upstream::gate(tx, actor, Entity::TimeEntry, Some(*id))
+            .await?
+            .require()?;
+    }
     // Starting or restarting stops the subject's running timer first (021 D-6),
     // so that entry is locked and checked with the others.
     let starts = matches!(
@@ -770,9 +801,7 @@ async fn write(
             .iter()
             .any(|entry| entry.state != EntryState::Open || entry.invoice_id.is_some())
     {
-        return Err(OpError::conflict(
-            "Approval or billing coverage requires the approval editing integration",
-        ));
+        return Err(OpError::conflict(APPROVAL_COVERAGE));
     }
     let command = match write {
         Write::Command(command) => command,

@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 
 /// Version of the grant identifiers, immutable floor and prerequisite semantics.
 /// Changes to these persisted semantics require an explicit migration review.
+/// Grant identifiers are stored outside `person_permission_states` too:
+/// `harvest_permission_grants.grants` lists those a Harvest project manager
+/// flag added, and a rename must rewrite it or they are never taken back.
 pub const PERMISSION_CATALOG_VERSION: u32 = 1;
 
 /// Invalid reusable-profile display name; uniqueness is enforced by storage.

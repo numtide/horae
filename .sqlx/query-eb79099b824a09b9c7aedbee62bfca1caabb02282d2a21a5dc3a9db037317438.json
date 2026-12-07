@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, COALESCE(finished_at, updated_at) AS \"at!: DateTime<Utc>\",\n                  last_error AS \"message!\"\n             FROM horae_jobs\n            WHERE org_id = $1 AND kind = $2 AND last_error IS NOT NULL\n            ORDER BY COALESCE(finished_at, updated_at) DESC LIMIT 10",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "at!: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 2,
+        "name": "message!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      true
+    ]
+  },
+  "hash": "eb79099b824a09b9c7aedbee62bfca1caabb02282d2a21a5dc3a9db037317438"
+}

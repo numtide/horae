@@ -59,6 +59,9 @@ const longId = 'fixture'.repeat(40);
     if (pathname.includes('harvest_change_account')) { changes++; if (gate) await gate; return route.abort('failed'); }
     if (pathname.includes('harvest_disconnect')) { disconnects++; if (gate) await gate; return route.abort('failed'); }
     if (pathname === '/api/import/harvest/history') return reply(history);
+    if (pathname === '/api/import/harvest/parity/overview') {
+      return reply({ schedule: null, runs: [], days_since_unexplained: null, ready: false });
+    }
     if (pathname === '/api/import/harvest/status') {
       statusReads.push(request.postDataJSON().job_id);
       if (statusFailure) return route.abort('failed');
@@ -71,6 +74,10 @@ const longId = 'fixture'.repeat(40);
     if (pathname.startsWith('/api/import/harvest/csv-job/') || pathname === '/api/import/harvest/start') {
       starts++;
       return reply({ ...selected, status: 'queued', report: null });
+    }
+    // The mirror's reads reach the server, whose mirror is off, so its panel stays hidden.
+    if (pathname === '/api/harvest/mirror/read-only' || pathname === '/api/import/harvest/mirror/status') {
+      return route.continue();
     }
     errors.push(`Unrecognized importer request was blocked: ${pathname}`);
     return route.abort('failed');

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT j.id,\n                  COALESCE((SELECT max(a.started_at) FROM horae_job_attempts a WHERE a.job_id = j.id),\n                           j.started_at, j.created_at) AS \"at!: DateTime<Utc>\"\n             FROM horae_jobs j\n            WHERE j.org_id = $1 AND j.kind = 'harvest_api_import' AND j.status = 'succeeded'\n              AND j.payload->'payload'->'value'->>'mode' = 'Commit'\n              AND EXISTS (SELECT 1 FROM horae_jobs f\n                           WHERE f.org_id = $1 AND f.kind = 'harvest_api_import'\n                             AND f.status = 'succeeded'\n                             AND f.payload->'payload'->'value'->>'mode' = 'Commit'\n                             AND f.payload->'payload'->'value'->>'sync' = 'Full')\n            ORDER BY j.finished_at DESC NULLS LAST, j.id DESC\n            LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "at!: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "1b0273141ceba57a498d0c300c0cb78f0231b69d4691e910bee6f1f6c52733db"
+}

@@ -57,6 +57,7 @@ async fn detail(pool: &PgPool, ids: &SeedIds) -> Result<ClientDetailView, Server
     client_detail_view_for(pool, ids.org_id, ids.user_id, ids.client_id, None).await
 }
 
+#[track_caller]
 fn assert_code(error: ServerFnError, expected: u16) {
     assert!(
         matches!(error, ServerFnError::ServerError { code, .. } if code == expected),
@@ -80,7 +81,8 @@ async fn read_only_client_grant_shows_catalog_without_writes_rates_or_projects(p
     assert!(!view.can_manage);
     assert_eq!(view.details.client.tax_id.as_deref(), Some(TAX_ID));
     assert!(view.details.billing.is_none());
-    assert!(!serde_json::to_string(&view).unwrap().contains("12345"));
+    let payload = serde_json::to_string(&view).unwrap();
+    assert!(!crate::testing::without_uuids(&payload).contains("12345"));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -104,7 +106,7 @@ async fn unrelated_grants_and_profiles_do_not_open_the_catalog(pool: PgPool) {
         let ids = fixture(&pool, profile, &permissions).await;
         let page = overview(&pool, &ids).await.unwrap();
         assert!(!page.can_read && !page.can_manage, "{permissions:?}");
-        let payload = serde_json::to_string(&page).unwrap();
+        let payload = crate::testing::without_uuids(&serde_json::to_string(&page).unwrap());
         for hidden in ["Acme", ADDRESS, TAX_ID, "12345"] {
             assert!(!payload.contains(hidden), "{hidden} in {payload}");
         }
@@ -222,15 +224,16 @@ async fn foreign_missing_and_rebound_requests_fail_closed(pool: PgPool) {
             .unwrap_err();
         assert_code(error, NOT_FOUND);
     }
-    // A known organization does not admit an actor from another one.
+    // A known organization does not admit an actor from another one: that
+    // session is signed out.
     let error = client_overview_for(&pool, ids.org_id, foreign.user_id, None)
         .await
         .unwrap_err();
-    assert_code(error, FORBIDDEN);
+    assert_code(error, UNAUTHORIZED);
     let error = client_detail_view_for(&pool, ids.org_id, foreign.user_id, ids.client_id, None)
         .await
         .unwrap_err();
-    assert_code(error, NOT_FOUND);
+    assert_code(error, UNAUTHORIZED);
 
     let page = overview(&pool, &ids).await.unwrap();
     let bound = Some(page.requester);
@@ -286,12 +289,13 @@ async fn unavailable_permission_state_and_inactive_actors_fail_closed(pool: PgPo
                 .unwrap(),
             _ => unreachable!(),
         };
-        assert_code(overview(&pool, &ids).await.unwrap_err(), FORBIDDEN);
+        // A deactivated session is signed out; unusable state is refused.
         let expected = if state == "inactive" {
-            NOT_FOUND
+            UNAUTHORIZED
         } else {
             FORBIDDEN
         };
+        assert_code(overview(&pool, &ids).await.unwrap_err(), expected);
         assert_code(detail(&pool, &ids).await.unwrap_err(), expected);
     }
 }

@@ -138,7 +138,7 @@ async fn an_administrator_reads_invoices_as_documented(pool: PgPool) {
             "description": "Design review",
             "time_entry_id": detail["lines"][0]["time_entry_id"].as_str().unwrap(),
             "minutes": 90,
-            "hourly_rate": { "amount_minor": 8000, "currency": "EUR" },
+            "hourly_rate": { "amount": "80.00", "currency": "EUR" },
             "amount": { "amount_minor": 12000, "currency": "EUR" },
         }])
     );

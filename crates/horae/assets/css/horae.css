@@ -161,7 +161,20 @@
   --width-ts-remove: 2.75rem;
   --width-assignment-picker: 16.25rem;
   --width-milestone-amount: 8.75rem;
-  --width-toast: 280px;
+  --width-toast-max: 32rem;
+  --space-toast: 1.75rem;   /* the toast stack's distance from the bottom edge */
+  /* The toast is the same black panel in both themes (Toast.dc.html). */
+  --toast-bg: #000000;
+  --toast-border: #322E26;
+  --toast-text: #EFEAE0;
+  --toast-muted: #8F8676;
+  --toast-action: #4FB79A;
+  --toast-action-hover: #6ECAB0;
+  --toast-success: #4FB79A;
+  --toast-info: #A29C8D;
+  --toast-warning: #E0B45F;
+  --toast-error: #EC8683;
+  --shadow-toast: 0 24px 60px -18px rgba(0, 0, 0, 0.8);
   --height-form-control: 2.75rem;
   --line-height-copy: 1.55;
 
@@ -493,16 +506,15 @@ h1, h2, h3, h4, h5, h6 {
   width: 10px; height: 10px; border-radius: 2px; background: var(--color-danger);
 }
 
-/* Start popover. Fixed (not absolute) so it can be wider than the rail: the
-   sidebar scrolls (overflow-y: auto), which per spec also clips horizontally,
-   so an absolute child would be cut off at the rail's edge. Anchored just under
-   the Start-timer button, whose position is fixed by the static brand + button
-   above it. */
+/* Start popover, in the top layer. These coordinates are the fallback for
+   browsers without anchor positioning: just under the expanded rail's button.
+   The anchored placement and the scroll limit follow the mobile rules below. */
 .sidebar-timer-pop {
-  position: fixed; top: 121px; left: var(--space-4); z-index: 40;
+  position: fixed; inset: auto; top: 121px; left: var(--space-4); margin: 0;
   width: 340px; max-width: calc(100vw - 2 * var(--space-4));
-  padding: var(--space-3);
+  padding: var(--space-3); color: var(--color-text);
 }
+.sidebar-timer-pop:focus { outline: none; }
 .sidebar-timer-pop-head {
   display: flex; align-items: center; justify-content: space-between;
   margin-bottom: var(--space-3);
@@ -594,6 +606,8 @@ h1, h2, h3, h4, h5, h6 {
 .menu-item.selected { background: var(--color-pine); color: var(--color-on-pine); }
 .menu-item.disabled { color: var(--color-text-muted); cursor: not-allowed; }
 .menu-item.disabled:hover { background: none; }
+/* Why a disabled item is disabled, under its label. */
+.menu-item-hint { display: block; font-size: var(--font-size-xs); color: var(--color-text-muted); }
 .menu-divider { height: 1px; background: var(--color-border); margin: var(--space-1) 0; }
 /* Menu component: trigger anchor + popover positioning. */
 .menu-anchor { position: relative; display: inline-block; }
@@ -615,7 +629,7 @@ h1, h2, h3, h4, h5, h6 {
 }
 /* Combobox popover: like .menu-pop but wider + scrollable for the search list. */
 .combobox-pop {
-  width: 280px; max-height: 360px; overflow-y: auto; padding: var(--space-2);
+  width: 280px; max-width: calc(100vw - 2 * var(--space-4)); max-height: 360px; overflow-y: auto; padding: var(--space-2);
   scrollbar-color: var(--color-pine) transparent;   /* pine thumb inside menus */
 }
 .combobox-pop::-webkit-scrollbar-thumb { background: var(--color-pine); }
@@ -770,9 +784,9 @@ h1, h2, h3, h4, h5, h6 {
    to drag the rail back open. */
 .app-shell.collapsed .sidebar-resize { left: calc(68px - 3px); }
 .sidebar-resize:hover { background: var(--color-primary-border); }
-/* The sticky rail is a stacking context: its popovers cannot out-rank the
-   sibling resize handle. Suspend dragging while either rail popover is open. */
-.app-sidebar:has(.sidebar-timer-pop, .sidebar-menu) ~ .sidebar-resize { pointer-events: none; }
+/* The sticky rail is a stacking context: the account popover cannot out-rank
+   the sibling resize handle. Suspend dragging while it is open. */
+.app-sidebar:has(.sidebar-menu) ~ .sidebar-resize { pointer-events: none; }
 .resize-overlay { position: fixed; inset: 0; z-index: 40; cursor: col-resize; user-select: none; }
 
 /* Mobile navigation is an in-flow disclosure, sharing the desktop rail's
@@ -787,10 +801,24 @@ h1, h2, h3, h4, h5, h6 {
   }
   .app-shell.mobile-open > .app-sidebar { display: flex; }
   .sidebar-collapse, .sidebar-resize, .resize-overlay { display: none; }
+  .sidebar-timer-pop { top: var(--space-4); }
+}
+/* The Start panel scrolls on a short viewport, so Start timer stays in reach;
+   its pickers are popovers of their own, so the scroll clips none of them.
+   After .menu, whose overflow: hidden would otherwise win. */
+.sidebar-timer-pop { max-height: calc(100dvh - 121px - var(--space-4)); overflow-y: auto; }
+@media (max-width: 768px) {
+  .sidebar-timer-pop { max-height: calc(100dvh - 2 * var(--space-4)); }
+}
+/* Anchored to its invoker, the Start-timer button, in the expanded rail, the
+   collapsed rail and the mobile navigation alike. The percentage resolves
+   against the area below the button. */
+@supports (position-area: bottom) {
   .sidebar-timer-pop {
-    top: var(--space-4);
-    max-height: calc(100dvh - 2 * var(--space-4));
-    overflow-y: auto;
+    top: auto; left: auto; margin-top: var(--space-2);
+    position-area: bottom span-right;
+    position-try-fallbacks: flip-block;
+    max-height: calc(100% - var(--space-2) - var(--space-4));
   }
 }
 
@@ -820,7 +848,7 @@ h1, h2, h3, h4, h5, h6 {
    and lift their border. Weights per the kit: primary/accent 700, solid 600,
    secondary/danger/ghost 500. */
 .btn {
-  display: inline-flex; align-items: center; gap: var(--space-2);
+  display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2);
   padding: var(--space-3) var(--space-5);
   font-family: var(--font-family);
   font-size: var(--font-size-sm);
@@ -967,7 +995,7 @@ h1, h2, h3, h4, h5, h6 {
 /* A form laid out as one row (fields and their button, aligned on the controls). */
 .form-row .form-group { margin-bottom: 0; }
 .form-label { display: block; font-size: var(--font-size-sm); font-weight: 500; margin-bottom: var(--space-1); color: var(--color-text); }
-.form-input, .form-select, .form-textarea {
+.form-input, .form-textarea {
   width: 100%;
   padding: var(--space-3);
   font-size: var(--font-size-sm);
@@ -976,14 +1004,14 @@ h1, h2, h3, h4, h5, h6 {
   border-radius: var(--radius-btn);
   background: var(--color-bg);
   color: var(--color-text);
-  transition: border-color 0.15s, box-shadow 0.15s, background 0.15s;
+  transition: border-color 0.15s, box-shadow 0.15s, background-color 0.15s;
 }
-/* Idle hover lifts the border and warms the fill (design's input hover). */
+/* Idle hover lifts the border and warms the fill (design's input hover). Only
+   the colour: the shorthand would also drop an input's background image. */
 .form-input:hover:not(:focus):not(:disabled):not([readonly]),
-.form-select:hover:not(:focus):not(:disabled),
 .form-textarea:hover:not(:focus):not(:disabled):not([readonly]) {
   border-color: var(--color-border-strong);
-  background: var(--color-cell-empty-bg);
+  background-color: var(--color-cell-empty-bg);
 }
 /* opacity: Firefox fades placeholders by default, which would undo the contrast. */
 ::placeholder { color: var(--color-text-muted); opacity: 1; }
@@ -991,7 +1019,7 @@ h1, h2, h3, h4, h5, h6 {
    on paper the un-inverted glyph is already correct. */
 .form-input[type="date"]::-webkit-calendar-picker-indicator { filter: invert(0.8); cursor: pointer; }
 [data-theme="light"] .form-input[type="date"]::-webkit-calendar-picker-indicator { filter: none; }
-.form-input:focus, .form-select:focus, .form-textarea:focus {
+.form-input:focus, .form-textarea:focus {
   outline: none;
   border-color: var(--color-primary);
   box-shadow: var(--ring-soft);
@@ -1009,17 +1037,6 @@ h1, h2, h3, h4, h5, h6 {
 .form-input[type="number"]::-webkit-inner-spin-button {
   -webkit-appearance: none;
   margin: 0;
-}
-
-/* Select: hide the native control chrome and draw our own caret on the right */
-.form-select {
-  appearance: none;
-  -webkit-appearance: none;
-  -moz-appearance: none;
-  padding-right: var(--space-8);
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12'><path d='M2 4.5l4 4 4-4' fill='none' stroke='%238f8676' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/></svg>");
-  background-repeat: no-repeat;
-  background-position: right var(--space-3) center;
 }
 
 /* Textareas resize vertically only, so dragging can't distort the layout */
@@ -1322,6 +1339,11 @@ tbody tr.table-state td { padding: 0; }
 .skeleton-row:nth-child(even) .skeleton-cell:nth-child(odd) .skeleton-bar { width: 45%; }
 @keyframes skeleton-shimmer { from { background-position: 200% 0; } to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { .skeleton-bar { animation: none; } }
+/* Loading states show only after 150 ms, so a fast answer does not flash one.
+   Hidden, they keep their space, so the page does not move when they appear.
+   A delay is not motion: the reduced-motion rule shortens the duration only. */
+@keyframes appear-late { from { visibility: hidden; } }
+.loading, .skeleton, .table-skeleton { animation: appear-late 1ms 150ms both; }
 
 /* Alert / flash messages */
 .alert {
@@ -1383,7 +1405,7 @@ tbody tr.table-state td { padding: 0; }
 .metric-delta.down { color: var(--color-danger); }
 
 /* Inputs — read-only variant */
-.form-input:disabled, .form-select:disabled, .form-textarea:disabled,
+.form-input:disabled, .form-textarea:disabled,
 .form-input[readonly] {
   opacity: 0.6; cursor: not-allowed; background: var(--color-bg-secondary);
 }
@@ -1391,6 +1413,9 @@ tbody tr.table-state td { padding: 0; }
 /* Segmented control */
 .segmented {
   display: inline-flex;
+  /* A narrow screen wraps the items instead of widening the page. */
+  flex-wrap: wrap;
+  max-width: 100%;
   padding: 3px;
   background: var(--color-bg);
   border: 1px solid var(--color-border);
@@ -1486,31 +1511,43 @@ tbody tr.table-state td { padding: 0; }
 .chip-danger  { background: var(--color-danger-bg);  border-color: var(--color-danger-line);  color: var(--color-danger-fg); }
 .chip-info    { background: var(--color-primary-bg); border-color: var(--color-primary-border); color: var(--color-primary-light); }
 
-/* Toasts */
+/* Toasts (Toast.dc.html): a black panel at the bottom centre in both themes,
+   so its colours are fixed rather than themed. The message wraps instead of
+   truncating. The newest toast sits at the bottom, nearest the edge. */
 .toast-container {
-  position: fixed; bottom: var(--space-6); right: var(--space-6);
-  min-width: min(var(--width-toast), calc(100% - var(--space-6) - var(--space-6)));
-  max-width: calc(100% - var(--space-6) - var(--space-6));
-  display: flex; flex-direction: column; gap: var(--space-2); z-index: 1000;
+  position: fixed; left: 50%; bottom: var(--space-toast); z-index: 1000; transform: translateX(-50%);
+  display: flex; flex-direction: column; align-items: center; gap: var(--space-2);
+  width: max-content; max-width: min(var(--width-toast-max), calc(100vw - 2 * var(--space-4)));
+  pointer-events: none;
 }
+.toast-container > * { max-width: 100%; pointer-events: auto; }
 .toast {
-  display: flex; align-items: center; gap: var(--space-3);
-  min-width: min(var(--width-toast), 100%); max-width: 100%; padding: var(--space-3) var(--space-4);
-  background: var(--color-bg); border: 1px solid var(--color-border);
-  border-left: 3px solid var(--color-text-muted);
-  border-radius: var(--radius-lg); box-shadow: var(--shadow-menu);
-  font-size: var(--font-size-sm); color: var(--color-text);
+  display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3);
+  padding: var(--space-3) var(--space-4);
+  background: var(--toast-bg); border: 1px solid var(--toast-border);
+  border-radius: var(--radius-icon); box-shadow: var(--shadow-toast);
+  font-size: var(--font-size-sm); color: var(--toast-text);
 }
-.toast.success { border-left-color: var(--color-success); }
-.toast.danger { border-left-color: var(--color-danger); }
-.toast.warning { border-left-color: var(--color-warning); }
-.toast.info { border-left-color: var(--color-primary); }
-.toast-msg { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.toast-close {
-  background: none; border: none; cursor: pointer; padding: 0 var(--space-1);
-  color: var(--color-text-muted); font-size: 18px; line-height: 1;
+.toast-icon { display: inline-flex; flex: none; }
+.toast-icon svg, .toast-close svg { width: 16px; height: 16px; }
+.toast-success .toast-icon { color: var(--toast-success); }
+.toast-info .toast-icon { color: var(--toast-info); }
+.toast-warning .toast-icon { color: var(--toast-warning); }
+.toast-error .toast-icon { color: var(--toast-error); }
+/* At least about a word wide: on a narrow screen with large text the action and
+   close button wrap onto a second line (pushed right) instead of squeezing it. */
+.toast-msg { flex: 1 1 0; min-width: min(5em, 100%); overflow-wrap: anywhere; line-height: var(--line-height-copy); }
+.toast-msg + .toast-action, .toast-msg + .toast-close { margin-left: auto; }
+.toast-action, .toast-close {
+  flex: none; background: none; border: none; padding: 0; cursor: pointer;
+  font: inherit; border-radius: var(--radius-sm);
 }
-.toast-close:hover { color: var(--color-text); }
+.toast-action { font-weight: 600; color: var(--toast-action); white-space: nowrap; }
+.toast-action:hover { color: var(--toast-action-hover); }
+.toast-action.is-disabled { opacity: 0.6; cursor: progress; }
+.toast-close { display: inline-flex; margin-left: var(--space-1); color: var(--toast-muted); }
+.toast-close:hover { color: var(--toast-text); }
+.toast-action:focus-visible, .toast-close:focus-visible { outline: none; box-shadow: var(--ring); }
 
 /* ── Kit additions ─────────────────────────────────────────────────────────
    Components the design kit specifies that the app now provides. Token-driven;
@@ -2019,12 +2056,6 @@ tbody tr.table-state td { padding: 0; }
 
 /* Projects — client-grouped budget table. Structural only (grid template,
    grouped banding); colours/spacing come from tokens, layout from utilities. */
-.proj-search { width: 300px; max-width: 100%; }
-.proj-search-input {
-  flex: 1; min-width: 0; background: transparent; border: none; outline: none;
-  color: var(--color-text); font: inherit; font-size: var(--font-size-sm);
-}
-.proj-search:focus-within { border-color: var(--color-primary); box-shadow: var(--ring-soft); }
 
 /* Share content-sized numeric tracks across every row: currency codes and
    large amounts widen the table inside its scroller, never overlap a neighbour.
@@ -2109,7 +2140,7 @@ tbody tr.table-state td { padding: 0; }
 /* Equal widths while the labels fit; with large text each button takes its own
    line, and a word longer than the line breaks rather than widen the dialog. */
 .modal-actions .btn {
-  flex: 1 1 var(--space-30); min-width: 0; justify-content: center;
+  flex: 1 1 var(--space-30); min-width: 0;
   text-align: center; overflow-wrap: anywhere;
 }
 .confirm-icon {
@@ -2157,6 +2188,13 @@ tbody tr.table-state td { padding: 0; }
 .himp-page table :is(th, td) { overflow-wrap: normal; }
 .himp-page .btn { white-space: normal; max-width: 100%; }
 .himp-page .banner { flex-wrap: wrap; }
+/* The mirror's figures: label and value side by side, stacked on a phone. */
+.mirror-facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); }
+.mirror-facts dt { color: var(--color-text-secondary); }
+.mirror-facts dd { margin: 0; }
+@media (max-width: 480px) { .mirror-facts { grid-template-columns: 1fr; } }
+.mirror-errors { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); }
+.mirror-notice { margin: 0; }
 .himp-history[aria-pressed="true"] {
   background: var(--color-primary-bg); border-color: var(--color-primary-border);
 }
@@ -2246,7 +2284,6 @@ tbody tr.table-state td { padding: 0; }
 }
 .imp-icon-csv { color: var(--color-text-secondary); }
 .imp-icon-muted { color: var(--color-text-muted); }
-.client-search::placeholder { color: var(--color-text-secondary); }
 /* SearchField: the magnifier sits inside the input's left padding. */
 .search-field { position: relative; }
 .search-field-icon {

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.email,\n                      'project_write_managed' = ANY(s.grants) AS \"write!\"\n                 FROM project_management_assignments d\n                 JOIN users u ON u.id = d.manager_id\n                 JOIN person_permission_states s ON s.user_id = u.id\n                WHERE d.org_id = $1 ORDER BY u.email",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "email",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "write!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "01478d7418146337c4a0f450452e4b6f1e9bdb10244ffef0759d5eac0b962303"
+}

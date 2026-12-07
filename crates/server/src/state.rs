@@ -18,6 +18,9 @@ pub struct AppState {
     pub mail: Option<crate::config::MailConfig>,
     /// `HORAE_HARVEST_API`: whether the Harvest-compatible API is served.
     pub harvest_api: bool,
+    /// `HORAE_HARVEST_MIRROR`: whether the mirror's kinds run and it may be
+    /// turned on.
+    pub harvest_mirror: bool,
     /// The running server's version label, set by the binary at startup.
     pub version: String,
     /// OAuth credential lifetimes, for the scheduler's cleanup and approvals.
@@ -37,6 +40,7 @@ impl AppState {
             job_policy: crate::config::JobPolicy::default(),
             mail: None,
             harvest_api: false,
+            harvest_mirror: false,
             version: String::new(),
             oauth: crate::config::OAuthConfig::default(),
             public_url: None,
@@ -55,6 +59,11 @@ impl AppState {
 
     pub fn with_harvest_api(mut self, enabled: bool) -> Self {
         self.harvest_api = enabled;
+        self
+    }
+
+    pub fn with_harvest_mirror(mut self, enabled: bool) -> Self {
+        self.harvest_mirror = enabled;
         self
     }
 

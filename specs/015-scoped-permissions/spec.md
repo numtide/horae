@@ -113,6 +113,10 @@ confirmed contracts; local tests alone cannot settle contradictory reference fac
 
 - Q: When a daylight-saving jump removes the scheduled local auto-lock time, should Horae execute after the jump or skip that occurrence? → A: A. Execute at the first valid instant after the gap, preserving the configured local time for subsequent occurrences. For a jump from 02:00 to 03:00, a configured 02:30 runs at 03:00, not 03:30. This is an approved Horae rule; Harvest server behavior remains unverified.
 
+### Session 2026-12-03
+
+- Q: Should the Harvest import and mirror bring Harvest's project managers, and the access that role implies, into Horae? → A: Yes (user decision, option C). On a project and a person the import or the mirror created, an active Harvest assignment flagged as project manager designates the person and adds managed project read and write and managed time read and approve (`ProjectReadManaged`, `ProjectWriteManaged`, `TimeReadManaged`, `TimeApproveManaged`) if the person lacks them, so they see and approve their projects' time as in Harvest; nothing else about their permissions changes. Only an active person is designated, and one who stops being active loses what Harvest gave until active again. Why: the parity audit found 278 active manager assignments (22 people) with no designation in Horae, so before cutover those people could not see or manage their projects there. The flag follows Harvest only when Harvest changes it. When it goes, the designation it made goes, and once the person manages no project the grants Harvest added go too; grants the person had before, and any an administrator has saved since, stay. Each change is audited (`harvest.*` in `audit_log`) so an administrator can see why the person holds them. This is the one exception to FR-005's "identity matching MUST NOT silently promote a person": it applies to people the import created, never to an account it matched. See spec 027 research R-3.
+
 ## User Scenarios & Testing
 
 ### User Story 1 - Assign a role that matches a person's responsibilities (Priority: P1)

@@ -10,6 +10,7 @@ use horae_core::permissions::projects;
 use horae_core::types::{BudgetKind, ProjectType};
 use uuid::Uuid;
 
+use super::upstream::{self, Entity};
 use super::{Actor, Done, OpError, Tx};
 use crate::models::Project;
 use crate::models::permission_editor::PermissionRequester;
@@ -24,6 +25,7 @@ pub mod form;
 pub mod managers;
 pub mod people;
 pub mod reads;
+pub mod task_actions;
 pub mod task_catalog;
 pub mod task_writes;
 
@@ -77,6 +79,9 @@ pub async fn set_active(
         if !projects::writes(|permission| actor.has(permission), designated) {
             return Err(refusal(tx, actor, project_id).await?);
         }
+        upstream::gate(tx, actor, Entity::Project, Some(project_id))
+            .await?
+            .require()?;
         let before = lock(tx, org_id, project_id).await?;
         if active && !before.active {
             let client_active = sqlx::query_scalar!(

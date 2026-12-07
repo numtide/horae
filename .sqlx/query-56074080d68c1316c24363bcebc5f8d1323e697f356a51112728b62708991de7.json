@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM horae_jobs WHERE id = $1 AND org_id = $2\n             AND kind IN ('harvest_api_import', 'harvest_csv_import')) AS \"import!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "import!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "56074080d68c1316c24363bcebc5f8d1323e697f356a51112728b62708991de7"
+}

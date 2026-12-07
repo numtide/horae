@@ -17,6 +17,10 @@ use horae_core::types::EntryState;
 use sqlx::{Acquire, Postgres, Transaction};
 use uuid::Uuid;
 
+mod corrections;
+
+pub use corrections::{Forgotten, forget, is_correction};
+
 use super::report::ImportReport;
 use super::resolve::{self, InvoiceSlot, OrgDefaults, PendingCache, RowFailure, RunCache};
 
@@ -32,6 +36,9 @@ pub struct RowResult {
     /// The billing write the caller makes for the whole page, with
     /// [`write_links`].
     pub write: Option<LinkWrite>,
+    /// A correction that found no original: the caller may try it again
+    /// later in the run before recording it.
+    pub uncorrected: bool,
 }
 
 impl RowResult {
@@ -278,6 +285,7 @@ pub async fn apply_row(
                     notices,
                     link,
                     write,
+                    uncorrected: false,
                 }
             }
             Err(e) => errored(
@@ -341,6 +349,17 @@ async fn apply_within(
             .await
             .map_err(|e| (EntityType::TimeEntry, e))?;
     pending.user = Some((user_key, user_id));
+    // A rerun with the same rate changes nothing, so a second entry adds no one.
+    if let Some(rate) = cache.member_on_time(project_id, user_id) {
+        super::billing::add_member(
+            sp,
+            project_id,
+            user_id,
+            super::billing::RateWrite::Set(rate),
+        )
+        .await
+        .map_err(|e| (EntityType::TimeEntry, e.into()))?;
+    }
     let person_outcome = person_outcome.filter(|_| !cache.person_counted(user_id));
     if person_outcome.is_some() {
         pending.person = Some(user_id);
@@ -388,7 +407,7 @@ async fn apply_within(
     pending.entry_slot = entry.slot;
 
     let (mut link, write) = match entry.id {
-        Some(id) => link_entry(sp, cache, row, (id, entry.current), mode)
+        Some(id) => link_entry(sp, (org.org_id, cache), row, (id, entry.current), mode)
             .await
             .map_err(|e| (EntityType::TimeEntry, e))?,
         None => (None, None),
@@ -441,7 +460,7 @@ fn current_of(state: EntryState, invoice: Option<Uuid>, imported: Option<bool>) 
 /// nothing: the invoice it would link to may exist only in a rolled-back page.
 async fn link_entry(
     sp: &mut Transaction<'_, Postgres>,
-    cache: &RunCache,
+    (org_id, cache): (Uuid, &RunCache),
     row: &SourceRow,
     (entry_id, known): (Uuid, Option<Current>),
     mode: ImportMode,
@@ -469,7 +488,12 @@ async fn link_entry(
             LinkAction::MarkBilled if current != Current::Unbilled => LinkAction::Keep,
             action => action,
         },
-        Some(_) => link::decide(billing(cache, row), current),
+        // Invoices off, Harvest lists none: an entry an earlier run put on
+        // an imported invoice stays there.
+        Some(_) if cache.invoices_off && matches!(current, Current::OnImported(_)) => {
+            LinkAction::Keep
+        }
+        Some(_) => link::decide(billing(sp, org_id, cache, row).await?, current),
     };
     let target = match action {
         LinkAction::Keep => return Ok((None, None)),
@@ -509,19 +533,33 @@ async fn link_entry(
     Ok((Some(note), write))
 }
 
-/// What Harvest says about the row's billing, given the run's invoices.
-fn billing(cache: &RunCache, row: &SourceRow) -> Billing {
+/// What Harvest says about the row's billing, given the run's invoices. A
+/// run that did not list the invoice (a mirror pass reads only the changed
+/// ones) takes the copy an earlier run imported: only an invoice Horae never
+/// imported is missing.
+async fn billing(
+    sp: &mut Transaction<'_, Postgres>,
+    org_id: Uuid,
+    cache: &RunCache,
+    row: &SourceRow,
+) -> sqlx::Result<Billing> {
     if !row.invoiced {
-        return Billing::NotBilled;
+        return Ok(Billing::NotBilled);
     }
-    match row.harvest_invoice_id.and_then(|id| cache.invoice(id)) {
+    let slot = match row.harvest_invoice_id {
+        Some(id) => match cache.invoice(id) {
+            Some(slot) => Some(slot),
+            None => super::invoices::imported_slot(sp, org_id, id).await?,
+        },
+        None => None,
+    };
+    Ok(match slot {
         Some(InvoiceSlot::Imported { id, voided }) => Billing::Imported {
             invoice: id,
             voided_in_horae: voided,
         },
-        Some(InvoiceSlot::Draft) => Billing::Draft,
         Some(InvoiceSlot::Failed) | None => Billing::Missing,
-    }
+    })
 }
 
 /// Back to open, with no invoice and no frozen rounding, as a void reopens.
@@ -590,6 +628,19 @@ async fn apply_time_entry(
     row: &SourceRow,
     notices: &mut Vec<IdNotice>,
 ) -> Result<EntryApplied, RowFailure> {
+    // Notes are stored trimmed with the shared whitespace set, so an exact
+    // re-import matches without any SQL-side trimming (both sides are trim_ws).
+    let notes = row
+        .notes
+        .as_deref()
+        .map(keys::trim_ws)
+        .filter(|n| !n.is_empty());
+    if let Some(hid) = row.harvest_time_entry_id
+        && let Some(correction) = corrections::minutes(&row.hours)
+    {
+        let key = (project_id, task_id, user_id);
+        return corrections::apply(sp, org.org_id, key, row, (hid, correction?), notes).await;
+    }
     let minutes_i64 = convert::hours_to_minutes(&row.hours).map_err(|error| match error {
         convert::ConvertError::Negative(hours) => RowFailure::entry(
             EntryErrorKind::NegativeHours,
@@ -599,13 +650,6 @@ async fn apply_time_entry(
     })?;
     let minutes = i32::try_from(minutes_i64)
         .map_err(|_| RowFailure::new(format!("duration {minutes_i64} minutes out of range")))?;
-    // Notes are stored trimmed with the shared whitespace set, so an exact
-    // re-import matches without any SQL-side trimming (both sides are trim_ws).
-    let notes = row
-        .notes
-        .as_deref()
-        .map(keys::trim_ws)
-        .filter(|n| !n.is_empty());
 
     // Provenance first. `updated_at` is a transaction start time, so an edit
     // can be stamped earlier than the importer's last write: any difference
@@ -621,7 +665,20 @@ async fn apply_time_entry(
                       te.state AS "state?: EntryState",
                       te.invoice_id,
                       (SELECT i.source = 'harvest' FROM invoices AS i WHERE i.id = te.invoice_id)
-                        AS "invoice_imported?"
+                        AS "invoice_imported?",
+                      -- The corrections Harvest still bills like this version
+                      -- of the original, on its person, project, task and day;
+                      -- `corrections::settle` unmaps or moves the rest.
+                      (SELECT SUM(c.correction_minutes) FROM harvest_import_map AS c
+                        WHERE c.org_id = m.org_id AND c.harvest_entity_type = m.harvest_entity_type
+                          AND c.horae_id = m.horae_id AND c.correction_minutes IS NOT NULL
+                          AND c.harvest_billable = $3 AND c.harvest_invoiced = $4
+                          AND (NOT $3 OR c.harvest_rate_cents IS NULL OR $5::bigint IS NULL
+                               OR c.harvest_rate_cents = $5)
+                          AND (c.correction_spent_date IS NULL
+                               OR (c.correction_user_id = $6 AND c.correction_project_id = $7
+                                   AND c.correction_task_id = $8 AND c.correction_spent_date = $9)))
+                        AS corrections
                FROM harvest_import_map AS m
                -- LATERAL starts from the provenance row: without statistics
                -- inside an import, a plain join can start from the entries.
@@ -634,6 +691,13 @@ async fn apply_time_entry(
                  AND m.harvest_import_id = $2"#,
             org.org_id,
             hid,
+            row.billable,
+            row.invoiced,
+            corrections::rate_cents(row),
+            user_id,
+            project_id,
+            task_id,
+            row.spent_date as chrono::NaiveDate,
         )
         .fetch_optional(&mut **sp)
         .await?
@@ -674,6 +738,11 @@ async fn apply_time_entry(
                 ..EntryApplied::new(outcome, None, mapped.entry_id)
             });
         }
+        let minutes = corrections::net(minutes, mapped.corrections)?;
+        let import_billed = matches!(
+            current,
+            Some(Current::BilledWithoutInvoice | Current::OnImported(_))
+        );
         // Billing and unbilling move an entry's version in Harvest (T002). An
         // entry Harvest bills that is no longer open here, or was edited
         // here, keeps its fields; the link step bills it or reports the
@@ -683,7 +752,8 @@ async fn apply_time_entry(
         if row.invoiced && (mapped.open != Some(true) || mapped.edited != Some(false)) {
             let differs = sqlx::query_scalar!(
                 r#"SELECT project_id <> $2 OR task_id <> $3 OR user_id <> $4 OR spent_date <> $5
-                          OR minutes <> $6 OR COALESCE(notes, '') <> COALESCE($7, '') AS "differs!"
+                          OR minutes <> $6 OR COALESCE(notes, '') <> COALESCE($7, '')
+                          OR billable <> $8 AS "differs!"
                    FROM time_entries WHERE id = $1"#,
                 mapped.horae_id,
                 project_id,
@@ -692,9 +762,49 @@ async fn apply_time_entry(
                 row.spent_date as chrono::NaiveDate,
                 minutes,
                 notes,
+                row.billable,
             )
             .fetch_one(&mut **sp)
             .await?;
+            // Harvest wins for what it billed (spec 027): time the import
+            // billed and nobody edited here takes Harvest's fields and stays
+            // billed; an imported invoice's lines and totals are Harvest's
+            // and do not follow it. The write has a savepoint of its own: a
+            // refusal (a submitted period, the daily cap, an edit made
+            // meanwhile) leaves the entry as it was, and the link step still
+            // applies Harvest's billing.
+            if differs && import_billed && mapped.edited == Some(false) {
+                let mut write = sp.begin().await?;
+                let written = update_time_entry(
+                    &mut write,
+                    mapped.horae_id,
+                    (project_id, task_id, user_id),
+                    row,
+                    (minutes, notes),
+                    true,
+                )
+                .await;
+                let outcome = match written {
+                    Ok(()) => {
+                        record_entry(&mut write, org.org_id, row, hid, mapped.horae_id).await?;
+                        write.commit().await?;
+                        RowOutcome::Updated
+                    }
+                    Err(refused) => {
+                        write.rollback().await?;
+                        RowOutcome::Errored {
+                            source_location: row.source_location.clone(),
+                            reason: refused.reason,
+                            person: None,
+                            entry_kind: refused.entry_kind,
+                        }
+                    }
+                };
+                return Ok(EntryApplied {
+                    current,
+                    ..EntryApplied::new(outcome, None, Some(mapped.horae_id))
+                });
+            }
             let outcome = if differs {
                 RowOutcome::Errored {
                     source_location: row.source_location.clone(),
@@ -712,10 +822,6 @@ async fn apply_time_entry(
                 ..EntryApplied::new(outcome, None, Some(mapped.horae_id))
             });
         }
-        let import_billed = matches!(
-            current,
-            Some(Current::BilledWithoutInvoice | Current::OnImported(_))
-        );
         // Time the import billed that Harvest no longer bills reopens (the
         // page's billing write, FR-012). Edited in Horae meanwhile, it keeps
         // its fields and the row reports it, rather than Harvest's version
@@ -757,11 +863,11 @@ async fn apply_time_entry(
             mapped.horae_id,
             (project_id, task_id, user_id),
             row,
-            minutes,
-            notes,
+            (minutes, notes),
+            false,
         )
         .await?;
-        record_entry(sp, org.org_id, hid, mapped.horae_id, row.harvest_updated_at).await?;
+        record_entry(sp, org.org_id, row, hid, mapped.horae_id).await?;
         // Only an open entry takes Harvest's edit.
         return Ok(EntryApplied {
             reopened,
@@ -825,7 +931,7 @@ async fn apply_time_entry(
     };
     if let Some(id) = existing {
         if let Some(hid) = row.harvest_time_entry_id {
-            record_entry(sp, org.org_id, hid, id, row.harvest_updated_at).await?;
+            record_entry(sp, org.org_id, row, hid, id).await?;
         }
         return Ok(EntryApplied::new(RowOutcome::Skipped, entry_slot, Some(id)));
     }
@@ -891,7 +997,7 @@ async fn apply_time_entry(
     horae_core::duration::check_daily_change(after - i64::from(minutes), after)
         .map_err(|limit| RowFailure::new(limit.to_string()))?;
     if let Some(hid) = row.harvest_time_entry_id {
-        record_entry(sp, org.org_id, hid, id, row.harvest_updated_at).await?;
+        record_entry(sp, org.org_id, row, hid, id).await?;
     }
     Ok(EntryApplied {
         current: Some(Current::Unbilled),
@@ -906,8 +1012,8 @@ async fn update_time_entry(
     id: Uuid,
     (project_id, task_id, user_id): (Uuid, Uuid, Uuid),
     row: &SourceRow,
-    minutes: i32,
-    notes: Option<&str>,
+    (minutes, notes): (i32, Option<&str>),
+    import_billed: bool,
 ) -> Result<(), RowFailure> {
     horae_core::duration::check_daily_total(minutes.into())
         .map_err(|limit| RowFailure::new(limit.to_string()))?;
@@ -948,13 +1054,20 @@ async fn update_time_entry(
     .await?;
     // The caller's checks ran before the lock: a submit or an edit that
     // committed while this waited must still stop the write. Postgres
-    // re-evaluates this WHERE on the row version it waited for.
+    // re-evaluates this WHERE on the row version it waited for. Time the
+    // import billed stays billed; new minutes freeze its rounding again, and
+    // unchanged ones keep what was frozen.
     let written = sqlx::query!(
         "UPDATE time_entries AS te
             SET user_id = $2, project_id = $3, task_id = $4, spent_date = $5,
-                minutes = $6, notes = $7, billable = $8
-          FROM harvest_import_map AS m
-          WHERE te.id = $1 AND te.state = 'open'
+                minutes = $6, notes = $7, billable = $8,
+                rounded_minutes = CASE WHEN te.state = 'invoiced'
+                  THEN effective_minutes($6, CASE WHEN te.minutes = $6 THEN te.rounded_minutes END,
+                                         o.round_minutes, o.round_dir) END
+          FROM harvest_import_map AS m, organizations AS o
+          WHERE te.id = $1
+            AND (te.state = 'open' OR ($9 AND te.state = 'invoiced'))
+            AND o.id = te.org_id
             AND m.org_id = te.org_id
             AND m.harvest_entity_type = 'time_entry'::harvest_entity_type
             AND m.horae_id = te.id
@@ -967,6 +1080,7 @@ async fn update_time_entry(
         minutes,
         notes,
         row.billable,
+        import_billed,
     )
     .execute(&mut **sp)
     .await?;
@@ -989,31 +1103,39 @@ async fn update_time_entry(
 }
 
 /// Map a Harvest entry to the Horae entry just written or adopted, remembering
-/// that entry's `updated_at` so a later edit made in Horae can be told apart.
+/// that entry's `updated_at` so a later edit made in Horae can be told apart,
+/// and how Harvest bills it, which its corrections must match.
 async fn record_entry(
     sp: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
+    row: &SourceRow,
     harvest_id: i64,
     horae_id: Uuid,
-    harvest_updated_at: Option<chrono::DateTime<chrono::Utc>>,
 ) -> sqlx::Result<()> {
     sqlx::query!(
         r#"INSERT INTO harvest_import_map
-             (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at, horae_updated_at)
-           SELECT $1, 'time_entry'::harvest_entity_type, $2, te.id, $4, te.updated_at
+             (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at,
+              horae_updated_at, harvest_billable, harvest_invoiced, harvest_rate_cents)
+           SELECT $1, 'time_entry'::harvest_entity_type, $2, te.id, $4, te.updated_at, $5, $6, $7
            FROM time_entries AS te WHERE te.org_id = $1 AND te.id = $3
            ON CONFLICT (org_id, harvest_entity_type, harvest_import_id)
            DO UPDATE SET horae_id = EXCLUDED.horae_id,
                          harvest_updated_at = EXCLUDED.harvest_updated_at,
-                         horae_updated_at = EXCLUDED.horae_updated_at"#,
+                         horae_updated_at = EXCLUDED.horae_updated_at,
+                         harvest_billable = EXCLUDED.harvest_billable,
+                         harvest_invoiced = EXCLUDED.harvest_invoiced,
+                         harvest_rate_cents = EXCLUDED.harvest_rate_cents"#,
         org_id,
         harvest_id,
         horae_id,
-        harvest_updated_at as Option<chrono::DateTime<chrono::Utc>>,
+        row.harvest_updated_at as Option<chrono::DateTime<chrono::Utc>>,
+        row.billable,
+        row.invoiced,
+        corrections::rate_cents(row),
     )
     .execute(&mut **sp)
     .await?;
-    Ok(())
+    corrections::settle(sp, org_id, horae_id, row).await
 }
 
 /// The run-cache key for an id-less entry's natural-key slot: the resolved ids
@@ -1066,5 +1188,6 @@ fn errored(entity: EntityType, row: &SourceRow, failure: RowFailure) -> RowResul
         notices: Vec::new(),
         link: None,
         write: None,
+        uncorrected: failure.uncorrected,
     }
 }

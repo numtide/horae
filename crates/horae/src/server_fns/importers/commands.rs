@@ -138,11 +138,12 @@ pub(super) async fn history(
     actor_id: Uuid,
     limit: i64,
     before: Option<Uuid>,
+    kind: Option<&str>,
 ) -> Result<Vec<JobStatus>, ServerFnError> {
     let mut read = ops::begin_read(pool, Caller::session(org_id, actor_id))
         .await
         .map_err(op_error)?;
-    let result = ops::importers::history(&mut read.tx, &read.actor, limit, before).await;
+    let result = ops::importers::history(&mut read.tx, &read.actor, limit, before, kind).await;
     read.finish(result).await.map_err(op_error)
 }
 

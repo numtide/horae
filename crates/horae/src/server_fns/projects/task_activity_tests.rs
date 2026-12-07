@@ -77,7 +77,7 @@ async fn activity_separates_session_rates_from_events_and_preserves_noops(pool: 
     )
     .await;
     sqlx::query!(
-        "UPDATE tasks SET default_rate_cents=8000,default_rate_currency='EUR' WHERE id=$1",
+        "UPDATE tasks SET default_rate_cents=8000 WHERE id=$1",
         ids.task_id
     )
     .execute(&pool)
@@ -111,16 +111,15 @@ async fn activity_separates_session_rates_from_events_and_preserves_noops(pool: 
             };
             assert_eq!(payload.default_rate_cents, Some(8000));
         }
-        let saved = sqlx::query!("SELECT xmin::text AS version,default_rate_cents,default_rate_currency FROM tasks WHERE id=$1", ids.task_id)
-            .fetch_one(&pool).await.unwrap();
+        let saved = sqlx::query!(
+            "SELECT xmin::text AS version,default_rate_cents FROM tasks WHERE id=$1",
+            ids.task_id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         assert_eq!(saved.version != before, changed);
-        assert_eq!(
-            (
-                saved.default_rate_cents,
-                saved.default_rate_currency.as_deref()
-            ),
-            (Some(8000), Some("EUR"))
-        );
+        assert_eq!(saved.default_rate_cents, Some(8000));
         let history = sqlx::query!(
             "SELECT minutes,billable,task_id FROM time_entries WHERE id=$1",
             entry
@@ -181,16 +180,19 @@ async fn activity_rejects_unavailable_authority_even_for_noops(pool: PgPool) {
             }
             _ => unreachable!(),
         }
+        // The deactivated session is signed out; unusable authority refuses.
+        let refused = if case == "inactive" {
+            UNAUTHORIZED
+        } else {
+            FORBIDDEN
+        };
         for active in [false, true] {
             let result =
                 set_task_active_record(&pool, ids.org_id, ids.user_id, ids.task_id, active).await;
             assert!(
                 matches!(
                     result,
-                    Err(ServerFnError::ServerError {
-                        code: FORBIDDEN,
-                        ..
-                    })
+                    Err(ServerFnError::ServerError { code, .. }) if code == refused
                 ),
                 "{case}: {result:?}"
             );

@@ -16,6 +16,7 @@ use horae_core::permissions::{ManagementAssignments, ScopedResource};
 use horae_core::types::{EntryState, RoundDir};
 use uuid::Uuid;
 
+use super::upstream::{self, Entity};
 use super::{Actor, Done, OpError, Tx};
 use crate::models::scoped_time::TimesheetWriteContext;
 use crate::models::{Approval, ApprovalSummary};
@@ -54,18 +55,16 @@ pub async fn submit_week(
     }
     // `time:write` covers TimeWriteOwn, but submitting is an approval step.
     actor.refuse_oauth()?;
+    // Approval states come from Harvest's entries while it is mirrored.
+    upstream::gate(tx, actor, Entity::TimeEntry, None)
+        .await?
+        .require()?;
     if !actor.has(Permission::TimeWriteOwn) {
         return Err(OpError::forbidden("You cannot submit your own time"));
     }
     let (user_id, org_id) = (actor.id(), actor.org_id());
     let week_end = week_end(week_start)?;
-    let config = sqlx::query!(
-        r#"SELECT week_start, round_minutes, round_dir as "round_dir: RoundDir"
-           FROM organizations WHERE id = $1"#,
-        org_id,
-    )
-    .fetch_one(&mut **tx)
-    .await?;
+    let config = actor.organization()?;
     // Writers take the shared form of this lock before changing any entries.
     // Taking the user-wide lock first covers inserts and cross-week moves, not
     // just rows that happened to exist when submission started.
@@ -183,12 +182,7 @@ pub async fn list(
     week_start: NaiveDate,
 ) -> Result<Vec<ApprovalSummary>, OpError> {
     require_approval_access(actor)?;
-    let first_day = sqlx::query_scalar!(
-        "SELECT week_start FROM organizations WHERE id = $1",
-        actor.org_id()
-    )
-    .fetch_one(&mut **tx)
-    .await?;
+    let first_day = actor.organization()?.week_start;
     if week_start.weekday().number_from_monday() as i16 != first_day {
         return Err(OpError::invalid(
             "week_start",
@@ -264,6 +258,9 @@ pub async fn approve(
     ids: &[Uuid],
 ) -> Result<Done<Vec<Approval>>, OpError> {
     require_approval_access(actor)?;
+    upstream::gate(tx, actor, Entity::TimeEntry, None)
+        .await?
+        .require()?;
     let approvals = sqlx::query_as!(
         Approval,
         r#"UPDATE approvals
@@ -353,6 +350,9 @@ pub async fn reopen(
     approval_id: Uuid,
 ) -> Result<Done<Approval>, OpError> {
     require_approval_access(actor)?;
+    upstream::gate(tx, actor, Entity::TimeEntry, None)
+        .await?
+        .require()?;
     // Lock the row so a concurrent approval cannot interleave with the reopen.
     let approval = sqlx::query_as!(
         Approval,

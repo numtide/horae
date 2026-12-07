@@ -2,6 +2,8 @@ pub mod api_tokens;
 pub mod approval;
 pub mod assignment;
 pub mod client;
+pub mod harvest_mirror;
+pub mod harvest_parity;
 pub mod invoice;
 pub mod jobs;
 pub mod oauth;
@@ -26,8 +28,8 @@ pub use assignment::Assignment;
 pub use client::Client;
 pub use invoice::{Invoice, InvoiceWithLines};
 pub use jobs::{
-    CommitAvailability, ErrorGroup, ErrorSummary, JobErrorKind, JobStatus, MissingPerson,
-    RetryAvailability,
+    CommitAvailability, ErrorGroup, ErrorSummary, HarvestCollection, JobErrorKind, JobStatus,
+    MissingPerson, RetryAvailability,
 };
 pub use organization::{OrgBranding, branding_value_error};
 pub use project::{Project, ProjectBudgetOverview, ProjectDetails, ProjectTagLink};

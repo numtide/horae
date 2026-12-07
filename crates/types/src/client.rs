@@ -23,6 +23,9 @@ pub struct ClientSummary {
     pub active_projects: i64,
     pub total_projects: i64,
     pub project_currencies: Vec<String>,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -51,6 +54,9 @@ pub struct ClientDetailView {
     /// Display affordance for the client's invoices; the read rechecks.
     pub can_read_invoices: bool,
     pub details: ClientDetails,
+    /// From Harvest while its mirror runs: read only.
+    #[serde(default)]
+    pub synced_from_harvest: bool,
 }
 
 /// An absent section means restricted access; an absent rate means not set.

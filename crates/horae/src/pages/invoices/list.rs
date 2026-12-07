@@ -108,6 +108,7 @@ fn amounts(sums: &[CurrencyAmount]) -> String {
 #[component]
 pub(super) fn InvoiceListContent(filter: InvoiceFilter) -> Element {
     let tr = use_tr();
+    let mirror_read_only = crate::components::synced::use_mirror_read_only();
     let storage = use_context::<RecoveryStorage>();
     let navigator = use_navigator();
     let session = crate::components::session::use_session();
@@ -148,7 +149,9 @@ pub(super) fn InvoiceListContent(filter: InvoiceFilter) -> Element {
                             SettingsItem {}
                         }
                     }
-                    if prepares && storage.ready() {
+                    if prepares && mirror_read_only() {
+                        crate::components::synced::UnavailableNew { label: tr.invoices_new() }
+                    } else if prepares && storage.ready() {
                         Link { id: "invoices-new", to: Route::NewInvoice {}, class: "btn btn-primary", {tr.invoices_new()} }
                     }
                 },
@@ -239,13 +242,21 @@ fn InvoicesTable(invoices: Invoices, filter: InvoiceFilter, retry: Callback<()>)
     // The search box answers at once; the URL follows when typing pauses.
     let mut query = use_signal(|| filter.search.clone());
     let settled = use_debounced(query, SEARCH_DEBOUNCE);
-    // Only a settled search moves the URL. The filter is read from the
-    // router at that moment, so Back to another search is never undone.
+    // Only a newly settled search moves the URL, once. Reading the route
+    // subscribes this effect to it, so a route change alone (Back to an older
+    // search) must do nothing.
+    let acted = use_hook(|| std::rc::Rc::new(std::cell::RefCell::new(filter.search.clone())));
     use_effect(move || {
         let search = settled();
-        if let Route::InvoiceList { filter: current } = dioxus::router::router().current::<Route>()
-            && search != current.search
-        {
+        if *acted.borrow() == search {
+            return;
+        }
+        let Route::InvoiceList { filter: current } = dioxus::router::router().current::<Route>()
+        else {
+            return;
+        };
+        *acted.borrow_mut() = search.clone();
+        if search != current.search {
             navigator.replace(Route::InvoiceList {
                 filter: InvoiceFilter { search, ..current },
             });
@@ -575,6 +586,10 @@ fn UninvoicedRow(client: UninvoicedClient, can_prepare: bool) -> Element {
                     }
                 } else {
                     span { class: "wrap-anywhere", "{client.client_name}" }
+                }
+                if !client.client_active {
+                    " "
+                    Badge { variant: "neutral", {tr.invoices_client_archived()} }
                 }
             }
             td { class: "text-mono text-right", {horae_core::duration::format_hhmm(client.unbilled_minutes)} }

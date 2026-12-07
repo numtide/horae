@@ -12,6 +12,7 @@ pub mod auth;
 pub mod cursor;
 pub mod exports;
 pub mod harvest_oauth;
+pub mod harvest_parity;
 mod health;
 pub mod import_errors;
 pub mod oauth;
@@ -69,6 +70,8 @@ pub fn router(options: RouterOptions) -> Router {
             "/api/projects/export/xlsx",
             get(exports::export_projects_xlsx),
         )
+        .route("/api/tasks/export/csv", get(exports::export_tasks_csv))
+        .route("/api/tasks/export/xlsx", get(exports::export_tasks_xlsx))
         .route(
             "/api/invoices/{id}/export/csv",
             get(exports::export_invoice_csv),
@@ -88,6 +91,10 @@ pub fn router(options: RouterOptions) -> Router {
             "/api/import/harvest/jobs/{job_id}/errors",
             get(import_errors::download),
         )
+        .route(
+            "/api/import/harvest/parity/{id}/findings.csv",
+            get(harvest_parity::download),
+        )
 }
 
 /// The status every Axum route (exports, reports, job downloads) answers an
@@ -97,6 +104,7 @@ pub(crate) fn op_status(error: crate::ops::OpError) -> StatusCode {
     use crate::ops::OpError;
     match error.kind() {
         OpError::Forbidden(_) | OpError::NotFound(_) => StatusCode::FORBIDDEN,
+        OpError::Unauthenticated(_) => StatusCode::UNAUTHORIZED,
         OpError::Conflict(_) => StatusCode::CONFLICT,
         OpError::Invalid { .. } => StatusCode::BAD_REQUEST,
         OpError::Internal(_) | OpError::Detailed { .. } => StatusCode::INTERNAL_SERVER_ERROR,

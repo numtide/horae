@@ -1,0 +1,106 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.id, hi.harvest_invoice_id, i.number, i.client_id, i.status::text AS \"status!\",\n                  i.issued_on AS \"issued_on: chrono::NaiveDate\", i.due_on AS \"due_on: chrono::NaiveDate\",\n                  i.currency, i.subtotal_cents AS \"subtotal_cents!\",\n                  i.discount_cents, i.tax1_cents + i.tax2_cents AS \"taxes!\", i.total_cents,\n                  hi.due_cents,\n                  (SELECT count(*) FROM harvest_invoice_lines l WHERE l.invoice_id = i.id) AS \"lines!\",\n                  (SELECT COALESCE(sum(l.amount_cents), 0) FROM harvest_invoice_lines l\n                    WHERE l.invoice_id = i.id)::bigint AS \"line_sum!\"\n             FROM invoices i JOIN harvest_invoices hi ON hi.invoice_id = i.id\n            WHERE i.org_id = $1 AND i.source = 'harvest'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "harvest_invoice_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "number",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "client_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "status!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "issued_on: chrono::NaiveDate",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 6,
+        "name": "due_on: chrono::NaiveDate",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 7,
+        "name": "currency",
+        "type_info": "Bpchar"
+      },
+      {
+        "ordinal": 8,
+        "name": "subtotal_cents!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "discount_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "taxes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "total_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "due_cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 13,
+        "name": "lines!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 14,
+        "name": "line_sum!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "bd80497808b8cc0ae8301bc492f42fce966b276d94497d1ee3f290de6021f623"
+}

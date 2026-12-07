@@ -182,7 +182,7 @@ sql(`BEGIN;
     const created = page.url().split('/').at(-2);
     await page.getByLabel('Subject', { exact: true }).fill('Website, November');
     await page.getByRole('button', { name: 'Save draft', exact: true }).click();
-    await expect(page.getByRole('status').filter({ hasText: 'Draft saved' })).toBeVisible();
+    await expect(page.locator('.toast').filter({ hasText: 'Draft saved' })).toBeVisible();
     await page.getByRole('link', { name: 'Back to invoice', exact: true }).click();
     await expect(page.locator('main')).toContainText('Website, November');
     assert.equal(sql(`SELECT subject FROM invoices WHERE id = '${created}'`), 'Website, November');

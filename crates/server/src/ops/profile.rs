@@ -19,14 +19,8 @@ pub async fn permissions(tx: &mut Tx, actor: &Actor) -> Result<OwnPermissions, O
         return Err(OpError::forbidden(IDENTITY_REQUIRED));
     };
     let org_id = actor.org_id();
-    // `Actor::load` holds the organization `FOR SHARE`, so the revision read
-    // here matches the state it loaded.
-    let access_revision = sqlx::query_scalar!(
-        "SELECT access_revision FROM organizations WHERE id = $1",
-        org_id
-    )
-    .fetch_one(&mut **tx)
-    .await?;
+    // Read with the state `Actor::load` loaded, under the same lock.
+    let access_revision = actor.organization()?.access_revision;
     let profile = profile_name(tx, org_id, state.source).await?;
     let managed_person_ids = sqlx::query_scalar!(
         "SELECT managed_user_id FROM person_management_assignments
@@ -93,6 +87,16 @@ pub async fn update(
                 .ok_or_else(|| OpError::invalid("timezone", "Choose a time zone from the list"))
         })
         .transpose()?;
+    // The mirror writes a synced person's name; the time zone stays theirs.
+    let current = sqlx::query_scalar!("SELECT name FROM users WHERE id = $1", actor.id())
+        .fetch_one(&mut **tx)
+        .await?;
+    if current != name {
+        super::upstream::gate(tx, actor, super::upstream::Entity::Person, Some(actor.id()))
+            .await?
+            .require()?;
+    }
+    crate::timezone::replan_for_person_zone(tx, actor.id(), timezone).await?;
     sqlx::query!(
         "UPDATE users SET name = $3, timezone = $4 WHERE id = $1 AND org_id = $2",
         actor.id(),

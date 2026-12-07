@@ -530,9 +530,7 @@ async fn a_period_whose_time_all_waits_for_approval_is_an_empty_preview(pool: Pg
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 #[serial_test::serial]
-async fn uninvoiced_matches_a_preview_names_the_last_invoice_and_skips_archived_clients(
-    pool: PgPool,
-) {
+async fn uninvoiced_matches_a_preview_and_names_the_last_invoice(pool: PgPool) {
     let ids = billable(&pool).await;
     let first = generate_invoice_for_period(&pool, ids.org_id, ids.client_id, day(), day())
         .await
@@ -585,7 +583,22 @@ async fn uninvoiced_matches_a_preview_names_the_last_invoice_and_skips_archived_
 
     let step_two = last_invoice(&pool, &ids).await.unwrap();
     assert_eq!(step_two, Some(last));
+}
 
+/// Archiving a client and its project does not settle their unbilled time:
+/// the view lists it, as Harvest's uninvoiced report does, until it is
+/// invoiced.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+#[serial_test::serial]
+async fn uninvoiced_lists_archived_clients_until_their_time_is_invoiced(pool: PgPool) {
+    let ids = billable(&pool).await;
+    sqlx::query!(
+        "UPDATE projects SET active = false WHERE id = $1",
+        ids.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
     sqlx::query!(
         "UPDATE clients SET active = false WHERE id = $1",
         ids.client_id
@@ -593,6 +606,16 @@ async fn uninvoiced_matches_a_preview_names_the_last_invoice_and_skips_archived_
     .execute(&pool)
     .await
     .unwrap();
+    let clients = uninvoiced(&pool, &ids).await.unwrap();
+    assert_eq!(clients.len(), 1);
+    assert_eq!(clients[0].client_id, ids.client_id);
+    assert!(!clients[0].client_active);
+    assert_eq!(clients[0].unbilled_minutes, 60);
+    assert_eq!(clients[0].time[0].cents, 10000);
+
+    generate_invoice_for_period(&pool, ids.org_id, ids.client_id, day(), day())
+        .await
+        .unwrap();
     assert_eq!(uninvoiced(&pool, &ids).await.unwrap(), Vec::new());
 }
 
@@ -677,6 +700,122 @@ async fn uninvoiced_fees_due_match_a_preview_of_the_same_client(pool: PgPool) {
     .unwrap();
     let clients = uninvoiced(&pool, &ids).await.unwrap();
     assert_eq!(clients[0].fees[0].cents, due - 12500);
+}
+
+/// The fees an invoice preview of the seeded client selects, up to today.
+async fn previewed_fees(pool: &PgPool, ids: &SeedIds, today: chrono::NaiveDate) -> i64 {
+    preview::prepare(
+        pool,
+        (ids.org_id, ids.user_id),
+        ids.client_id,
+        ("1970-01-01".parse().unwrap(), today),
+        None,
+        Some(&InvoiceDefaults::default()),
+    )
+    .await
+    .unwrap()
+    .lines
+    .iter()
+    .filter(|line| line.selected)
+    .map(|line| line.amount_cents)
+    .sum()
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+#[serial_test::serial]
+async fn archiving_ends_a_monthly_fee_schedule_on_the_archive_date(pool: PgPool) {
+    use chrono::Datelike;
+    let ids = seed(&pool, BuiltInProfile::ExecutiveManager).await;
+    sqlx::query!(
+        "UPDATE projects SET project_type = 'fixed_fee', currency = 'EUR', starts_on = '2026-01-01' WHERE id = $1",
+        ids.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO project_settings (id, org_id, project_id, creator_id, rate_mode, fee_mode, fee_amount_cents, monthly_day)
+         VALUES ($1, $2, $1, $3, 'person', 'monthly', 1000, 'first')",
+        ids.project_id,
+        ids.org_id,
+        ids.user_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    // Archive dates are read in the organization's zone, 13 hours ahead of
+    // UTC at the end of March 2026.
+    sqlx::query!(
+        "UPDATE organizations SET timezone = 'Pacific/Auckland' WHERE id = $1",
+        ids.org_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let read = begin_read(&pool, ids.org_id, ids.user_id).await.unwrap();
+    let today = read.actor.organization().unwrap().today();
+    read.finish(Ok(())).await.unwrap();
+    // Every month from January to this one is due on its first day.
+    let months = (today.year() - 2026) * 12 + today.month() as i32;
+    let active = i64::from(months) * 1000;
+    assert_eq!(previewed_fees(&pool, &ids, today).await, active);
+    assert_eq!(
+        uninvoiced(&pool, &ids).await.unwrap()[0].fees[0].cents,
+        active
+    );
+
+    // Archived at 09:00 on 1 April in Auckland, still 31 March in UTC: the
+    // fee due that morning is owed, nothing after.
+    sqlx::query!(
+        "UPDATE projects SET active = false WHERE id = $1",
+        ids.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE projects SET archived_at = '2026-03-31T20:00:00Z' WHERE id = $1 AND archived_at IS NOT NULL",
+        ids.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(previewed_fees(&pool, &ids, today).await, 4000);
+    assert_eq!(
+        uninvoiced(&pool, &ids).await.unwrap()[0].fees[0].cents,
+        4000
+    );
+
+    // Restoring the project runs the schedule as if it had never been archived.
+    sqlx::query!(
+        "UPDATE projects SET active = true WHERE id = $1",
+        ids.project_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(previewed_fees(&pool, &ids, today).await, active);
+
+    // An archived client stops its projects' fees the same way.
+    sqlx::query!(
+        "UPDATE clients SET active = false WHERE id = $1",
+        ids.client_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE clients SET archived_at = '2026-02-10T12:00:00Z' WHERE id = $1 AND archived_at IS NOT NULL",
+        ids.client_id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(previewed_fees(&pool, &ids, today).await, 2000);
+    assert_eq!(
+        uninvoiced(&pool, &ids).await.unwrap()[0].fees[0].cents,
+        2000
+    );
 }
 
 async fn last_invoice(

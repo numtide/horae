@@ -6,12 +6,7 @@ use super::*;
 use crate::jobs;
 
 pub(super) fn config() -> HarvestConfig {
-    HarvestConfig {
-        client_id: "test".into(),
-        client_secret: "test".into(),
-        redirect_url: "http://localhost/auth/harvest/callback".into(),
-        encryption_key_hex: KEY.into(),
-    }
+    HarvestConfig::for_tests(KEY)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -35,7 +30,7 @@ pub(super) fn fixture_page(url: &openidconnect::url::Url, first: FirstEntry) -> 
             json!([{"id":3,"name":"Task","default_hourly_rate":serde_json::from_str::<serde_json::Value>("1.004999999999999999").unwrap()}])
         }
         "users" => json!([{"id":4,"email":"known@example.com"}]),
-        "invoices" => json!([]),
+        "task_assignments" | "user_assignments" | "invoices" => json!([]),
         "time_entries" => json!([{
             "id":if second {11} else {10}, "spent_date":"2026-01-01", "hours":1,
             "project":{"id":2}, "task":{"id":3},
@@ -530,7 +525,7 @@ async fn a_running_job_saves_the_catalog_total_once_downloaded(pool: PgPool) {
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgPool) {
     let org = setup(&pool).await;
-    use crate::models::JobErrorKind;
+    use crate::models::{HarvestCollection, JobErrorKind};
     for (path, status, outcome, message, kind) in [
         (
             "/users",
@@ -543,8 +538,17 @@ async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgP
             "/users",
             403,
             "failed",
-            "HTTP 403",
-            Some(JobErrorKind::Forbidden),
+            "refused access to people (HTTP 403)",
+            Some(JobErrorKind::CollectionForbidden(HarvestCollection::Users)),
+        ),
+        (
+            "/user_assignments",
+            403,
+            "failed",
+            "refused access to people's project assignments (HTTP 403)",
+            Some(JobErrorKind::CollectionForbidden(
+                HarvestCollection::UserAssignments,
+            )),
         ),
         (
             "/invoices",
@@ -614,6 +618,57 @@ async fn rejected_credentials_finish_the_job_while_server_errors_retry(pool: PgP
     }
 }
 
+/// An account with its invoices feature off answers 403 to `/invoices`
+/// whoever asks: the job reads no invoices, succeeds and says so.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_job_skips_invoices_when_the_account_has_them_off(pool: PgPool) {
+    let org = setup(&pool).await;
+    let id = jobs::enqueue(
+        &pool,
+        org,
+        &jobs::JobPayload::HarvestApi {
+            mode: ImportMode::Commit,
+            sync: SyncScope::Full,
+        },
+        "invoices-off",
+        crate::config::JobPolicy { max_attempts: 5 },
+    )
+    .await
+    .unwrap();
+    let server = Server::start_with_company(json!({"invoice_feature": false}), |url| {
+        if url.path().ends_with("/invoices") {
+            return Response {
+                status: 403,
+                headers: vec![],
+                body: vec![],
+            };
+        }
+        fixture_page(url, FirstEntry::Valid)
+    });
+    let (lease, stop) = jobs::claim_lease_for_test(&pool).await;
+    jobs::run_claimed(&pool, &lease, stop, async {
+        let report = run_api_import_with_http(
+            &pool,
+            org,
+            "USD",
+            &config(),
+            ImportMode::Commit,
+            SyncScope::Full,
+            ApiHttp::local(server.base.clone()),
+            Some(&lease),
+        )
+        .await?;
+        job_report(&report)
+    })
+    .await
+    .unwrap();
+    let job = jobs::status(&pool, org, id).await.unwrap().unwrap();
+    assert_eq!(job.status, "succeeded", "{:?}", job.last_error);
+    let report: ImportReport = serde_json::from_value(job.report.unwrap()).unwrap();
+    assert!(report.invoices_off);
+    assert_eq!(report.summary.time_entries.created, 2);
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn failed_api_commit_publishes_its_last_confirmed_page_report(pool: PgPool) {
     failed_api_report(pool, ImportMode::Commit).await;
@@ -681,10 +736,10 @@ async fn interrupted_api_batch(pool: PgPool, cancel: bool, mode: ImportMode) {
         }
         fixture_page(url, FirstEntry::Valid)
     });
-    // Six downloaded catalog pages (the last is the invoices), one parent
+    // Eight downloaded catalog pages (the last is the invoices), one parent
     // batch, then the first entry page.
     let committed = Committed {
-        remaining: Arc::new(AtomicUsize::new(8)),
+        remaining: Arc::new(AtomicUsize::new(10)),
         ready: Arc::new(tokio::sync::Notify::new()),
     };
     let subscriber = tracing_subscriber::registry().with(committed.clone());

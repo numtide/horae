@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE horae_jobs SET attempts = 2, last_attempt = 2, available_at = now() - interval '1 hour'\n          WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "43653dee01e9fbf4c316dae8abbe905d71db55cf65fe9bd396f6461c58557644"
+}

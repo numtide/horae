@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_invoices SET unlisted = NOT (harvest_invoice_id = ANY($2))\n          WHERE org_id = $1 AND unlisted <> NOT (harvest_invoice_id = ANY($2))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8513da0098997d7fb33e73c454266c3e1041b24ed1ce607d1ec1950b3562f2ce"
+}

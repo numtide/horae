@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO approvals (id, org_id, user_id, period_start, period_end)\n         SELECT $1, $2, user_id, spent_date, spent_date FROM time_entries WHERE org_id = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8efda24804ba84b33143338ef93256a1858ee9dd6da71ad4cf9b5ab73f96e2d3"
+}

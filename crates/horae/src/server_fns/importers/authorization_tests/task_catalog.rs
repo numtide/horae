@@ -50,10 +50,15 @@ pub(super) async fn check(pool: &PgPool, api: &Api) {
         crate::testing::clear_state(pool, ids.user_id).await;
         sqlx::query!("INSERT INTO person_permission_states (id,org_id,user_id,catalog_version,grants,is_administrator,source) VALUES ($1,$2,$3,1,$4,false,'individual')", Uuid::now_v7(), ids.org_id, ids.user_id, &stored)
             .execute(pool).await.unwrap();
-        sqlx::query!("UPDATE tasks SET active=false,default_rate_cents=8000,default_rate_currency='USD' WHERE id=$1", ids.task_id)
-            .execute(pool).await.unwrap();
+        sqlx::query!(
+            "UPDATE tasks SET active=false,default_rate_cents=8000 WHERE id=$1",
+            ids.task_id
+        )
+        .execute(pool)
+        .await
+        .unwrap();
         let cookie = api.cookie(ids.user_id).await;
-        let body = json!({"activity":"archived","after":null,"expected_requester":null});
+        let body = json!({"expected_requester":null});
         let response = api
             .call("load_task_catalog", body.clone(), Some(&cookie), false)
             .await;
@@ -83,14 +88,30 @@ pub(super) async fn check(pool: &PgPool, api: &Api) {
             task.get("default_rate_cents"),
             read_rates.then_some(&json!(8000))
         );
-        assert_eq!(
-            task.get("default_rate_currency"),
-            read_rates.then_some(&json!("USD"))
-        );
-        assert_eq!(
-            page.get("rate_currency"),
-            edit_rates.then_some(&json!("EUR"))
-        );
+        // The catalog's actions answer a reader as its edits do.
+        if !edit {
+            let requester = json!({"org_id":ids.org_id,"user_id":ids.user_id});
+            for (name, action) in [
+                (
+                    "delete_task",
+                    json!({"task_id":ids.task_id,"expected_requester":requester}),
+                ),
+                (
+                    "add_task_to_all_projects",
+                    json!({"task_id":ids.task_id,"expected_requester":requester}),
+                ),
+                (
+                    "archive_or_delete_tasks",
+                    json!({"archive":[ids.task_id],"delete":[],"expected_requester":requester}),
+                ),
+            ] {
+                assert_eq!(
+                    api.call(name, action, Some(&cookie), false).await.status(),
+                    StatusCode::FORBIDDEN,
+                    "{name} {grants:?}"
+                );
+            }
+        }
         let mut switched = body.clone();
         switched["expected_requester"] = json!({"org_id":ids.org_id,"user_id":Uuid::now_v7()});
         assert_eq!(
