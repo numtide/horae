@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_import_map\n               (org_id, harvest_entity_type, harvest_import_id, horae_id, correction_minutes,\n                correction_notes, correction_user_id, correction_project_id, correction_task_id,\n                correction_spent_date, harvest_billable, harvest_invoiced, harvest_rate_cents)\n             SELECT $1, 'time_entry', ids.harvest_import_id, ids.horae_id, ids.correction_minutes,\n                    ids.notes, ids.user_id, ids.project_id, ids.task_id, ids.spent_date,\n                    ids.billable, ids.invoiced, ids.rate_cents\n             FROM unnest($2::bigint[], $3::uuid[], $5::int[], $9::text[], $10::uuid[],\n                         $11::uuid[], $12::uuid[], $13::date[], $6::bool[], $7::bool[],\n                         $8::bigint[])\n               AS ids(harvest_import_id, horae_id, correction_minutes, notes, user_id, project_id,\n                      task_id, spent_date, billable, invoiced, rate_cents)\n             LEFT JOIN time_entries te ON te.org_id = $1 AND te.id = ids.horae_id\n             WHERE te.id IS NOT NULL OR ids.harvest_import_id = ANY($4)\n             ON CONFLICT (org_id, harvest_entity_type, harvest_import_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array",
+        "UuidArray",
+        "Int8Array",
+        "Int4Array",
+        "BoolArray",
+        "BoolArray",
+        "Int8Array",
+        "TextArray",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "DateArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "83e7683939f7af7b4b6b5a79c316a451b3ab3d004a0dd8068aa24a5e7cca9a12"
+}

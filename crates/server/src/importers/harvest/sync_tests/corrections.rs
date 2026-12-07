@@ -634,3 +634,63 @@ async fn two_originals_without_its_notes_are_ambiguous(pool: PgPool) {
     assert_eq!(minutes(&pool, org).await, [180, 180]);
     assert!(mapped(&pool, org).await.iter().all(|(_, _, c)| c.is_none()));
 }
+
+/// Harvest moves the original to another day: the correction stays on its
+/// own day and never nets into the new day's entries.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_moved_original_leaves_its_correction_behind(pool: PgPool) {
+    let org = setup(&pool).await;
+    let run = |entries: Vec<serde_json::Value>| {
+        let pool = pool.clone();
+        async move { inline(&pool, org, ImportMode::Commit, &world(&entries), 100).await }
+    };
+    run(vec![
+        entry(10, "3", "Work", 3),
+        entry(11, "-1", "Typo", 4),
+        on(entry(12, "3", "Typo", 3), 2),
+    ])
+    .await;
+    assert_eq!(minutes(&pool, org).await, [120, 180]);
+
+    let report = run(vec![
+        on(entry(10, "3", "Work", 5), 2),
+        entry(11, "-1", "Typo", 4),
+        on(entry(12, "3", "Typo", 3), 2),
+    ])
+    .await;
+    let why = reasons(&report);
+    assert_eq!(why.len(), 1, "{why:?}");
+    assert!(why[0].contains("no imported entry"), "{why:?}");
+    assert_eq!(minutes(&pool, org).await, [180, 180]);
+    assert!(mapped(&pool, org).await.iter().all(|(_, _, c)| c.is_none()));
+}
+
+/// Left behind, the correction nets into the original its own day still has.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_correction_left_behind_nets_into_its_own_days_original(pool: PgPool) {
+    let org = setup(&pool).await;
+    let run = |entries: Vec<serde_json::Value>| {
+        let pool = pool.clone();
+        async move { inline(&pool, org, ImportMode::Commit, &world(&entries), 100).await }
+    };
+    run(vec![
+        entry(10, "3", "Work", 3),
+        entry(13, "3", "Other", 3),
+        entry(11, "-1", "Work", 4),
+    ])
+    .await;
+    assert_eq!(minutes(&pool, org).await, [120, 180]);
+
+    let report = run(vec![
+        on(entry(10, "3", "Work", 5), 2),
+        entry(13, "3", "Other", 3),
+        entry(11, "-1", "Work", 4),
+    ])
+    .await;
+    assert_eq!(errors(&report), []);
+    assert_eq!(minutes(&pool, org).await, [180, 120]);
+    assert_eq!(
+        entry_of(&pool, org, 11).await,
+        entry_of(&pool, org, 13).await
+    );
+}

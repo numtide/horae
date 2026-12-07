@@ -667,13 +667,18 @@ async fn apply_time_entry(
                       (SELECT i.source = 'harvest' FROM invoices AS i WHERE i.id = te.invoice_id)
                         AS "invoice_imported?",
                       -- The corrections Harvest still bills like this version
-                      -- of the original; `corrections::settle` unmaps the rest.
+                      -- of the original, on its person, project, task and day;
+                      -- `corrections::settle` unmaps or moves the rest.
                       (SELECT SUM(c.correction_minutes) FROM harvest_import_map AS c
                         WHERE c.org_id = m.org_id AND c.harvest_entity_type = m.harvest_entity_type
                           AND c.horae_id = m.horae_id AND c.correction_minutes IS NOT NULL
                           AND c.harvest_billable = $3 AND c.harvest_invoiced = $4
                           AND (NOT $3 OR c.harvest_rate_cents IS NULL OR $5::bigint IS NULL
-                               OR c.harvest_rate_cents = $5)) AS corrections
+                               OR c.harvest_rate_cents = $5)
+                          AND (c.correction_spent_date IS NULL
+                               OR (c.correction_user_id = $6 AND c.correction_project_id = $7
+                                   AND c.correction_task_id = $8 AND c.correction_spent_date = $9)))
+                        AS corrections
                FROM harvest_import_map AS m
                -- LATERAL starts from the provenance row: without statistics
                -- inside an import, a plain join can start from the entries.
@@ -689,6 +694,10 @@ async fn apply_time_entry(
             row.billable,
             row.invoiced,
             corrections::rate_cents(row),
+            user_id,
+            project_id,
+            task_id,
+            row.spent_date as chrono::NaiveDate,
         )
         .fetch_optional(&mut **sp)
         .await?

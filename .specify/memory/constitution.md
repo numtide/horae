@@ -18,7 +18,9 @@ Sync Impact Report
   - AGENTS.md: the domain invariants gain "never negative" for durations ✅ (updated)
   - README.md: links the constitution only ✅ (no change)
 - Follow-up: credit lines, corrective invoices and reopening a locked entry are not built yet;
-  the rule binds them when they are. The 7.2.0 follow-up ("minor units (cents)") stays open.
+  the rule binds them when they are. `horae_core::invoice` refuses negative lines and subtotals
+  today (`InvoiceAmountError::NegativeLine`); that is a current check, not a rule of this
+  constitution, and a credit line will need it changed or a representation of its own. The 7.2.0 follow-up ("minor units (cents)") stays open.
 -->
 <!--
 Sync Impact Report (7.2.1)

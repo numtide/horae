@@ -127,6 +127,24 @@ pub(super) async fn apply(
                 row.harvest_updated_at,
             )
             .await?;
+            // What the migration filled from the original becomes the
+            // correction's own; the original's next write acts on a change.
+            sqlx::query!(
+                "UPDATE harvest_import_map
+                    SET correction_notes = $3, correction_user_id = $4, correction_project_id = $5,
+                        correction_task_id = $6, correction_spent_date = $7
+                  WHERE org_id = $1 AND harvest_entity_type = 'time_entry'::harvest_entity_type
+                    AND harvest_import_id = $2",
+                org_id,
+                hid,
+                notes,
+                key.2,
+                key.0,
+                key.1,
+                row.spent_date as chrono::NaiveDate,
+            )
+            .execute(&mut **sp)
+            .await?;
             return Ok(EntryApplied::new(RowOutcome::Skipped, None, None));
         };
         // Taken back out first: Harvest may have moved it to another entry,
@@ -199,15 +217,21 @@ async fn correct(
     sqlx::query!(
         "INSERT INTO harvest_import_map
            (org_id, harvest_entity_type, harvest_import_id, horae_id, harvest_updated_at,
-            correction_minutes, correction_notes, harvest_billable, harvest_invoiced,
+            correction_minutes, correction_notes, correction_user_id, correction_project_id,
+            correction_task_id, correction_spent_date, harvest_billable, harvest_invoiced,
             harvest_rate_cents)
-         VALUES ($1, 'time_entry'::harvest_entity_type, $2, $3, $4, $5, $6, $7, $8, $9)",
+         VALUES ($1, 'time_entry'::harvest_entity_type, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11,
+                 $12, $13)",
         org_id,
         hid,
         id,
         row.harvest_updated_at as Option<DateTime<Utc>>,
         minutes,
         notes,
+        user_id,
+        project_id,
+        task_id,
+        row.spent_date as chrono::NaiveDate,
         row.billable,
         row.invoiced,
         rate,
@@ -344,19 +368,72 @@ fn choose(candidates: &[Candidate], terms: &Terms<'_>) -> Result<Uuid, Unmatched
     }
 }
 
-/// After the import wrote Harvest's version of an original to entry `id`:
-/// unmaps the corrections Harvest no longer bills like it (their minutes are
-/// already out of the net the import wrote), then chooses again for every
-/// correction netted into an entry with its person, project, task, date and
-/// billable flag, since this version may be the one it corrects now, or make
-/// which one unclear. What can no longer be netted is left to parity's
-/// `negative_hours`.
+/// After the import wrote Harvest's version of an original to entry `id`.
+/// Its corrections of another person, project, task or day (Harvest moved the
+/// original) stay with their own and are matched again among those entries.
+/// The ones Harvest no longer bills like it are unmapped. The minutes of both
+/// are already out of the net the import wrote. Then every correction netted
+/// into an entry with this version's person, project, task, date and billable
+/// flag is chosen for again, since this version may be the one it corrects
+/// now, or make which one unclear. What can no longer be netted is left to
+/// parity's `negative_hours` until Harvest lists the correction again.
 pub(super) async fn settle(
     sp: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     id: Uuid,
     row: &SourceRow,
 ) -> sqlx::Result<()> {
+    // Left behind by a move: `apply_time_entry` sums only this key's.
+    let behind = sqlx::query!(
+        r#"SELECT c.harvest_import_id, c.correction_minutes AS "minutes!",
+                  COALESCE(c.harvest_billable, n.billable) AS "billable!",
+                  COALESCE(c.harvest_invoiced, n.state = 'invoiced') AS "invoiced!",
+                  c.harvest_rate_cents, c.correction_notes,
+                  c.correction_user_id AS "user_id!", c.correction_project_id AS "project_id!",
+                  c.correction_task_id AS "task_id!",
+                  c.correction_spent_date AS "spent_date!: chrono::NaiveDate"
+             FROM time_entries AS n
+             JOIN harvest_import_map AS c
+               ON c.org_id = n.org_id AND c.harvest_entity_type = 'time_entry'::harvest_entity_type
+              AND c.horae_id = n.id AND c.correction_minutes IS NOT NULL
+            WHERE n.id = $1 AND c.correction_spent_date IS NOT NULL
+              AND (c.correction_user_id, c.correction_project_id, c.correction_task_id,
+                   c.correction_spent_date)
+                  IS DISTINCT FROM (n.user_id, n.project_id, n.task_id, n.spent_date)
+            ORDER BY c.harvest_import_id"#,
+        id,
+    )
+    .fetch_all(&mut **sp)
+    .await?;
+    for correction in &behind {
+        let found = candidates(
+            sp,
+            org_id,
+            (
+                correction.project_id,
+                correction.task_id,
+                correction.user_id,
+            ),
+            correction.spent_date,
+            correction.billable,
+        )
+        .await?;
+        let terms = Terms {
+            billable: correction.billable,
+            invoiced: correction.invoiced,
+            rate_cents: correction.harvest_rate_cents,
+            notes: correction.correction_notes.as_deref(),
+        };
+        let choice = choose(&found, &terms).ok();
+        rehome(
+            sp,
+            org_id,
+            (correction.harvest_import_id, correction.minutes),
+            None,
+            choice,
+        )
+        .await?;
+    }
     // The negation of the agreement the original's net sums (`apply_time_entry`).
     sqlx::query!(
         "DELETE FROM harvest_import_map AS c
@@ -391,6 +468,10 @@ pub(super) async fn settle(
              JOIN harvest_import_map AS c
                ON c.org_id = o.org_id AND c.harvest_entity_type = 'time_entry'::harvest_entity_type
               AND c.horae_id = o.id AND c.correction_minutes IS NOT NULL
+              AND (c.correction_spent_date IS NULL
+                   OR (c.correction_user_id = n.user_id AND c.correction_project_id = n.project_id
+                       AND c.correction_task_id = n.task_id
+                       AND c.correction_spent_date = n.spent_date))
             WHERE n.id = $1 AND COALESCE(mo.harvest_billable, o.billable) = $2
             ORDER BY c.harvest_import_id"#,
         id,
@@ -422,7 +503,7 @@ pub(super) async fn settle(
                 sp,
                 org_id,
                 (correction.harvest_import_id, correction.minutes),
-                correction.horae_id,
+                Some(correction.horae_id),
                 choice,
             )
             .await?;
@@ -431,28 +512,38 @@ pub(super) async fn settle(
     Ok(())
 }
 
-/// Move the netted correction `hid` of `minutes` out of entry `from` and into
-/// `to`, or unmap it when it has no original now or `to` cannot take it. An
-/// entry Horae changed since keeps it: nothing may write it.
+/// Move the netted correction `hid` of `minutes` out of entry `from` (`None`:
+/// its minutes are out already) and into `to`, or unmap it when it has no
+/// original now or `to` cannot take it. An entry Horae changed since keeps
+/// it: nothing may write it.
 async fn rehome(
     sp: &mut Transaction<'_, Postgres>,
     org_id: Uuid,
     (hid, minutes): (i64, i32),
-    from: Uuid,
+    from: Option<Uuid>,
     to: Option<Uuid>,
 ) -> sqlx::Result<()> {
-    let Some(held) = entry(sp, from).await? else {
-        return Ok(());
+    if let Some(from) = from {
+        let Some(held) = entry(sp, from).await? else {
+            return Ok(());
+        };
+        crate::db::lock_time_entry_write(sp, held.user_id).await?;
+        let Ok(held) = writable(held) else {
+            return Ok(());
+        };
+        write(sp, from, held.saturating_sub(minutes)).await?;
+        remember_version(sp, org_id, from).await?;
+    }
+    let target = match to {
+        Some(to) => entry(sp, to).await?,
+        None => None,
     };
-    crate::db::lock_time_entry_write(sp, held.user_id).await?;
-    let Ok(held) = writable(held) else {
-        return Ok(());
-    };
-    write(sp, from, held.saturating_sub(minutes)).await?;
-    remember_version(sp, org_id, from).await?;
+    if let Some(target) = target {
+        // Left behind by a move, it may be another person's.
+        crate::db::lock_time_entry_write(sp, target.user_id).await?;
+    }
     if let Some(to) = to
-        && let Some(target) = entry(sp, to).await?
-        && let Ok(target) = writable(target)
+        && let Some(Ok(target)) = target.map(writable)
         && let Ok(net) = net(target, Some(minutes.into()))
     {
         write(sp, to, net).await?;

@@ -509,8 +509,9 @@ Horae still stores no negative time.
   the one with identical notes is the original; with none or more than one of those, it is
   ambiguous. None, ambiguous, or a net below zero: nothing changes and the row is a
   `negative_hours` error that says which. The choice depends only on the entries, not on the order
-  they arrive in, so each netted correction keeps its notes (`correction_notes`,
-  `0032_harvest_correction_notes.sql`) to be weighed again against a later original.
+  they arrive in, so each netted correction keeps its notes and its own person, project, task and
+  date (`correction_notes`, `correction_user_id`, …, `0032_harvest_correction_terms.sql`) to be
+  weighed again against a later original.
 - Billing must agree (user decision, 2026-12-04, after review): a correction nets only when Harvest
   bills it and its original the same way, both unbilled or both billed, and a billable one only at
   the same rate. An unbilled correction of billed time is a credit Harvest will still invoice;
@@ -519,12 +520,16 @@ Horae still stores no negative time.
   (`harvest_billable`, `harvest_invoiced`, `harvest_rate_cents`) to compare them.
 - When Harvest later bills an original unlike a correction netted into it (or changes its rate or
   billable flag), the original's new net leaves that correction out and its mapping is removed. When
-  an original with the same person, project, task, date and billable flag arrives or changes, every
-  correction netted into one of them is chosen for again: it moves to the entry with its notes, or,
-  now ambiguous, is taken back out and unmapped, so the result is the one it would be had all the
-  entries come at once. A correction left out this way is not on the
-  run's report unless Harvest lists it again (the mirror reads only what changed); parity shows it as
-  `negative_hours`.
+  Harvest moves an original to another person, project, task or day, its corrections stay where
+  they were entered: its new net leaves them out, and each is matched again among the entries of
+  its own person, project, task and day, netting into the one it picks there or unmapped when there
+  is none or more than one. When an original with the same person, project, task, date and billable
+  flag arrives or changes, every correction netted into one of them is chosen for again: it moves to
+  the entry with its notes, or, now ambiguous, is taken back out and unmapped. When the run lists
+  every entry, the result is the one it would be had they all come at once. A correction left out
+  this way is on the run's report only when Harvest lists it after the change (an import lists
+  every entry, but one listed on an earlier page was already read); otherwise, and on the mirror,
+  which reads only what changed, parity shows it as `negative_hours` until it is listed again.
 - The entry takes the net only while the import could write it anyway: open, or billed by the import
   alone (no invoice, or an imported one) and unedited in Horae, outside an approval. Otherwise the row
   is a `changed_in_horae` error. A billed entry keeps its invoice and state; its frozen rounding is
