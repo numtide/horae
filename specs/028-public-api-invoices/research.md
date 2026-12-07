@@ -3,8 +3,8 @@
 ## R1. Who may read invoices over the API
 
 **Decision**: the web app's rule, unchanged: `ops::invoices::authorize_read(actor, READ)`, the
-whole-invoice read grant. `reads::page` and `reads::require` call it; `reads::get` calls the detail
-page's own `ops::invoices::detail`.
+whole-invoice read grant. `reads::page` calls it; `reads::get` calls the detail page's own
+`ops::invoices::detail`; the PDF's export calls it in `begin_invoice_export`.
 
 **Why**: 022 FR-020 and FR-021. The managed invoice grants authorize nothing in the web app yet
 (015 T006), so they authorize nothing here.
@@ -58,10 +58,11 @@ serialized as JSON (as `/time_entries`), so a cursor is bound to its filters.
 **Decision**: one function, `exports::invoice_pdf(pool, caller, id)`, serves the web app's
 download and the API. `begin_invoice_export`, `render_invoice_export` and `limits::{invoice, pdf}`
 take the `Caller` instead of a session's `(org_id, user_id)`; the session routes build
-`Caller::session`. The handler first runs `reads::require` in a snapshot read, so refusals have the
-API's statuses (404 for an unknown invoice, where the session download answers 403 to avoid
-confirming it exists); the export then checks again, as before, and its statuses map to problems:
-`too_large` (413), `unavailable` (503), `timeout` (504).
+`Caller::session`. The handler calls the export alone, which checks the grant and the organization
+in its own read, and maps its statuses to problems: `unauthenticated` (401), `forbidden` (403),
+`not_found` (404), `conflict` (409), `too_large` (413), `unavailable` (503), `timeout` (504). An
+earlier draft checked access first in a separate snapshot read; the export refuses the same way,
+so that transaction was dropped (review of #478).
 
 **Why**: the same bytes (spec SC-003); `render_invoice_pdf` is already deterministic (no timestamp).
 

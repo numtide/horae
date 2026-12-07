@@ -662,8 +662,8 @@ pub async fn export_invoice_pdf(
 }
 
 /// The invoice as a PDF download for `caller`: the web app's export, and
-/// `/api/v1`'s `GET /invoices/{id}/pdf`, which refuses first what its read
-/// would. It is private to the caller, so no shared cache keeps it.
+/// `/api/v1`'s `GET /invoices/{id}/pdf`, which answers its refusals as
+/// problems. It is private to the caller, so no shared cache keeps it.
 pub(crate) async fn invoice_pdf(
     pool: &sqlx::PgPool,
     caller: crate::ops::Caller,

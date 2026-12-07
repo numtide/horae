@@ -80,6 +80,7 @@ while the invoice and the organization's details are unchanged.
 | 403 | `forbidden` | the owner may not view all invoices ("Current access is required") |
 | 403 | `insufficient_scope` | an OAuth access token |
 | 404 | `not_found` | no such invoice in the organization |
+| 409 | `conflict` | the owner's access changed during the read; try again |
 | 413 | `too_large` | the PDF's content is over the export's limits |
 | 422 | `invalid` | `limit` out of range |
 | 429 | `rate_limited` | as every operation |

@@ -1,7 +1,7 @@
 //! Invoices for `/api/v1` (spec 028): [`page`] walks the invoices of the
-//! Invoices page in `id` order, [`get`] reads one as its detail page does, and
-//! [`require`] refuses what [`get`] would refuse, for the PDF. Each needs the
-//! same whole-invoice read grant ([`READ`]) as the web app.
+//! Invoices page in `id` order, and [`get`] reads one as its detail page does.
+//! Each needs the same whole-invoice read grant ([`READ`]) as the web app, as
+//! does the PDF, which the web app's export reads and checks.
 
 use chrono::{DateTime, NaiveDate, Utc};
 use horae_core::invoice::is_overdue;
@@ -9,7 +9,7 @@ use horae_core::types::InvoiceStatus;
 use uuid::Uuid;
 
 use super::super::{Actor, OpError, Tx};
-use super::{READ, authorize_read, client_names, detail, fetch_invoice_metadata, imported};
+use super::{READ, authorize_read, client_names, detail, imported};
 use crate::models::Invoice;
 use crate::models::invoice::{InvoiceDetailView, InvoiceListItem};
 
@@ -177,16 +177,6 @@ pub async fn get(
     .await?
     .ok_or_else(|| OpError::not_found(NOT_FOUND))?;
     Ok(InvoiceDetailRecord { detail, updated_at })
-}
-
-/// Refuses an invoice [`get`] would refuse: without the read grant, or not one
-/// of the actor's organization.
-pub async fn require(tx: &mut Tx, actor: &Actor, invoice_id: Uuid) -> Result<(), OpError> {
-    authorize_read(actor, READ)?;
-    fetch_invoice_metadata(&mut **tx, invoice_id, actor.org_id())
-        .await?
-        .map(|_| ())
-        .ok_or_else(|| OpError::not_found(NOT_FOUND))
 }
 
 #[cfg(test)]

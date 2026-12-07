@@ -16,8 +16,8 @@ ______________________________________________________________________
 
 - [x] T001 Write `crates/server/migrations/0033_invoice_updated_at.sql` (data-model.md): the column, the backfill from `created_at`, the trigger over the named stored columns, the index
 - [x] T002 [P] [US2] Tests first in `crates/server/src/ops/invoices/reads/tests.rs`: a no-op save keeps `updated_at`, a status change moves it, and `updated_since` returns exactly the changed invoice
-- [x] T003 [P] [US1] [US3] Tests first in the same file: the page is in `id` order with `limit + 1` rows and continues after `after`; status and client narrow it; `get` reads the detail with `updated_at`; a member is refused by `page`, `get` and `require`; another organization's invoice is not found
-- [x] T004 Write `crates/server/src/ops/invoices/reads.rs`: `InvoiceQuery`, `InvoiceRecord`, `InvoiceDetailRecord`, `page`, `get` (over `invoices::detail`), `require`
+- [x] T003 [P] [US1] [US3] Tests first in the same file: the page is in `id` order with `limit + 1` rows and continues after `after`; status and client narrow it; `get` reads the detail with `updated_at`; a member is refused by `page` and `get`; another organization's invoice is not found
+- [x] T004 Write `crates/server/src/ops/invoices/reads.rs`: `InvoiceQuery`, `InvoiceRecord`, `InvoiceDetailRecord`, `page`, `get` (over `invoices::detail`)
 
 ## Phase 2: User Story 1 and 3 - Read invoices with a token, as the web app allows (P1)
 

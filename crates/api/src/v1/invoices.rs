@@ -126,10 +126,8 @@ pub async fn pdf(
     Extension(caller): Extension<Caller>,
     ApiPath(id): ApiPath<Uuid>,
 ) -> Result<Response, Problem> {
-    // The refusals of `get` first, in its words; the export checks again.
-    let mut read = ops::begin_read_snapshot(&state.pool, caller, SnapshotLimits::LockWait).await?;
-    let result = reads::require(&mut read.tx, &read.actor, id).await;
-    read.finish(result).await?;
+    // The export checks the read grant and the organization itself, and
+    // refuses as `get` does.
     crate::exports::invoice_pdf(&state.pool, caller, id)
         .await
         .map_err(export_problem)
@@ -138,8 +136,13 @@ pub async fn pdf(
 /// The problem for an export's refusal.
 fn export_problem(status: StatusCode) -> Problem {
     let (code, detail) = match status {
+        StatusCode::UNAUTHORIZED => return Problem::unauthenticated(),
         StatusCode::FORBIDDEN => ("forbidden", "Current access is required"),
         StatusCode::NOT_FOUND => ("not_found", "Invoice not found"),
+        StatusCode::CONFLICT => (
+            "conflict",
+            "Access changed while reading. Please try again.",
+        ),
         StatusCode::PAYLOAD_TOO_LARGE => ("too_large", "The invoice is too large for a PDF"),
         StatusCode::SERVICE_UNAVAILABLE => (
             "unavailable",

@@ -30,7 +30,6 @@
 | `InvoiceDetailRecord` | `detail: InvoiceDetailView`, `updated_at` |
 | `page(tx, actor, &InvoiceQuery)` | up to `limit + 1` records in `id` order |
 | `get(tx, actor, id)` | `detail` plus `updated_at` |
-| `require(tx, actor, id)` | the refusals of `get`, for the PDF |
 
 ## Public types (`v1::types`)
 

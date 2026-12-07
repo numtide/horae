@@ -44,7 +44,7 @@ answer checked against the document by `v1::testing::send`); the OpenAPI snapsho
 
 ```text
 crates/server/migrations/0033_invoice_updated_at.sql   updated_at, trigger, index
-crates/server/src/ops/invoices/reads.rs                page, get, require (+ reads/tests.rs)
+crates/server/src/ops/invoices/reads.rs                page, get (+ reads/tests.rs)
 crates/api/src/exports.rs                              invoice_pdf(pool, caller, id)
 crates/api/src/exports/limits.rs                       invoice(), pdf() take a Caller
 crates/api/src/v1/invoices.rs                          the three handlers (+ invoices/tests.rs)

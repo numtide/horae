@@ -7,7 +7,7 @@ use horae_core::types::InvoiceStatus;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use super::{InvoiceQuery, get, page, require};
+use super::{InvoiceQuery, get, page};
 use crate::db::OrganizationLock;
 use crate::models::invoice::{InvoiceDraftEdit, InvoiceDraftSave};
 use crate::ops::invoices::editing;
@@ -300,11 +300,6 @@ async fn a_member_without_the_invoice_grant_is_refused(pool: PgPool) {
     assert!(matches!(listed.kind(), OpError::Forbidden(_)), "{listed:?}");
     let one = get(&mut read.tx, &read.actor, id).await.unwrap_err();
     assert!(matches!(one.kind(), OpError::Forbidden(_)), "{one:?}");
-    let required = require(&mut read.tx, &read.actor, id).await.unwrap_err();
-    assert!(
-        matches!(required.kind(), OpError::Forbidden(_)),
-        "{required:?}"
-    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -315,13 +310,6 @@ async fn another_organizations_invoice_is_not_found(pool: PgPool) {
     let mut read = begin_read(&pool, Caller::session(admin.org_id, admin.user_id))
         .await
         .unwrap();
-    let required = require(&mut read.tx, &read.actor, theirs)
-        .await
-        .unwrap_err();
-    assert!(
-        matches!(required.kind(), OpError::NotFound(_)),
-        "{required:?}"
-    );
     let one = get(&mut read.tx, &read.actor, theirs).await.unwrap_err();
     assert!(matches!(one.kind(), OpError::NotFound(_)), "{one:?}");
     assert!(numbers(&pool, &admin, &query()).await.is_empty());
