@@ -8,7 +8,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use super::{InvoiceQuery, get, page, require};
-use crate::ops::{Caller, OpError, begin_read};
+use crate::db::OrganizationLock;
+use crate::models::invoice::{InvoiceDraftEdit, InvoiceDraftSave};
+use crate::ops::invoices::editing;
+use crate::ops::testing::Recorder;
+use crate::ops::{Caller, OpError, WriteIsolation, begin_gated, begin_read};
 use crate::testing::{SeedIds, add_person, seed};
 
 async fn invoice(pool: &PgPool, ids: &SeedIds, number: &str, status: &str) -> Uuid {
@@ -167,6 +171,108 @@ async fn a_change_advances_updated_at_and_a_no_op_does_not(pool: PgPool) {
     )
     .await;
     assert!(later.is_empty());
+}
+
+/// A draft of [`invoice`]'s EUR 120.00 as one fee line.
+async fn fee_draft(pool: &PgPool, ids: &SeedIds, number: &str) -> Uuid {
+    let id = invoice(pool, ids, number, "draft").await;
+    let fee = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO project_fee_occurrences
+           (id, org_id, project_id, period_key, due_on, description, amount_cents, currency)
+         VALUES ($1, $2, $3, 'single', '2026-09-01', 'Fixed fee', 12000, 'EUR')",
+        fee,
+        ids.org_id,
+        ids.project_id,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO invoice_line_items (id, invoice_id, fee_occurrence_id, description, amount_cents)
+         VALUES ($1, $2, $3, 'Fixed fee', 12000)",
+        Uuid::now_v7(),
+        id,
+        fee,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    id
+}
+
+/// Saves the draft through the editor, as loaded and then changed by `change`.
+async fn edit_draft(
+    pool: &PgPool,
+    ids: &SeedIds,
+    id: Uuid,
+    change: impl FnOnce(&mut InvoiceDraftEdit),
+) {
+    let caller = Caller::session(ids.org_id, ids.user_id);
+    let mut read = begin_read(pool, caller).await.unwrap();
+    let editor = editing::load(&mut read.tx, &read.actor, id).await;
+    let mut edit = read.finish(editor).await.unwrap().edit;
+    change(&mut edit);
+    let mut read = begin_read(pool, caller).await.unwrap();
+    let review = editing::review(&mut read.tx, &read.actor, id, &edit).await;
+    let review = read.finish(review).await.unwrap();
+    let mut write = begin_gated(
+        pool,
+        caller,
+        OrganizationLock::Shared,
+        WriteIsolation::ReadCommitted,
+    )
+    .await
+    .unwrap();
+    let request = InvoiceDraftSave {
+        request_id: Uuid::now_v7(),
+        edit,
+        review,
+        confirmed_excess: Vec::new(),
+    };
+    let saved = editing::save(&mut write.tx, &write.actor, id, &request).await;
+    write.commit(saved, &Recorder::default()).await.unwrap();
+}
+
+/// A line's description is the line's, not the invoice's, and the editor
+/// writes the invoice's own values back unchanged; the invoice still changed.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn editing_one_line_description_brings_the_invoice_back(pool: PgPool) {
+    let admin = seed(&pool, BuiltInProfile::Administrator).await;
+    let id = fee_draft(&pool, &admin, "H-1").await;
+    invoice(&pool, &admin, "H-2", "sent").await;
+    let created = updated_at(&pool, id).await;
+
+    edit_draft(&pool, &admin, id, |_| {}).await;
+    assert_eq!(
+        updated_at(&pool, id).await,
+        created,
+        "a save changing nothing"
+    );
+
+    let before = sqlx::query_scalar!(r#"SELECT clock_timestamp() AS "now!: DateTime<Utc>""#)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    edit_draft(&pool, &admin, id, |edit| {
+        edit.fees[0].description = "Fixed fee, September".into();
+    })
+    .await;
+    let total = sqlx::query_scalar!("SELECT total_cents FROM invoices WHERE id = $1", id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(total, 12000, "only the description changed");
+    let since = numbers(
+        &pool,
+        &admin,
+        &InvoiceQuery {
+            updated_since: Some(before),
+            ..query()
+        },
+    )
+    .await;
+    assert_eq!(since, ["H-1"]);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

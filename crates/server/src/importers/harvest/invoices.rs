@@ -566,12 +566,6 @@ async fn apply_one(
         )
         .execute(&mut **tx)
         .await?;
-        sqlx::query!(
-            "DELETE FROM harvest_invoice_lines WHERE invoice_id = $1",
-            id
-        )
-        .execute(&mut **tx)
-        .await?;
     } else {
         sqlx::query!(
             "INSERT INTO invoices
@@ -632,6 +626,37 @@ async fn apply_one(
     let taxed: Vec<bool> = lines.iter().map(|line| line.taxed).collect();
     let taxed2: Vec<bool> = lines.iter().map(|line| line.taxed2).collect();
     let projects: Vec<Option<Uuid>> = lines.iter().map(|line| line.project_id).collect();
+    // Only the lines that changed are replaced: a line rewritten as it was
+    // would stamp the invoice as changed (migration 0033). A kept line equals
+    // the new one at its position, so the insert skips the positions kept.
+    sqlx::query!(
+        "DELETE FROM harvest_invoice_lines h
+          WHERE h.invoice_id = $1
+            AND NOT EXISTS (
+              SELECT FROM unnest($2::int4[], $3::int8[], $4::text[], $5::text[], $6::text[],
+                                 $7::text[], $8::int8[], $9::bool[], $10::bool[], $11::uuid[])
+                   AS l(position, harvest_id, kind, description, quantity, price, amount,
+                        taxed, taxed2, project)
+               WHERE (l.position, l.harvest_id, l.kind, l.description,
+                      l.quantity::numeric::text, l.price::numeric::text, l.amount, l.taxed,
+                      l.taxed2, l.project)
+                     IS NOT DISTINCT FROM
+                     (h.position, h.harvest_line_id, h.kind, h.description, h.quantity::text,
+                      h.unit_price::text, h.amount_cents, h.taxed, h.taxed2, h.project_id))",
+        id,
+        &positions,
+        &harvest_ids,
+        &kinds,
+        &descriptions,
+        &quantities,
+        &prices,
+        &line_amounts,
+        &taxed,
+        &taxed2,
+        &projects as &[Option<Uuid>],
+    )
+    .execute(&mut **tx)
+    .await?;
     sqlx::query!(
         "INSERT INTO harvest_invoice_lines
            (id, org_id, invoice_id, position, harvest_line_id, kind, description, quantity,
@@ -641,7 +666,10 @@ async fn apply_one(
          FROM unnest($1::uuid[], $4::int4[], $5::int8[], $6::text[], $7::text[], $8::text[],
                      $9::text[], $10::int8[], $11::bool[], $12::bool[], $13::uuid[])
               AS l(id, position, harvest_id, kind, description, quantity, price, amount,
-                   taxed, taxed2, project)",
+                   taxed, taxed2, project)
+         WHERE NOT EXISTS (
+           SELECT FROM harvest_invoice_lines h
+            WHERE h.invoice_id = $3 AND h.position = l.position)",
         &ids,
         org_id,
         id,

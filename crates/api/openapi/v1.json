@@ -1731,7 +1731,7 @@
             }
           },
           {
-            "description": "Only invoices changed at or after this instant: a status change, or\nan edit of a draft.",
+            "description": "Only invoices changed at or after this instant: a status change, an\nedit of a draft or of one of its lines, or a change Harvest made to an\nimported invoice.",
             "in": "query",
             "name": "updated_since",
             "required": false,

@@ -34,8 +34,19 @@ trigger sees the generated columns unset, so it advances on every update, includ
 named one by one, because a WHEN clause may not read generated columns. `edit_revision` is not in
 the list. An index on `(org_id, updated_at)` serves the filter.
 
-**Consequence**: a line added or removed without changing the amounts does not move the update
-time. A draft's line edit recomputes its amounts, so it does in practice.
+**Consequence**: the trigger only sees the invoice's own row, so a change of its lines, or of what
+Harvest says is due and paid on an imported invoice, would not move the update time. The draft
+editor rewrites a line's description without changing the invoice's columns, and a Harvest
+re-import can change only a line or the amount due (review of #478).
+
+**Decision**: the same migration stamps the invoice from triggers on `invoice_line_items`,
+`harvest_invoice_lines` and `harvest_invoices`, so no code path that writes them can miss it. A
+write that changes nothing stamps nothing: an update equal to the row it replaces is skipped, the
+`harvest_invoices` trigger watches only what the invoice shows (not Harvest's version or the
+`unlisted` mark), and the Harvest importer replaces only the lines that changed. The stamp writes
+`updated_at` alone, which the `invoices` trigger does not watch, so nothing loops. The function
+takes the place of `invalidate_invoice_editor` on `invoice_line_items`: stamping the invoice
+advances `edit_revision` as that function did.
 
 ## R4. Order and pagination
 

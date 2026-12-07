@@ -69,8 +69,11 @@ from the same moment and see exactly that invoice.
 
 **Acceptance Scenarios**:
 
-1. **Given** an invoice whose status, dates, amounts, texts or client change, **When** the list is
-   asked for invoices updated since a moment before the change, **Then** the invoice is in it.
+1. **Given** an invoice whose status, dates, amounts, texts, client or lines change, or, imported
+   from Harvest, whose amount due or paid date changes, **When** the list is asked for invoices
+   updated since a moment before the change, **Then** the invoice is in it.
+1. **Given** a draft whose only change is one line's description, **When** the same list is asked
+   for, **Then** the invoice is in it.
 1. **Given** a save that changes nothing, **When** the same list is asked for, **Then** the
    invoice's update time has not moved.
 1. **Given** a list longer than a page, **When** the client follows the cursor, **Then** it gets
@@ -109,6 +112,10 @@ ______________________________________________________________________
 - **Drafts and voided invoices** are listed with their status. A client that wants issued
   invoices filters by status or skips them.
 - **Written off** (`closed`) exists only for imported invoices.
+- **A line added, removed or changed** moves the invoice's update time on its own, whatever writes
+  it (the draft editor, invoice generation, the Harvest import), even when the invoice's amounts
+  stay the same; so does a change of what Harvest says is due or paid on an imported invoice. A
+  write that leaves a line as it was does not.
 - **A PDF that is too large or too slow** to make, or made while too many others are, is refused
   with the export's own limits, as a problem with its own code.
 - **An unknown status value** in the filter is refused as a bad request (022, *Unknown query
@@ -132,8 +139,9 @@ ______________________________________________________________________
 - **FR-005**: No OAuth scope covers invoices. OAuth access tokens MUST be refused on the three
   operations with `insufficient_scope` (024 FR-062). A scope for invoices is a later addition.
 - **FR-006**: Invoices MUST carry a real update time that moves when the invoice's own values
-  change (status, dates, amounts, texts, client) and not on a save that changes nothing.
-  Existing invoices take their creation time.
+  change (status, dates, amounts, texts, client), when one of its lines is added, removed or
+  changed, and, for an invoice imported from Harvest, when what Harvest says is due or paid
+  changes; and not on a save that changes nothing. Existing invoices take their creation time.
 - **FR-007**: The new operations, parameters and types are additions to v1: no existing operation,
   field or meaning changes (022 FR-050), and the published document describes them (022 FR-047).
 
@@ -159,8 +167,6 @@ ______________________________________________________________________
 
 - Which invoices a project manager manages is still open (015, T006); until it is decided the
   managed grants authorize no invoice read, in the web app and here alike.
-- A line added or removed without changing the invoice's amounts does not move its update time;
-  editing a draft's lines changes its amounts in practice.
 
 ## Out of scope
 

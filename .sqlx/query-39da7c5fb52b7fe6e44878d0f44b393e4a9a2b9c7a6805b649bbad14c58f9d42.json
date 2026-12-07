@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO project_fee_occurrences\n           (id, org_id, project_id, period_key, due_on, description, amount_cents, currency)\n         VALUES ($1, $2, $3, 'single', '2026-09-01', 'Fixed fee', 12000, 'EUR')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "39da7c5fb52b7fe6e44878d0f44b393e4a9a2b9c7a6805b649bbad14c58f9d42"
+}

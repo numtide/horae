@@ -33,8 +33,9 @@ pub struct InvoicesQuery {
     status: Option<InvoiceStatus>,
     /// Only invoices of this client.
     client_id: Option<Uuid>,
-    /// Only invoices changed at or after this instant: a status change, or
-    /// an edit of a draft.
+    /// Only invoices changed at or after this instant: a status change, an
+    /// edit of a draft or of one of its lines, or a change Harvest made to an
+    /// imported invoice.
     updated_since: Option<DateTime<Utc>>,
 }
 

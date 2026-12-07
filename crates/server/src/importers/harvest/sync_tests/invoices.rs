@@ -505,6 +505,62 @@ async fn an_unchanged_rerun_skips_every_invoice_and_writes_nothing(pool: PgPool)
     assert_eq!(snapshot(&pool, org).await, first);
 }
 
+/// The update time `/api/v1` filters on (spec 028) moves when Harvest changes
+/// only a line or only the amount due, neither of which is a column of
+/// `invoices`, and not when Harvest's version moves with nothing Horae shows.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_reimport_changing_only_a_line_or_the_amount_due_moves_updated_at(pool: PgPool) {
+    let org = setup(&pool).await;
+    let invoices = |line: &str, due: &str, version: u32| {
+        let mut lined = invoice(106, "1007", "open", &["20.00"], "20.00", "20.00");
+        lined["line_items"][0]["description"] = json!(line);
+        let mut all = json!([
+            lined,
+            invoice(107, "1008", "open", &["30.00"], "30.00", due),
+            invoice(108, "1009", "open", &["40.00"], "40.00", "40.00"),
+        ]);
+        for invoice in all.as_array_mut().unwrap() {
+            invoice["updated_at"] = json!(day(version));
+        }
+        serde_json::from_value(all).unwrap()
+    };
+    let stamps = || async {
+        sqlx::query!(
+            r#"SELECT updated_at AS "updated_at: DateTime<Utc>" FROM invoices
+                WHERE org_id = $1 ORDER BY number"#,
+            org
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|row| row.updated_at)
+        .collect::<Vec<_>>()
+    };
+    let mut source = valid_data();
+    source.invoices = invoices("Line 0", "30.00", 3);
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(4))
+        .await
+        .unwrap();
+    let imported = stamps().await;
+
+    source.invoices = invoices("Line 0", "30.00", 5);
+    let rewritten = apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(5))
+        .await
+        .unwrap();
+    assert_eq!(rewritten.summary.invoices.updated, 3);
+    assert_eq!(stamps().await, imported, "new versions showing nothing new");
+
+    source.invoices = invoices("Design review", "10.00", 6);
+    apply_api_data(&pool, org, "USD", ImportMode::Commit, &source, day(6))
+        .await
+        .unwrap();
+    let changed = stamps().await;
+    assert!(changed[0] > imported[0], "a line alone");
+    assert!(changed[1] > imported[1], "the amount due alone");
+    assert_eq!(changed[2], imported[2], "nothing shown");
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn entries_imported_before_invoices_are_linked_by_a_full_scan(pool: PgPool) {
     let org = setup(&pool).await;

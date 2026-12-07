@@ -8,6 +8,17 @@
 - Trigger `invoices_set_updated_at`, BEFORE UPDATE, `set_updated_at()` (stamps
   `clock_timestamp()`, migration 0006) when any of these differ between `OLD` and `NEW`:
   `client_id, number, status, issued_on, due_on, currency, total_cents, notes, po_number, discount_bps, tax1_bps, tax2_name, tax2_bps, discount_cents, tax1_cents, tax2_cents, subject, source, rounding`. A new stored column of `invoices` joins this list.
+- Function `touch_invoice()`, AFTER row trigger: `UPDATE invoices SET updated_at = clock_timestamp()` for the row's `invoice_id` (old and new, if an update moves the row), and
+  nothing when an update leaves the row as it was. It runs on:
+  - `invoice_line_items`, INSERT, UPDATE or DELETE (`invoice_line_items_touch_invoice`), in place
+    of `invalidate_invoice_editor()`, which is dropped: the update of the invoice advances
+    `edit_revision` through `invoices_edit_revision`, as that function did;
+  - `harvest_invoice_lines`, INSERT, UPDATE or DELETE (`harvest_invoice_lines_touch_invoice`);
+  - `harvest_invoices`, UPDATE, when `due_cents, paid_on, discount_rate, tax1_rate, tax2_rate, period_start, period_end` differ, the rates as written (`harvest_invoices_touch_invoice`).
+    `harvest_updated_at` and `unlisted` are left out.
+- It writes `updated_at` alone, which `invoices_set_updated_at` does not watch, so no trigger loops.
+  The Harvest importer replaces only the lines that changed, so a re-import of the same lines
+  stamps nothing.
 - Index `invoices_org_id_updated_at_idx (org_id, updated_at)`.
 
 ## Shared reads (`ops::invoices::reads`)
