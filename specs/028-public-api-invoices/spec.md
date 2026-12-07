@@ -174,3 +174,7 @@ ______________________________________________________________________
 - An OAuth scope for invoices.
 - The CSV and XLSX exports over the API.
 - Harvest's decimal quantities and unit prices of imported lines.
+- The amount still due and the paid date of an invoice imported from Harvest, which the web app
+  shows from what Harvest last said. An imported invoice's `total` is what Harvest billed, and its
+  status says whether it is paid; a partial payment is not given. A later addition can add both
+  fields without changing any other.
