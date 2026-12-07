@@ -815,12 +815,9 @@ async fn shared_member_person_budget_is_aggregate_only(pool: PgPool) {
         .unwrap();
     assert_eq!(view.budget.as_ref().unwrap().headline, exact(240, 130, 110));
     let payload = serde_json::to_string(&view.budget).unwrap();
-    for private in [
-        "Private teammate allocation",
-        "180",
-        "100",
-        &other.to_string(),
-    ] {
+    assert!(!payload.contains(&other.to_string()), "{payload}");
+    let payload = crate::testing::without_uuids(&payload);
+    for private in ["Private teammate allocation", "180", "100"] {
         assert!(!payload.contains(private), "{private} disclosed: {payload}");
     }
 }
