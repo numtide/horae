@@ -97,6 +97,7 @@ fn classes_follow_the_contracts_order() {
         in_flight: true,
         stale: true,
         created_in_horae: true,
+        sign_in_email: true,
     };
     assert_eq!(
         classify(&different, all),
@@ -139,6 +140,21 @@ fn classes_follow_the_contracts_order() {
             }
         ),
         Some((Class::Known, Some(Rule::Stale)))
+    );
+    // The sign-in email explains a difference, even one in flight, and never
+    // a person Horae lacks.
+    let email = Facts {
+        sign_in_email: true,
+        in_flight: true,
+        ..Facts::default()
+    };
+    assert_eq!(
+        classify(&different, email),
+        Some((Class::Known, Some(Rule::SignInEmail)))
+    );
+    assert_eq!(
+        classify(&Outcome::MissingInHorae, email),
+        Some((Class::Known, Some(Rule::InFlight)))
     );
     // Created in Horae explains only a Horae record Harvest never had.
     let created = Facts {

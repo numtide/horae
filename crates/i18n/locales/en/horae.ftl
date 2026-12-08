@@ -1212,6 +1212,7 @@ harvest-parity-rule = { $rule ->
     [not_imported] Field not copied
     [created_in_horae] Created in { -brand }
     [approval_lock] Locked by an approval
+    [sign_in_email] { -brand } keeps its own sign-in email
     [in_flight] Changed in Harvest since the import
     [stale] Totals with a changed entry
     [deletion_pending] Deletion not checked yet

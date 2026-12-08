@@ -54,6 +54,9 @@ pub enum Rule {
     /// A replay refused under Horae's approval or billing coverage, which
     /// Harvest does not have.
     ApprovalLock,
+    /// A person's email: Horae keeps its own, the one they sign in with, once
+    /// the account exists.
+    SignInEmail,
 }
 
 impl Layer {
@@ -90,6 +93,7 @@ impl Rule {
             Self::Stale => "stale",
             Self::CreatedInHorae => "created_in_horae",
             Self::ApprovalLock => "approval_lock",
+            Self::SignInEmail => "sign_in_email",
         }
     }
 
@@ -282,6 +286,8 @@ pub struct Facts {
     pub stale: bool,
     /// A Horae record without Harvest provenance.
     pub created_in_horae: bool,
+    /// The only differing field is a person's email.
+    pub sign_in_email: bool,
 }
 
 /// The class and rule of a non-equal outcome; `None` for an equal pair. The
@@ -307,6 +313,10 @@ pub fn classify(outcome: &Outcome, facts: Facts) -> Option<(Class, Option<Rule>)
         (
             facts.created_in_horae && class == Class::ExtraInHorae,
             Rule::CreatedInHorae,
+        ),
+        (
+            facts.sign_in_email && class == Class::Different,
+            Rule::SignInEmail,
         ),
         (facts.in_flight, Rule::InFlight),
         (facts.stale, Rule::Stale),

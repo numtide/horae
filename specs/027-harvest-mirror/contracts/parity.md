@@ -24,7 +24,7 @@ the nightly schedule on, and refuses when that person is no longer an active adm
 
 | Layer | Entity | Harvest source | Horae source | Fields |
 | --- | --- | --- | --- | --- |
-| records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive), active; on a person the import created, also timezone (Harvest's Rails zone name as the IANA zone the importer stores), default rate and cost rate (D-024); an account it matched keeps its own, so there those three are listed as not imported |
+| records | person | `/v2/users` | `users` with provenance | name, email (case-insensitive; a different one is known as `sign_in_email`), active; on a person the import created, also timezone (Harvest's Rails zone name as the IANA zone the importer stores), default rate and cost rate (D-024); an account it matched keeps its own, so there those three are listed as not imported |
 | records | client | `/v2/clients` | `clients` | name, currency, active, address |
 | records | project | `/v2/projects` | `projects`, `project_settings` | client, name, code, active, start and end dates, currency (the one Horae prices the time in), billable (against the `non_billable` type), fixed fee (a billable project with `is_fixed_fee`, against the `fixed_fee` type) and fee (Horae's only on a `fixed_fee` project), rate mode and (in project mode) rate as the importer maps `bill_by` and `hourly_rate` (`billing::ProjectBilling`); not imported yet: budget kind, budget hours, budget amount (`cost_budget`), monthly budget (`budget_is_monthly` against `monthly_reset`) |
 | records | task | `/v2/tasks` | `tasks` | name, billable by default, default rate (template), active |
@@ -165,6 +165,10 @@ not an aggregate.
     disappearance could have been seen. Only with the mirror's reconciliation (PR 5);
   - `created_in_horae`: a Horae record without Harvest provenance (an administrator from `horae init`, a person provisioned at sign-in, an entry tracked in Horae). Counted, and stored as one
     finding per entity with the number of records; what it adds still shows in the totals layer;
+  - `sign_in_email`: a paired person's email differs. Horae keeps its own once the account exists,
+    because it is the one the person signs in with (D-028). One finding per person, with both
+    emails, apart from the person's other fields: a person who also differs in one of those is
+    counted there too;
   - `in_flight`: Harvest changed or created the record after the snapshot (the import's capture
     start with the mirror off, the watermark with it on), or the entry is a running timer;
   - `stale`: an aggregate a record in flight belongs to, before or after its change, on a day of
