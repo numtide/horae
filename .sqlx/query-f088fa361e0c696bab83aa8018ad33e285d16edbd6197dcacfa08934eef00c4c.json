@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_credentials\n            SET harvest_user = $2, harvest_role = $3, harvest_company = $4, checked_at = now()\n          WHERE org_id = $1\n            AND ($5::bigint IS NULL OR EXISTS (\n                SELECT 1 FROM harvest_connection_generations g\n                 WHERE g.org_id = $1 AND g.connection_revision = $5))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f088fa361e0c696bab83aa8018ad33e285d16edbd6197dcacfa08934eef00c4c"
+}

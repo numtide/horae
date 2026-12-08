@@ -775,22 +775,32 @@ pub async fn complete_connect(
 
     // Exchange + account lookup off the async runtime (blocking ureq).
     let cfg_owned = cfg.clone();
-    let (tokens, account_id, identity) = tokio::task::spawn_blocking(move || {
+    let (tokens, account_id) = tokio::task::spawn_blocking(move || {
         let tokens = oauth::exchange_code(&cfg_owned, &code)?;
         let account_id = oauth::fetch_account_id(&cfg_owned.id_host, &tokens.access_token)?;
-        // The connection works without it, and Check connection asks again.
-        let identity = api_source::http::ApiHttp::at(&cfg_owned.api_base)
-            .and_then(|mut http| read_identity(&mut http, &tokens.access_token, &account_id))
-            .inspect_err(|error| {
-                tracing::warn!("Harvest did not say who connected: {error:#}");
-            })
-            .ok();
-        anyhow::Ok((tokens, account_id, identity))
+        anyhow::Ok((tokens, account_id))
     })
     .await??;
+    let http = api_source::http::ApiHttp::at(&cfg.api_base)?;
+    keep_connection(&state.db, &cfg, attempt, tokens, account_id, http).await
+}
 
+/// How long connecting waits for Harvest to say who connected.
+const IDENTITY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stores the connection, then asks Harvest who it acts as. The connection
+/// works without that, and Check connection asks again.
+async fn keep_connection(
+    pool: &PgPool,
+    cfg: &HarvestConfig,
+    attempt: &OAuthAttempt,
+    tokens: oauth::Tokens,
+    account_id: String,
+    mut http: api_source::http::ApiHttp,
+) -> anyhow::Result<()> {
+    let org_id = attempt.org_id;
     credentials::store_for_attempt(
-        &state.db,
+        pool,
         org_id,
         attempt.user_id,
         &cfg.encryption_key_hex,
@@ -799,10 +809,27 @@ pub async fn complete_connect(
         &tokens.refresh_token,
         tokens.expires_at,
         tokens.scope.as_deref(),
-        identity.as_ref(),
         attempt.version,
     )
     .await?;
+    // Storing a connection moves its revision by one.
+    let revision = attempt.version.connection_revision + 1;
+    let pool = pool.clone();
+    // A task of its own: an answer too late for this request is still kept.
+    let identity = tokio::spawn(async move {
+        let saved = async {
+            let identity = tokio::task::spawn_blocking(move || {
+                read_identity(&mut http, &tokens.access_token, &account_id)
+            })
+            .await??;
+            credentials::save_identity(&pool, org_id, &identity, Some(revision)).await?;
+            anyhow::Ok(())
+        };
+        if let Err(error) = saved.await {
+            tracing::warn!("Harvest did not say who connected: {error:#}");
+        }
+    });
+    let _ = tokio::time::timeout(IDENTITY_WAIT, identity).await;
     Ok(())
 }
 
@@ -850,7 +877,7 @@ async fn check_connection_with(
     })
     .await?;
     let result = match read {
-        Ok(identity) => credentials::save_identity(&mut *connection, org_id, &identity)
+        Ok(identity) => credentials::save_identity(&mut *connection, org_id, &identity, None)
             .await
             .map(|()| ConnectionCheck::Accepted)
             .map_err(|error| anyhow::Error::from(error).into()),

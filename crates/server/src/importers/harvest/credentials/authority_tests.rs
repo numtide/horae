@@ -30,7 +30,6 @@ async fn run(pool: &PgPool, org: Uuid, actor: Uuid, change: Change) -> anyhow::R
                 "replacement-refresh",
                 None,
                 None,
-                None,
                 account_switch::Version {
                     account_generation: 0,
                     connection_revision: 1,
@@ -180,7 +179,6 @@ async fn denied_first_connection_creates_no_binding_credentials_or_generation(po
         "original",
         "access",
         "refresh",
-        None,
         None,
         None,
         account_switch::Version {

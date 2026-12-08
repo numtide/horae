@@ -915,7 +915,7 @@ harvest-import-forbidden = The Harvest user who connected { -brand } can't read 
 harvest-import-unavailable = Harvest isn't responding.
 harvest-import-stopped = The run stopped.
 harvest-import-kept = What was imported is kept.
-harvest-import-reconnect-first = Reconnect first, then continue. It picks up where it stopped.
+harvest-import-refusal-over = Harvest refused access during this run, and the connection has been renewed or checked since. Continue from where it stopped.
 harvest-import-retrying = The last attempt failed. { -brand } will try again in a moment and continue from where it stopped.
 # Read out when the latest run changes: what it is and its status.
 harvest-run-announcement = { $run }: { $status }

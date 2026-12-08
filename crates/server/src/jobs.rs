@@ -557,6 +557,16 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
                   COALESCE(checkpoint->'report', report) AS report, last_error,
                   -- A cancelled job reports no cause, however it was cancelled.
                   CASE WHEN status = 'cancelled' THEN NULL ELSE error_kind END AS error_kind,
+                  -- A new connection answers any refusal; one Harvest accepts,
+                  -- a refused token, and an administrator's, missing rights.
+                  EXISTS(SELECT 1 FROM harvest_credentials c
+                         WHERE c.org_id = horae_jobs.org_id
+                           AND (horae_jobs.error_kind = 'reconnect_required'
+                                OR horae_jobs.error_kind LIKE '%forbidden')
+                           AND (c.connected_at > horae_jobs.finished_at
+                                OR (c.checked_at > horae_jobs.finished_at
+                                    AND (horae_jobs.error_kind = 'reconnect_required'
+                                         OR c.harvest_role = 'administrator')))) AS "refusal_over!",
                   created_at as "created_at!: chrono::DateTime<chrono::Utc>",
                   finished_at as "finished_at: chrono::DateTime<chrono::Utc>",
                   payload, account_generation,
@@ -617,6 +627,7 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
             report: r.report,
             last_error: r.last_error,
             error_kind: error_kind(r.error_kind.as_deref()),
+            refusal_over: r.refusal_over,
             created_at: r.created_at,
             finished_at: r.finished_at,
         }
@@ -645,6 +656,16 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
                   COALESCE(checkpoint->'report', report) AS report, last_error,
                   -- A cancelled job reports no cause, however it was cancelled.
                   CASE WHEN status = 'cancelled' THEN NULL ELSE error_kind END AS error_kind,
+                  -- A new connection answers any refusal; one Harvest accepts,
+                  -- a refused token, and an administrator's, missing rights.
+                  EXISTS(SELECT 1 FROM harvest_credentials c
+                         WHERE c.org_id = horae_jobs.org_id
+                           AND (horae_jobs.error_kind = 'reconnect_required'
+                                OR horae_jobs.error_kind LIKE '%forbidden')
+                           AND (c.connected_at > horae_jobs.finished_at
+                                OR (c.checked_at > horae_jobs.finished_at
+                                    AND (horae_jobs.error_kind = 'reconnect_required'
+                                         OR c.harvest_role = 'administrator')))) AS "refusal_over!",
                   created_at as "created_at!: chrono::DateTime<chrono::Utc>",
                   finished_at as "finished_at: chrono::DateTime<chrono::Utc>",
                   payload, account_generation,
@@ -719,6 +740,7 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
                 report: r.report,
                 last_error: r.last_error,
                 error_kind: error_kind(r.error_kind.as_deref()),
+                refusal_over: r.refusal_over,
                 created_at: r.created_at,
                 finished_at: r.finished_at,
             }

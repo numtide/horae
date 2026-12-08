@@ -164,6 +164,7 @@ fn job(status: &str) -> JobStatus {
         commit_availability: Default::default(),
         committed_as: None,
         error_kind: None,
+        refusal_over: false,
         sync: None,
     }
 }

@@ -231,7 +231,6 @@ mod tests {
             "refresh",
             None,
             None,
-            None,
             version,
         )
         .await

@@ -437,7 +437,8 @@ impl Next {
             };
         };
         let retryable = job.can_retry() && job.retry_availability == RetryAvailability::Available;
-        let refusal = match job.error_kind.filter(|_| job.status == "failed") {
+        let refused = job.status == "failed" && !job.refusal_over;
+        let refusal = match job.error_kind.filter(|_| refused) {
             Some(JobErrorKind::ReconnectRequired) => Some(false),
             Some(
                 JobErrorKind::Forbidden

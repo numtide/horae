@@ -21,14 +21,7 @@ async fn connected(pool: &PgPool) -> crate::testing::SeedIds {
 }
 
 async fn connect(pool: &PgPool, ids: &crate::testing::SeedIds, identity: Option<&HarvestIdentity>) {
-    let status = account_switch::status(pool, ids.org_id, true)
-        .await
-        .unwrap();
-    let version = account_switch::Version {
-        account_generation: status.account_generation,
-        connection_revision: status.connection_revision,
-    };
-    credentials::store_for_attempt(
+    credentials::store(
         pool,
         ids.org_id,
         ids.user_id,
@@ -38,11 +31,168 @@ async fn connect(pool: &PgPool, ids: &crate::testing::SeedIds, identity: Option<
         "refresh",
         None,
         None,
-        identity,
-        version,
     )
     .await
     .unwrap();
+    if let Some(identity) = identity {
+        credentials::save_identity(pool, ids.org_id, identity, None)
+            .await
+            .unwrap();
+    }
+}
+
+/// The end of the OAuth callback, with Harvest's data API at `base`.
+async fn callback(
+    pool: PgPool,
+    ids: &crate::testing::SeedIds,
+    base: url::Url,
+) -> anyhow::Result<()> {
+    let status = account_switch::status(&pool, ids.org_id, true).await?;
+    let attempt = OAuthAttempt {
+        nonce: "nonce".into(),
+        user_id: ids.user_id,
+        org_id: ids.org_id,
+        version: account_switch::Version {
+            account_generation: status.account_generation,
+            connection_revision: status.connection_revision,
+        },
+    };
+    let tokens = oauth::Tokens {
+        access_token: "access".into(),
+        refresh_token: "refresh".into(),
+        expires_at: None,
+        scope: None,
+    };
+    let cfg = HarvestConfig::for_tests(KEY);
+    let http = ApiHttp::local(base);
+    keep_connection(&pool, &cfg, &attempt, tokens, "900001".into(), http).await
+}
+
+async fn is_connected(pool: &PgPool, org_id: Uuid) -> bool {
+    account_switch::status(pool, org_id, true)
+        .await
+        .unwrap()
+        .connected
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_callback_connects_and_keeps_who_did(pool: PgPool) {
+    let ids = seed(&pool, BuiltInProfile::Administrator).await;
+    let me = Response::json(serde_json::json!({
+        "id": 1, "first_name": "Ana", "last_name": "Sanz", "access_roles": ["manager"],
+    }));
+    let server = Server::start_with_me(me, |url| panic!("read {url}"));
+    callback(pool.clone(), &ids, server.base.clone())
+        .await
+        .unwrap();
+    let found = stored(&pool, ids.org_id).await.unwrap();
+    assert_eq!(found.user, "Ana Sanz");
+    assert_eq!(found.role, Some(HarvestRole::Manager));
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_callback_connects_when_harvest_will_not_say_who_did(pool: PgPool) {
+    let ids = seed(&pool, BuiltInProfile::Administrator).await;
+    let failed = Response {
+        status: 500,
+        headers: vec![],
+        body: vec![],
+    };
+    let server = Server::start_with_me(failed, |url| panic!("read {url}"));
+    callback(pool.clone(), &ids, server.base.clone())
+        .await
+        .unwrap();
+    assert!(is_connected(&pool, ids.org_id).await);
+    assert_eq!(stored(&pool, ids.org_id).await, None);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn giving_up_on_a_slow_callback_keeps_the_connection(pool: PgPool) {
+    let ids = seed(&pool, BuiltInProfile::Administrator).await;
+    // Takes connections and never answers them.
+    let silent = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}/v2/", silent.local_addr().unwrap());
+    let request = callback(pool.clone(), &ids, base.parse().unwrap());
+    let gave_up = tokio::time::timeout(std::time::Duration::from_secs(2), request).await;
+    assert!(gave_up.is_err(), "the read was not slow");
+    assert!(is_connected(&pool, ids.org_id).await);
+    // Nothing is locked meanwhile.
+    release_import(lock_import(&pool, ids.org_id).await.unwrap())
+        .await
+        .unwrap();
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_late_answer_is_not_kept_for_a_newer_connection(pool: PgPool) {
+    let ids = connected(&pool).await;
+    let revision = account_switch::status(&pool, ids.org_id, true)
+        .await
+        .unwrap()
+        .connection_revision;
+    connect(&pool, &ids, None).await;
+    for (revision, expected) in [(revision, None), (revision + 1, Some(manager()))] {
+        credentials::save_identity(&pool, ids.org_id, &manager(), Some(revision))
+            .await
+            .unwrap();
+        assert_eq!(stored(&pool, ids.org_id).await, expected);
+    }
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_refused_run_stops_asking_to_reconnect_once_harvest_accepts(pool: PgPool) {
+    let ids = connected(&pool).await;
+    let org_id = ids.org_id;
+    let payload = crate::jobs::JobPayload::HarvestApi {
+        mode: ImportMode::DryRun,
+        sync: SyncScope::Full,
+    };
+    let policy = crate::config::JobPolicy::default();
+    let id = crate::jobs::enqueue(&pool, org_id, &payload, "refused", policy)
+        .await
+        .unwrap();
+    let fail = async |kind: &str| {
+        sqlx::query!(
+            "UPDATE horae_jobs SET status = 'failed', error_kind = $2, finished_at = now()
+              WHERE id = $1",
+            id,
+            kind,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    };
+    let over = async || {
+        let job = crate::jobs::status(&pool, org_id, id)
+            .await
+            .unwrap()
+            .unwrap();
+        let listed = crate::jobs::list(&pool, org_id, 1, None).await.unwrap();
+        assert_eq!(listed[0].refusal_over, job.refusal_over);
+        job.refusal_over
+    };
+    let administrator = HarvestIdentity {
+        role: Some(HarvestRole::Administrator),
+        ..manager()
+    };
+    // A manager Harvest accepts still lacks the rights an administrator has.
+    for (kind, accepted, expected) in [
+        ("reconnect_required", manager(), true),
+        ("users_forbidden", manager(), false),
+        ("forbidden", administrator.clone(), true),
+        ("unavailable", administrator, false),
+    ] {
+        fail(kind).await;
+        assert!(!over().await, "{kind}");
+        credentials::save_identity(&pool, org_id, &accepted, None)
+            .await
+            .unwrap();
+        assert_eq!(over().await, expected, "{kind}");
+    }
+    // Anyone who reconnects may have them.
+    fail("users_forbidden").await;
+    assert!(!over().await);
+    connect(&pool, &ids, None).await;
+    assert!(over().await);
 }
 
 async fn stored(pool: &PgPool, org_id: Uuid) -> Option<HarvestIdentity> {

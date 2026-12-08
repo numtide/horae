@@ -133,7 +133,6 @@ pub async fn store_for_attempt(
     refresh_token: &str,
     token_expires_at: Option<DateTime<Utc>>,
     scope: Option<&str>,
-    identity: Option<&HarvestIdentity>,
     expected: super::account_switch::Version,
 ) -> anyhow::Result<()> {
     let access_enc = encrypt(key_hex, access_token)?;
@@ -176,16 +175,19 @@ pub async fn store_for_attempt(
         let saved = sqlx::query!(
             r#"INSERT INTO harvest_credentials
              (id, org_id, harvest_account_id, access_token_enc, refresh_token_enc,
-              token_expires_at, scope, harvest_user, harvest_role, harvest_company)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+              token_expires_at, scope, connected_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, now())
            ON CONFLICT (org_id) DO UPDATE SET
              access_token_enc   = EXCLUDED.access_token_enc,
              refresh_token_enc  = EXCLUDED.refresh_token_enc,
              token_expires_at   = EXCLUDED.token_expires_at,
              scope              = EXCLUDED.scope,
-             harvest_user       = EXCLUDED.harvest_user,
-             harvest_role       = EXCLUDED.harvest_role,
-             harvest_company    = EXCLUDED.harvest_company
+             connected_at       = EXCLUDED.connected_at,
+             -- Someone else may have connected.
+             harvest_user       = NULL,
+             harvest_role       = NULL,
+             harvest_company    = NULL,
+             checked_at         = NULL
            WHERE harvest_credentials.harvest_account_id = EXCLUDED.harvest_account_id"#,
             id,
             org_id,
@@ -194,9 +196,6 @@ pub async fn store_for_attempt(
             refresh_enc,
             token_expires_at as Option<chrono::DateTime<chrono::Utc>>,
             scope,
-            identity.map(|identity| identity.user.as_str()),
-            identity.and_then(|identity| identity.role).map(HarvestRole::as_str),
-            identity.and_then(|identity| identity.company.as_deref()),
         )
         .execute(&mut *tx)
         .await?;
@@ -238,7 +237,6 @@ pub async fn store(
         refresh_token,
         token_expires_at,
         scope,
-        None,
         super::account_switch::Version {
             account_generation: status.account_generation,
             connection_revision: status.connection_revision,
@@ -247,20 +245,26 @@ pub async fn store(
     .await
 }
 
-/// Keep who Harvest says the connection acts as.
+/// Keep who Harvest says the connection acts as. With a `revision`, only while
+/// the connection is still that one.
 pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     org_id: Uuid,
     identity: &HarvestIdentity,
+    revision: Option<i64>,
 ) -> sqlx::Result<()> {
     sqlx::query!(
         "UPDATE harvest_credentials
-            SET harvest_user = $2, harvest_role = $3, harvest_company = $4
-          WHERE org_id = $1",
+            SET harvest_user = $2, harvest_role = $3, harvest_company = $4, checked_at = now()
+          WHERE org_id = $1
+            AND ($5::bigint IS NULL OR EXISTS (
+                SELECT 1 FROM harvest_connection_generations g
+                 WHERE g.org_id = $1 AND g.connection_revision = $5))",
         org_id,
         identity.user,
         identity.role.map(HarvestRole::as_str),
         identity.company,
+        revision,
     )
     .execute(exec)
     .await?;

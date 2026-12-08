@@ -404,6 +404,7 @@ fn job(id: u128, status: &str) -> models::JobStatus {
         commit_availability: models::CommitAvailability::UnavailableState,
         committed_as: None,
         error_kind: None,
+        refusal_over: false,
         sync: None,
     }
 }
@@ -1486,6 +1487,34 @@ async fn a_run_stopped_on_a_401_can_be_continued_after_reconnecting() {
     let _accepted = probe.action();
     ui.click("retry-run");
     assert_eq!(&*probe.retries.borrow(), &[Uuid::from_u128(1)]);
+}
+
+#[tokio::test]
+async fn a_refusal_that_is_over_leaves_the_run_to_continue() {
+    for kind in [
+        models::JobErrorKind::ReconnectRequired,
+        models::JobErrorKind::Forbidden,
+    ] {
+        let mut run = api(job(1, "failed"));
+        run.error_kind = Some(kind);
+        run.refusal_over = true;
+        let (_probe, ui) = api_page(run.clone());
+        let html = ui.html();
+        assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+        assert!(!html.contains("Access refused"), "{html}");
+        assert!(
+            opening_tag(&html, "data-testid=\"retry-run\"").contains("btn-primary"),
+            "{html}"
+        );
+        assert!(html.contains("data-testid=\"refusal-over\""), "{html}");
+
+        let html = open_run(&Probe::default(), run).html();
+        assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+        assert!(
+            opening_tag(&html, "data-testid=\"retry-run\"").contains("btn-primary"),
+            "{html}"
+        );
+    }
 }
 
 #[tokio::test]
