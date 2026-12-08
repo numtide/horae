@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE users SET email = $2, name = $3\n          WHERE id = (SELECT horae_id FROM harvest_import_map\n                       WHERE org_id = $1 AND harvest_entity_type = 'person'\n                         AND harvest_import_id = 4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cd550aaa9ab92df3a0617070f423ec7b567c704427a0661a5aaa70161151dc6c"
+}

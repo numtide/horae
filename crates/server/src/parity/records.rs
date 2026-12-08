@@ -195,11 +195,6 @@ async fn people(
         ];
         let mut fields = vec![
             ("name", user.full_name(), row.name.trim().to_owned()),
-            (
-                "email",
-                trimmed(user.email.as_deref()).to_lowercase(),
-                row.email.trim().to_lowercase(),
-            ),
             ("active", user.is_active.to_string(), row.active.to_string()),
         ];
         let mut not_imported = Vec::new();
@@ -215,7 +210,31 @@ async fn people(
                 let changes_amount = field.field == "default_hourly_rate";
                 (field, changes_amount)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Once the account exists its email is Horae's, the one the person
+        // signs in with (D-028): a finding of its own, so that it neither
+        // hides nor joins a difference in the other fields.
+        let email = diff_fields([(
+            "email",
+            trimmed(user.email.as_deref()).to_lowercase(),
+            row.email.trim().to_lowercase(),
+        )]);
+        if !email.is_empty() {
+            out.add(
+                Layer::Records,
+                "person",
+                ids.clone(),
+                Outcome::Different(email),
+                Facts {
+                    sign_in_email: true,
+                    ..Facts::default()
+                },
+            );
+            // Already counted: not an equal pair too.
+            if fields.is_empty() && not_imported.is_empty() {
+                continue;
+            }
+        }
         out.add_record(
             "person",
             ids,

@@ -287,7 +287,7 @@ made a token, approved or acted. A replay treats them as active.
 | `aggregate_key` | jsonb, null | Names the aggregate and nothing it measures. Totals: `{"month": "2026-10", "client": 123, "currency": "EUR"}`. Task and user assignments: `{"project": …, "task" or "person": …}`. A per-field `not_imported` finding: `{"field": …}`; a `created_in_horae` count: `{"source": "horae"}` |
 | `bound` | jsonb, null | A differing aggregate's sums from its Harvest entries, the rounding rule's inputs: `entries`, `billable_entries`, `expected_minutes`, `expected_billable_minutes`, `expected_amount`, `fixed_fee_entries`, `negative_hours_entries`. Outside the fingerprint. Added by `0026_harvest_parity_bounds.sql`, with the `created_in_horae` rule |
 | `class` | text | `missing_in_horae`, `extra_in_horae`, `different`, `known` |
-| `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale`, `created_in_horae` |
+| `rule` | text, null | For `known`: `rounding`, `unsupported`, `not_imported`, `deletion_pending`, `in_flight`, `stale`, `created_in_horae`, `sign_in_email` (added by `0034_harvest_parity_sign_in_email.sql`) |
 | `fields` | jsonb | `[{"field": "minutes", "harvest": "90", "horae": "75"}]`, values as exact text |
 | `fingerprint` | bytea | SHA-256 of layer, entity, ids or key and class (not the differing fields or their values); a not-compared finding uses the class it would have had; for `operations`, the replays' pattern |
 | `confirmed` | boolean | The fingerprint was in the latest earlier completed run that compared the finding's scope (its month or week for totals, else the previous run); an `operations` finding from its first run unless `known` |
