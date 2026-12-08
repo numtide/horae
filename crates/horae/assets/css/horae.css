@@ -2252,7 +2252,7 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 .himp-bar::-webkit-progress-value { background: var(--color-primary); border-radius: var(--radius-full); }
 .himp-bar::-moz-progress-bar { background: var(--color-primary); border-radius: var(--radius-full); }
 .himp-bar:indeterminate {
-  background: linear-gradient(90deg, transparent 0 35%, var(--color-primary) 35% 65%, transparent 65%) var(--color-bg-tertiary);
+  background: linear-gradient(90deg, transparent 35%, var(--color-primary) 50%, transparent 65%) var(--color-bg-tertiary);
   background-size: 200% 100%; animation: himp-slide 1.4s linear infinite;
 }
 .himp-bar:indeterminate::-webkit-progress-bar { background: transparent; }

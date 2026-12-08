@@ -244,9 +244,41 @@ fn a_clean_nightly_check_says_the_months_are_missing() {
     let (probe, mut ui) = open(overview(vec![run(7, "succeeded", 0, 0)]), Some(nothing()));
     has(
         &ui.html(),
-        &["Not ready for the mirror", "All months to check"],
+        &[
+            "Not ready for the mirror",
+            "All months to check",
+            "Check all months",
+        ],
     );
-    ui.click("parity-run-all");
+    ui.click("parity-run");
+    assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::All]);
+}
+
+#[test]
+fn once_ready_the_main_action_is_the_nightly_check() {
+    let mut ready = overview(vec![run(7, "succeeded", 0, 0)]);
+    ready.mirror_ready = true;
+    let (probe, mut ui) = open(ready, Some(nothing()));
+    has(&ui.html(), &["Run check"]);
+    ui.click("parity-run");
+    assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::Nightly]);
+}
+
+/// Only another check of every month can make it ready.
+#[test]
+fn after_every_month_is_checked_with_differences_they_are_all_checked_again() {
+    let mut whole = run(7, "succeeded", 12, 0);
+    whole.months_mode = ParityMonths::All;
+    let (probe, mut ui) = open(overview(vec![whole]), Some(differences()));
+    has(&ui.html(), &["Not ready for the mirror"]);
+    ui.click("parity-run");
+    assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::All]);
+}
+
+#[test]
+fn the_first_check_is_one_of_every_month() {
+    let (probe, mut ui) = open(overview(Vec::new()), None);
+    ui.click("parity-run");
     assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::All]);
 }
 
@@ -336,38 +368,98 @@ fn a_first_read_that_fails_can_be_tried_again() {
     has(&ui.html(), &["No check yet"]);
 }
 
-#[test]
-fn a_running_check_shows_its_progress() {
-    let mut running = run(7, "running", 0, 0);
-    running.reports_read = 41;
-    running.reports_total = Some(75);
-    let mut checking = overview(vec![running, run(6, "succeeded", 12, 0)]);
-    checking.checking = true;
-    let probe = Probe::default();
-    *probe.parity.borrow_mut() = Some(checking);
-    *probe.differences.borrow_mut() = Some(differences());
+/// The page while a check is queued or running.
+fn checking(runs: Vec<ParityRunSummary>) -> String {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_time()
         .build()
         .unwrap();
     let _guard = runtime.enter();
-    let ui = Ui::at(&probe, PAGE);
+    let mut overview = overview(runs);
+    overview.checking = true;
+    open(overview, Some(differences())).1.html()
+}
+
+fn running(read: i32, total: Option<i32>) -> ParityRunSummary {
+    ParityRunSummary {
+        reports_read: read,
+        reports_total: total,
+        ..run(7, "running", 0, 0)
+    }
+}
+
+/// The opening tag that holds `mark`.
+fn tag<'a>(html: &'a str, mark: &str) -> &'a str {
+    let at = html.find(mark).unwrap_or_else(|| panic!("{mark}: {html}"));
+    let start = html[..at].rfind('<').unwrap();
+    &html[start..at + html[at..].find('>').unwrap()]
+}
+
+#[test]
+fn a_running_check_shows_its_progress_over_the_previous_one() {
+    let html = checking(vec![running(41, Some(75)), run(6, "succeeded", 12, 0)]);
     has(
-        &ui.html(),
-        &["Checking", "41 / 75 reports", "Entry hours differ"],
+        &html,
+        &[
+            "Reading Harvest reports",
+            "41 / 75",
+            "Started",
+            "Previous check · 06 Dec 2026, 02:30",
+            "Entry hours differ",
+        ],
+    );
+    let bar = tag(&html, "himp-bar");
+    has(bar, &["max=\"75\"", "value=\"41\""]);
+}
+
+#[test]
+fn a_first_check_shows_what_it_does_and_not_a_page_that_loads() {
+    let html = checking(vec![running(0, None)]);
+    has(
+        &html,
+        &["Reading Harvest records", "Started", "parity-checks"],
+    );
+    for text in ["Loading parity", "skeleton", "Previous check"] {
+        assert!(!html.contains(text), "{text}: {html}");
+    }
+    has(&checking(Vec::new()), &["Waiting to start"]);
+    has(&checking(vec![running(75, Some(75))]), &["Comparing"]);
+}
+
+#[test]
+fn a_stage_without_a_total_has_no_percentage() {
+    for runs in [
+        Vec::new(),
+        vec![running(0, None)],
+        vec![running(75, Some(75))],
+    ] {
+        let html = checking(runs);
+        let bar = tag(&html, "himp-bar");
+        assert!(!bar.contains("value="), "{bar}");
+    }
+}
+
+#[test]
+fn no_check_starts_while_one_runs() {
+    let html = checking(vec![running(0, None)]);
+    has(&html, &["Checking…"]);
+    has(tag(&html, "data-testid=\"parity-run\""), &["disabled"]);
+    has(
+        tag(&html, "id=\"parity-run-nightly\""),
+        &["aria-disabled=\"true\""],
     );
 }
 
 #[test]
 fn without_a_check_or_an_import_the_page_says_so() {
     let (_, ui) = open(overview(Vec::new()), None);
-    has(&ui.html(), &["No check yet", "Run check"]);
+    has(&ui.html(), &["No check yet", "Check all months"]);
     let mut blocked = overview(Vec::new());
     blocked.ready = false;
     let (_, ui) = open(blocked, None);
     let html = ui.html();
     has(&html, &["Not available", "Import from Harvest first"]);
-    assert!(!html.contains("Run check"), "{html}");
+    assert!(!html.contains("parity-run"), "{html}");
 }
 
 /// Findings go before their run does.

@@ -36,7 +36,7 @@ pub(super) use summary::ParitySummary;
 #[cfg(test)]
 #[allow(unused_imports)]
 pub(crate) use text::link_path;
-use text::{Verdict, download_href};
+use text::{Stage, Verdict, download_href};
 
 const TITLE_ID: &str = "parity-title";
 
@@ -258,20 +258,39 @@ fn Loaded(
     // A clean check that is not enough: it did not cover every month.
     let nothing_left = matches!(verdict, Verdict::NotReady)
         && text::shown_run(&overview, None).is_some_and(text::clean);
-    let run_nightly = use_callback(move |_| on_run.call(ParityMonths::Nightly));
+    // The menu offers the check the main action does not run.
+    let months = text::months_to_run(&overview);
+    let (other, other_id) = match months {
+        ParityMonths::All => (ParityMonths::Nightly, "parity-run-nightly"),
+        ParityMonths::Nightly => (ParityMonths::All, "parity-run-all"),
+    };
+    let run_label = |months| match months {
+        ParityMonths::All => tr.harvest_parity_run_all(),
+        ParityMonths::Nightly => tr.harvest_parity_run(),
+    };
+    let label = if starting {
+        tr.harvest_parity_starting()
+    } else if checking {
+        tr.harvest_parity_checking()
+    } else {
+        run_label(months)
+    };
+    let running = overview
+        .runs
+        .first()
+        .filter(|run| checking && run.status == "running");
+    let run_main = use_callback(move |_| on_run.call(months));
     // A failed check is tried again whole: over the months it was to compare.
     let failed_months = failed.map(|run| run.months_mode).unwrap_or_default();
     let run_again = use_callback(move |_| on_run.call(failed_months));
-    let run_all = use_callback(move |_| on_run.call(ParityMonths::All));
+    let run_other = use_callback(move |_| on_run.call(other));
     let toggle_nightly = use_callback(move |_| on_schedule.call(!nightly_on));
     let disabled = busy || checking;
     let actions = overview.ready.then(|| {
         rsx! {
-            Button { label: if starting { tr.harvest_parity_starting() } else { tr.harvest_parity_run() },
-                disabled, onclick: run_nightly, "data-testid": "parity-run",
-            }
+            Button { label, disabled, onclick: run_main, "data-testid": "parity-run" }
             Menu { id: "parity-actions", label: tr.action_menu(), align_right: true, trigger_class: "text-sm py-3 px-5", busy,
-                MenuItem { id: "parity-run-all", disabled, onclick: run_all, {tr.harvest_parity_run_all()} }
+                MenuItem { id: other_id, disabled, onclick: run_other, {run_label(other)} }
                 MenuItem { id: "parity-nightly", disabled: busy, onclick: toggle_nightly,
                     span { class: "flex items-center justify-between gap-4 w-full",
                         {tr.harvest_parity_nightly()}
@@ -300,7 +319,10 @@ fn Loaded(
             actions,
         }
         if checking {
-            Progress { run: overview.runs.first().filter(|run| run.status == "running").cloned() }
+            Progress { stage: Stage::of(running) }
+            if let Some(running) = running {
+                RunningFacts { run: running.clone() }
+            }
         }
         if stale {
             div { class: "alert alert-warning mb-6", role: "status", "data-testid": "parity-stale", {tr.harvest_parity_stale()} }
@@ -319,7 +341,7 @@ fn Loaded(
             }
         }
         match &run {
-            None if checking => rsx! { Skeleton { label: tr.harvest_parity_loading() } },
+            None if checking => rsx! {},
             // Only checks that failed: the error and the list say it.
             None if !overview.runs.is_empty() => rsx! {},
             None if overview.ready => rsx! {
@@ -333,7 +355,13 @@ fn Loaded(
                 }
             },
             Some(run) => rsx! {
-                Facts { run: run.clone(), failed_at: failed.map(|run| run.started_at) }
+                if checking {
+                    p { class: "text-sm text-secondary mt-0 mb-2",
+                        {tr.harvest_parity_previous(local_time(run.started_at).format(text::WHEN).to_string())}
+                    }
+                } else {
+                    Facts { run: run.clone(), failed_at: failed.map(|run| run.started_at) }
+                }
                 Metrics { run: run.clone(), runs: overview.runs.clone(), found: found.as_ref().and_then(|found| found.as_ref().ok()).filter(|found| !text::gone(run, found)).cloned() }
                 for id in [run.id] {
                     Differences { key: "{id}", run: run.clone(), found: found.clone().map(|found| found.map(|found| found.groups)), busy: checking, on_retry }
@@ -352,19 +380,37 @@ fn Loaded(
     }
 }
 
-/// How far the running check has got.
+/// What the running check is doing, and how far it has got when it can tell.
 #[component]
-fn Progress(run: Option<ParityRunSummary>) -> Element {
+fn Progress(stage: Stage) -> Element {
     let tr = use_tr();
-    let counted = run.and_then(|run| Some((run.reports_read, run.reports_total?)));
     rsx! {
-        div { class: "flex items-center gap-4 mb-6", "data-testid": "parity-progress",
-            match counted {
-                Some((read, total)) => rsx! {
-                    progress { class: "himp-bar flex-1", max: "{total}", value: "{read}", aria_label: tr.harvest_parity_progress_label() }
-                    span { class: "text-sm text-mono text-secondary whitespace-nowrap", {tr.harvest_parity_progress(read, total)} }
-                },
-                None => rsx! { progress { class: "himp-bar flex-1", aria_label: tr.harvest_parity_progress_label() } },
+        div { class: "mb-4", "data-testid": "parity-progress",
+            div { class: "flex items-center justify-between gap-4 mb-2 text-sm",
+                span { id: "parity-stage", {tr.harvest_parity_stage(stage.key())} }
+                if let Stage::Reports { read, total } = stage {
+                    span { class: "text-mono text-secondary whitespace-nowrap", {tr.harvest_parity_progress(read, total)} }
+                }
+            }
+            if let Stage::Reports { read, total } = stage {
+                progress { class: "himp-bar", max: "{total}", value: "{read}", aria_labelledby: "parity-stage" }
+            } else {
+                progress { class: "himp-bar", aria_labelledby: "parity-stage" }
+            }
+        }
+    }
+}
+
+/// When the running check started and the data it compares.
+#[component]
+fn RunningFacts(run: ParityRunSummary) -> Element {
+    let tr = use_tr();
+    let when = |at| local_time(at).format(text::WHEN).to_string();
+    rsx! {
+        dl { class: "flex flex-wrap gap-4 text-sm mt-0 mb-6", aria_label: tr.harvest_parity_facts_label(),
+            Fact { label: tr.harvest_parity_started(), value: when(run.started_at) }
+            if let Some(at) = run.snapshot_at {
+                Fact { label: tr.harvest_parity_snapshot(), value: when(at) }
             }
         }
     }
