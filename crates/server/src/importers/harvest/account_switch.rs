@@ -234,6 +234,7 @@ mod tests {
             version,
         )
         .await
+        .map(drop)
     }
 
     fn payload() -> JobPayload {

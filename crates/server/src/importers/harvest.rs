@@ -799,7 +799,7 @@ async fn keep_connection(
     mut http: api_source::http::ApiHttp,
 ) -> anyhow::Result<()> {
     let org_id = attempt.org_id;
-    credentials::store_for_attempt(
+    let connected_at = credentials::store_for_attempt(
         pool,
         org_id,
         attempt.user_id,
@@ -812,8 +812,6 @@ async fn keep_connection(
         attempt.version,
     )
     .await?;
-    // Storing a connection moves its revision by one.
-    let revision = attempt.version.connection_revision + 1;
     let pool = pool.clone();
     // A task of its own: an answer too late for this request is still kept.
     let identity = tokio::spawn(async move {
@@ -822,7 +820,7 @@ async fn keep_connection(
                 read_identity(&mut http, &tokens.access_token, &account_id)
             })
             .await??;
-            credentials::save_identity(&pool, org_id, &identity, Some(revision)).await?;
+            credentials::save_identity(&pool, org_id, &identity, Some(connected_at)).await?;
             anyhow::Ok(())
         };
         if let Err(error) = saved.await {
