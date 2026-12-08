@@ -4,6 +4,7 @@
 use dioxus::prelude::ServerFnError;
 use horae_core::money::{format_cents, parse_cents};
 
+use crate::components::screen_state::{is_refusal, is_signed_out};
 use crate::i18n::Tr;
 use crate::models::harvest_parity::{
     ParityAmount, ParityCause, ParityDifferences, ParityExplained, ParityField, ParityGroup,
@@ -141,15 +142,7 @@ pub(super) fn nightly_time(overview: &ParityOverview) -> &str {
 
 /// Whether the server refused a read, as against failing to answer it.
 pub(super) fn refused(error: &ServerFnError) -> bool {
-    const UNAUTHORIZED: u16 = 401;
-    crate::components::screen_state::is_refusal(error)
-        || matches!(
-            error,
-            ServerFnError::ServerError {
-                code: UNAUTHORIZED,
-                ..
-            }
-        )
+    is_refusal(error) || is_signed_out(error)
 }
 
 /// Whether a run's findings have been deleted: they go before it does.
