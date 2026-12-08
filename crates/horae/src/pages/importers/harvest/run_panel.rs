@@ -21,6 +21,9 @@ pub(super) fn RunPanel(
     /// and for starting a new preview.
     account: Option<String>,
     generation: Option<i64>,
+    /// Whether to offer starting another run: the server refuses one while the
+    /// mirror is on or paused.
+    can_start: bool,
     on_change: EventHandler<Option<Uuid>>,
     /// The Harvest page adds a per-entity count and a link to the run.
     #[props(default)]
@@ -198,15 +201,15 @@ pub(super) fn RunPanel(
                                     }
                                 },
                                 (None, availability) => rsx! {
-                                    p { class: "text-sm text-faint", "data-testid": "commit-unavailable", "{presentation::commit_reason(availability)}" }
+                                    p { class: "text-sm text-faint", "data-testid": "commit-unavailable", "{presentation::commit_reason(tr, availability)}" }
                                 },
                             }
-                            if api {
+                            if can_start && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "new-preview".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::DryRun, SyncScope::Full)),
                                     "Preview again"
                                 }
-                            } else {
+                            } else if can_start {
                                 Link { to: Route::HarvestCsv {}, class: "btn btn-secondary", "Choose another file" }
                             }
                             if summary {
@@ -246,7 +249,7 @@ pub(super) fn RunPanel(
                             if report.as_ref().is_some_and(|report| report.summary.people.created > 0) {
                                 Link { to: Route::People {}, class: "btn btn-secondary", "Review new people" }
                             }
-                            if api {
+                            if can_start && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "resync".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::Commit, SyncScope::Incremental)),
                                     "Sync changes"
@@ -267,9 +270,9 @@ pub(super) fn RunPanel(
                                 }
                                 if !preview { span { class: "text-sm text-secondary", "Records already written aren't duplicated." } }
                             } else {
-                                p { class: "text-sm text-faint", "{presentation::retry_reason(job.retry_availability)}" }
+                                p { class: "text-sm text-faint", "{presentation::retry_reason(tr, job.retry_availability)}" }
                             }
-                            if preview && api {
+                            if can_start && preview && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "new-preview".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::DryRun, SyncScope::Full)),
                                     "Start a new preview"
@@ -344,9 +347,9 @@ pub(super) fn RunPanel(
                                     }
                                 }
                             } else {
-                                p { class: "text-sm text-faint", "{presentation::retry_reason(job.retry_availability)}" }
+                                p { class: "text-sm text-faint", "{presentation::retry_reason(tr, job.retry_availability)}" }
                             }
-                            if preview && api {
+                            if can_start && preview && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "new-preview".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::DryRun, SyncScope::Full)),
                                     "Start a new preview"

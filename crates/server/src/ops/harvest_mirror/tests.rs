@@ -19,10 +19,20 @@ struct Org {
 
 async fn connected(pool: &PgPool) -> Org {
     let ids = crate::testing::seed(pool, BuiltInProfile::Administrator).await;
+    let org = Org {
+        id: ids.org_id,
+        admin: ids.user_id,
+    };
+    connect(pool, &org).await;
+    org
+}
+
+/// Connects Harvest, or connects it again.
+async fn connect(pool: &PgPool, org: &Org) {
     crate::importers::harvest::credentials::store(
         pool,
-        ids.org_id,
-        ids.user_id,
+        org.id,
+        org.admin,
         KEY,
         "mirror-account",
         "access",
@@ -32,10 +42,6 @@ async fn connected(pool: &PgPool) -> Org {
     )
     .await
     .unwrap();
-    Org {
-        id: ids.org_id,
-        admin: ids.user_id,
-    }
 }
 
 /// A full import of the connected account that finished.
@@ -344,6 +350,7 @@ async fn a_refused_connection_resumes_only_once_renewed(pool: PgPool) {
         "{refused:?}"
     );
     assert!(reconnect_required().await);
+    // A renewed token is not a new connection.
     sqlx::query!(
         "UPDATE harvest_credentials SET updated_at = now() + interval '1 second' WHERE org_id = $1",
         org.id
@@ -351,10 +358,94 @@ async fn a_refused_connection_resumes_only_once_renewed(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    assert!(reconnect_required().await);
+    // Nor is disconnecting.
+    crate::importers::harvest::credentials::disconnect(&pool, org.id, org.admin)
+        .await
+        .unwrap();
+    assert!(reconnect_required().await);
+
+    connect(&pool, &org).await;
     assert!(!reconnect_required().await);
+    // Changing the interval does not bring the refusal back.
+    let status = as_admin(&pool, &org, async |tx, actor| {
+        set_interval(tx, actor, 600).await
+    })
+    .await
+    .unwrap();
+    assert!(!status.reconnect_required);
     as_admin(&pool, &org, async |tx, actor| resume(tx, actor).await)
         .await
         .unwrap();
+
+    // A second refusal waits for a second reconnection.
+    mirror::pause_in(&mut conn, org.id, PauseReason::ConnectionRefused, None)
+        .await
+        .unwrap();
+    assert!(reconnect_required().await);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn runs_say_when_the_mirror_keeps_them_from_being_imported(pool: PgPool) {
+    use crate::models::{CommitAvailability, RetryAvailability};
+    let org = connected(&pool).await;
+    imported(&pool, &org).await;
+    let preview = JobPayload::HarvestApi {
+        mode: ImportMode::DryRun,
+        sync: SyncScope::Full,
+    };
+    let mut ids = Vec::new();
+    for (key, status) in [("stopped", "failed"), ("ready", "succeeded")] {
+        let id = jobs::enqueue_api(&pool, org.id, &preview, key, JobPolicy::default(), 0)
+            .await
+            .unwrap();
+        sqlx::query!(
+            "UPDATE horae_jobs SET status = $2, finished_at = now() WHERE id = $1",
+            id,
+            status
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    let availability = async || {
+        let listed = jobs::list(&pool, org.id, 10, None).await.unwrap();
+        let mut found = Vec::new();
+        for id in &ids {
+            let run = jobs::status(&pool, org.id, *id).await.unwrap().unwrap();
+            assert!(listed.contains(&run), "{run:?}");
+            found.push(run);
+        }
+        (found[0].retry_availability, found[1].commit_availability)
+    };
+    assert_eq!(
+        availability().await,
+        (RetryAvailability::Available, CommitAvailability::Available)
+    );
+    as_admin(&pool, &org, async |tx, actor| {
+        enable(tx, actor, true, 300).await
+    })
+    .await
+    .unwrap();
+    let mirrored = (RetryAvailability::Mirrored, CommitAvailability::Mirrored);
+    assert_eq!(availability().await, mirrored);
+    as_admin(&pool, &org, async |tx, actor| pause(tx, actor).await)
+        .await
+        .unwrap();
+    assert_eq!(availability().await, mirrored);
+
+    let mut tx = pool.begin().await.unwrap();
+    let error = jobs::commit_preview_in(&mut tx, org.id, ids[1], JobPolicy::default(), org.admin)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            error.downcast_ref(),
+            Some(account_switch::ChangeError::Mirrored)
+        ),
+        "{error}"
+    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

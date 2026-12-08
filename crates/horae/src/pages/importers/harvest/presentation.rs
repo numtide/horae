@@ -2,6 +2,8 @@
 
 use horae_core::importers::harvest::types::{EntityType, ImportMode, ImportReport};
 
+use crate::i18n::Tr;
+
 pub(super) fn source_label(kind: &str) -> &'static str {
     match kind {
         "harvest_api_import" => "Harvest API",
@@ -121,9 +123,10 @@ pub(super) fn progress(job: &crate::models::JobStatus, report: Option<&ImportRep
     }
 }
 
-pub(super) fn commit_reason(availability: crate::models::CommitAvailability) -> &'static str {
+pub(super) fn commit_reason(tr: Tr, availability: crate::models::CommitAvailability) -> String {
     use crate::models::CommitAvailability;
     match availability {
+        CommitAvailability::Mirrored => return tr.harvest_import_mirrored(),
         CommitAvailability::NewerImport => {
             "A newer import from this source replaced this preview. Start a new preview to commit."
         }
@@ -141,6 +144,7 @@ pub(super) fn commit_reason(availability: crate::models::CommitAvailability) -> 
         | CommitAvailability::NotPreview
         | CommitAvailability::Committed => "",
     }
+    .into()
 }
 
 pub(super) fn person_kind_label(
@@ -198,9 +202,10 @@ pub(super) fn person_fix(
     }
 }
 
-pub(super) fn retry_reason(availability: crate::models::RetryAvailability) -> &'static str {
+pub(super) fn retry_reason(tr: Tr, availability: crate::models::RetryAvailability) -> String {
     use crate::models::RetryAvailability;
     match availability {
+        RetryAvailability::Mirrored => return tr.harvest_import_mirrored(),
         RetryAvailability::PreviousAccount => {
             "This import belongs to a previous Harvest account. Its report remains available; start a new preview for the current account."
         }
@@ -215,6 +220,7 @@ pub(super) fn retry_reason(availability: crate::models::RetryAvailability) -> &'
         }
         RetryAvailability::Available => "",
     }
+    .into()
 }
 
 #[cfg(test)]

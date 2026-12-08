@@ -133,7 +133,9 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     };
     let (first, second) = step.progress();
     let csv_link = rsx! {
-        Link { to: Route::HarvestCsv {}, class: "text-sm", "data-testid": "use-csv", "Import a CSV export instead" }
+        if !mirrored {
+            Link { to: Route::HarvestCsv {}, class: "text-sm", "data-testid": "use-csv", "Import a CSV export instead" }
+        }
     };
 
     rsx! {
@@ -157,12 +159,12 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     }
                 }
                 match &step {
-                    Step::Loading => rsx! { Loading { label: "Checking connection… CSV import remains available." } },
+                    Step::Loading => rsx! { Loading { label: "Checking connection…" } },
                     // The detail is a transport message; the state says what to do instead.
                     Step::Unavailable(_) => rsx! {
                         ErrorState {
                             title: "Could not check Harvest connection",
-                            body: "The connection status did not load. CSV import remains available.",
+                            body: "The connection status did not load.",
                             retry_id: "recheck-connection",
                             onretry: recheck,
                             inset: true,
@@ -172,7 +174,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     Step::Setup => rsx! {
                         div { class: "flex flex-col gap-4",
                             h2 { class: "card-title m-0", "Set up the Harvest OAuth app" }
-                            p { class: "text-sm text-secondary", "Set up the Harvest OAuth app before connecting, or import a CSV export." }
+                            p { class: "text-sm text-secondary", "Set up the Harvest OAuth app before connecting." }
                             div { class: "flex gap-4 items-center flex-wrap",
                                 Link { to: Route::HarvestOAuth { focus: Default::default() }, class: "btn btn-primary", "data-testid": "setup-harvest-oauth", "Set up OAuth app" }
                                 {csv_link}
@@ -214,15 +216,17 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     },
                     Step::Run(job) => rsx! {
                         for job in [job.clone()] {
-                            RunPanel { key: "{job.id}", job, account: account.clone(), generation, on_change: run_changed, summary: true }
+                            RunPanel { key: "{job.id}", job, account: account.clone(), generation, can_start: !mirrored, on_change: run_changed, summary: true }
                         }
                     },
                     Step::Imported(last) => rsx! {
                         div { class: "flex flex-col gap-4",
                             h2 { class: "card-title m-0", "Harvest is imported" }
-                            p { class: "text-sm text-secondary",
-                                if let Some(job) = last { "{imported_line(job)} " }
-                                if !mirrored { "To bring in what changed in Harvest since then, sync. Edits you made in Horae are kept." }
+                            if last.is_some() || !mirrored {
+                                p { class: "text-sm text-secondary",
+                                    if let Some(job) = last { "{imported_line(job)} " }
+                                    if !mirrored { "To bring in what changed in Harvest since then, sync. Edits you made in Horae are kept." }
+                                }
                             }
                             div { class: "flex gap-4 items-center flex-wrap",
                                 if mirror_refused {

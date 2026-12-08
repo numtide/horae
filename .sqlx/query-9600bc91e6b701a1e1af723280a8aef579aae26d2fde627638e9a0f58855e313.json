@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_mirrors m SET state = 'paused', pause_reason = $2, updated_at = now(),\n                refused_revision = CASE WHEN $3 THEN COALESCE(\n                    (SELECT g.connection_revision FROM harvest_connection_generations g\n                      WHERE g.org_id = m.org_id), 0) END\n          WHERE m.org_id = $1 AND m.state = 'on'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9600bc91e6b701a1e1af723280a8aef579aae26d2fde627638e9a0f58855e313"
+}

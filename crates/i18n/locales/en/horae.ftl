@@ -848,6 +848,8 @@ harvest-drafts-unchecked = Drafts deleted in Harvest were not looked for: the Ha
 harvest-run-new-people = New { -people(case: "lower") } are members, active or deactivated as in Harvest; a CSV file adds them deactivated. Only active members can sign in: activate the others in { -people } if they should.
 harvest-errors-new-people-title = { -people } new to Horae, added as members
 harvest-errors-new-people-hint = Their time comes across under their name. They are active or deactivated as in Harvest, or deactivated from a CSV file, and only active members can sign in. Not an error; listed so you can check the emails.
+# Where an import would be offered, while the mirror is on or paused.
+harvest-import-mirrored = The Harvest mirror is on or paused, so nothing can be imported.
 harvest-history-ready = Ready to import
 harvest-history-imported = Imported
 harvest-history-replaced = Replaced

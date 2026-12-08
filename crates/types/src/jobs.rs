@@ -10,6 +10,8 @@ pub enum RetryAvailability {
     UnavailableState,
     PreviousAccount,
     MissingUpload,
+    /// Imports wait while the Harvest mirror is on or paused.
+    Mirrored,
     #[default]
     #[serde(other)]
     Unknown,
@@ -31,6 +33,8 @@ pub enum CommitAvailability {
     NewerImport,
     PreviousAccount,
     MissingUpload,
+    /// Imports wait while the Harvest mirror is on or paused.
+    Mirrored,
     #[default]
     #[serde(other)]
     Unknown,

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT m.state, m.pause_reason, m.interval_secs, m.authority_id, u.name AS authority_name,\n                  m.enabled_at AS \"enabled_at: DateTime<Utc>\",\n                  m.last_success_at AS \"last_success_at: DateTime<Utc>\", m.last_pass_job_id,\n                  c.synced_watermark AS \"watermarks?\", c.harvest_account_id AS \"account?\",\n                  COALESCE(m.pause_reason = 'connection_refused', false)\n                      AND NOT COALESCE(c.updated_at > m.updated_at, false) AS \"reconnect_required!\",\n                  s.next_due_at AS \"next_pass_at?: DateTime<Utc>\"\n             FROM harvest_mirrors m\n             JOIN users u ON u.id = m.authority_id\n             LEFT JOIN harvest_credentials c ON c.org_id = m.org_id\n             LEFT JOIN horae_job_schedules s\n               ON s.org_id = m.org_id AND s.name = $2 AND s.enabled\n            WHERE m.org_id = $1",
+  "query": "SELECT m.state, m.pause_reason, m.interval_secs, m.authority_id, u.name AS authority_name,\n                  m.enabled_at AS \"enabled_at: DateTime<Utc>\",\n                  m.last_success_at AS \"last_success_at: DateTime<Utc>\", m.last_pass_job_id,\n                  c.synced_watermark AS \"watermarks?\", c.harvest_account_id AS \"account?\",                  s.next_due_at AS \"next_pass_at?: DateTime<Utc>\"\n             FROM harvest_mirrors m\n             JOIN users u ON u.id = m.authority_id\n             LEFT JOIN harvest_credentials c ON c.org_id = m.org_id\n             LEFT JOIN horae_job_schedules s\n               ON s.org_id = m.org_id AND s.name = $2 AND s.enabled\n            WHERE m.org_id = $1",
   "describe": {
     "columns": [
       {
@@ -55,11 +55,6 @@
       },
       {
         "ordinal": 10,
-        "name": "reconnect_required!",
-        "type_info": "Bool"
-      },
-      {
-        "ordinal": 11,
         "name": "next_pass_at?: DateTime<Utc>",
         "type_info": "Timestamptz"
       }
@@ -81,9 +76,8 @@
       true,
       false,
       false,
-      null,
       true
     ]
   },
-  "hash": "aadc181731b3a63d51a717f1b1198f57acced2f19e225138ba48e4382102c3b4"
+  "hash": "53f96d4dcd7d66a83984a56baf03b89463e73ed1110d1bd475db72e1efb67a6b"
 }
