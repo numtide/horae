@@ -13,7 +13,7 @@ use super::parity::ParitySummary;
 use super::{Conn, go_to_harvest, import_kinds, pause, presentation, use_connection};
 use crate::components::card::Card;
 use crate::components::screen_state::{
-    EmptyState, ErrorState, LoadError, Skeleton, error_line, is_refusal,
+    EmptyState, ErrorState, LoadError, PageFailed, Skeleton, error_line, is_refusal, is_signed_out,
 };
 use crate::components::toast::use_toast;
 use crate::i18n::{Tr, use_tr};
@@ -53,7 +53,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 let current =
                     server_fns::list_harvest_import_jobs(None, Some(5), import_kinds()).await;
                 // One failed read says nothing of a run under way: keep it and ask again.
-                let keep = matches!(&current, Err(failure) if !is_refusal(failure))
+                let keep = matches!(&current, Err(failure) if !is_refusal(failure) && !is_signed_out(failure))
                     && matches!(&*history.peek(), Some(Ok(jobs)) if jobs.iter().any(JobStatus::is_active));
                 if *stale.peek() != keep {
                     stale.set(keep);
@@ -91,6 +91,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
         follow += 1;
     });
 
+    let signed_out = matches!(&*history.read(), Some(Err(failure)) if is_signed_out(failure));
     let conn = Conn::from_resource(&status);
     let generation = conn.ready().map(|s| s.account_generation);
     // One way to run every action: refuse a second click, keep the error here.
@@ -230,6 +231,11 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
         })
         .unwrap_or_default();
 
+    if signed_out {
+        return rsx! {
+            div { class: "himp-page min-w-0", PageFailed { ended: true } }
+        };
+    }
     rsx! {
         div { class: "himp-page min-w-0",
             ConnectionCard { connection: conn.clone(), refused, importing, csv: importable, on_check: check, on_changed: changed, actions }

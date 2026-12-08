@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_connection_generations SET connection_revision = connection_revision + 1\n          WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "09f073fc381666e9d51b3f8ec09e5583c8fbbc6f753432d36100c6ebbcbbfe4d"
+}

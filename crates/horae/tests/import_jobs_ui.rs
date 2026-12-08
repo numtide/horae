@@ -175,6 +175,8 @@ struct Probe {
     requests: Rc<RefCell<Vec<Uuid>>>,
     responses: Rc<RefCell<VecDeque<oneshot::Receiver<JobResponse>>>>,
     history_error: Rc<RefCell<Option<String>>>,
+    /// The session ended.
+    signed_out: Rc<std::cell::Cell<bool>>,
     history_cursors: Rc<RefCell<Vec<Option<Uuid>>>>,
     retries: Rc<RefCell<Vec<Uuid>>>,
     cancellations: Rc<RefCell<Vec<Uuid>>>,
@@ -1755,12 +1757,27 @@ async fn the_import_card_counts_each_type_while_it_runs() {
     assert_eq!(&*probe.cancellations.borrow(), &[Uuid::from_u128(1)]);
 }
 
+/// Let the next poll happen.
+async fn tick(ui: &mut Ui) {
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    ui.settle();
+}
+
+#[tokio::test]
+async fn a_session_that_ends_during_an_import_asks_to_sign_in() {
+    let (probe, mut ui) = api_page(api(job(1, "running")));
+    probe.signed_out.set(true);
+    tick(&mut ui).await;
+    let html = ui.html();
+    assert!(html.contains("Sign in again"), "{html}");
+    assert!(!html.contains("cancel-import"), "{html}");
+    let reads = probe.history_cursors.borrow().len();
+    tick(&mut ui).await;
+    assert_eq!(probe.history_cursors.borrow().len(), reads);
+}
+
 #[tokio::test]
 async fn one_failed_read_keeps_a_running_import_on_the_page() {
-    async fn tick(ui: &mut Ui) {
-        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
-        ui.settle();
-    }
     let (probe, mut ui) = api_page(api(job(1, "running")));
     *probe.history_error.borrow_mut() = Some("502".into());
     tick(&mut ui).await;
@@ -2510,6 +2527,13 @@ mod server_fns {
         let probe = consume_context::<Probe>();
         *probe.history_kinds.borrow_mut() = kinds;
         probe.history_cursors.borrow_mut().push(before);
+        if probe.signed_out.get() {
+            return Err(ServerFnError::ServerError {
+                message: "Sign in".into(),
+                code: 401,
+                details: None,
+            });
+        }
         if let Some(error) = probe.history_error.borrow().as_ref() {
             return Err(ServerFnError::new(error));
         }

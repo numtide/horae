@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use super::super::{Fact, pause};
 use super::text::{self, Stage, Verdict};
 use crate::components::badge::Badge;
-use crate::components::screen_state::{LoadError, Skeleton, error_line, is_refusal};
+use crate::components::screen_state::{LoadError, Skeleton, error_line};
 use crate::components::today::local_time;
 use crate::i18n::use_tr;
 use crate::models::harvest_parity::{ParityImpact, ParityMonths, ParityOverview};
@@ -48,7 +48,7 @@ pub fn ParitySummary(
             loop {
                 let now = read().await;
                 // One failed read says nothing of a check under way.
-                let keep = matches!(&now, Err(failure) if !is_refusal(failure))
+                let keep = matches!(&now, Err(failure) if !text::refused(failure))
                     && matches!(&*current.peek(), Some(Ok((overview, _))) if overview.checking);
                 if *stale.peek() != keep {
                     stale.set(keep);

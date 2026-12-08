@@ -2,6 +2,7 @@ use super::api_source::http::ApiHttp;
 use super::api_source::http::test_server::{Response, Server};
 use super::*;
 use crate::testing::seed;
+use chrono::{DateTime, Utc};
 use horae_core::permissions::catalog::BuiltInProfile;
 
 const KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
@@ -125,17 +126,73 @@ async fn giving_up_on_a_slow_callback_keeps_the_connection(pool: PgPool) {
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_late_answer_is_not_kept_for_a_newer_connection(pool: PgPool) {
     let ids = connected(&pool).await;
-    let revision = account_switch::status(&pool, ids.org_id, true)
-        .await
-        .unwrap()
-        .connection_revision;
+    let first = connected_at(&pool, ids.org_id).await;
     connect(&pool, &ids, None).await;
-    for (revision, expected) in [(revision, None), (revision + 1, Some(manager()))] {
-        credentials::save_identity(&pool, ids.org_id, &manager(), Some(revision))
+    let second = connected_at(&pool, ids.org_id).await;
+    for (connection, expected) in [(first, None), (second, Some(manager()))] {
+        credentials::save_identity(&pool, ids.org_id, &manager(), Some(connection))
             .await
             .unwrap();
         assert_eq!(stored(&pool, ids.org_id).await, expected);
     }
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_answer_that_waits_for_a_reconnection_is_not_kept_for_it(pool: PgPool) {
+    let ids = connected(&pool).await;
+    let org_id = ids.org_id;
+    let first = connected_at(&pool, org_id).await;
+    // A reconnection that has not committed yet.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query!(
+        "UPDATE harvest_credentials SET connected_at = now() WHERE org_id = $1",
+        org_id
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "UPDATE harvest_connection_generations SET connection_revision = connection_revision + 1
+          WHERE org_id = $1",
+        org_id
+    )
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let late = tokio::spawn({
+        let pool = pool.clone();
+        async move { credentials::save_identity(&pool, org_id, &manager(), Some(first)).await }
+    });
+    let waiting = async {
+        while !sqlx::query_scalar!(
+            r#"SELECT EXISTS(SELECT 1 FROM pg_stat_activity
+                              WHERE datname = current_database()
+                                AND cardinality(pg_blocking_pids(pid)) > 0) AS "waits!""#
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
+        .await
+        .expect("the late answer did not wait");
+    tx.commit().await.unwrap();
+    late.await.unwrap().unwrap();
+    assert_eq!(stored(&pool, org_id).await, None);
+}
+
+async fn connected_at(pool: &PgPool, org_id: Uuid) -> DateTime<Utc> {
+    sqlx::query_scalar!(
+        r#"SELECT connected_at AS "connected_at!: DateTime<Utc>"
+             FROM harvest_credentials WHERE org_id = $1"#,
+        org_id
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

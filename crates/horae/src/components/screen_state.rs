@@ -22,6 +22,18 @@ pub fn is_refusal(error: &ServerFnError) -> bool {
     )
 }
 
+/// Whether a read failed because the session ended (401).
+pub fn is_signed_out(error: &ServerFnError) -> bool {
+    const UNAUTHORIZED: u16 = 401;
+    matches!(
+        error,
+        ServerFnError::ServerError {
+            code: UNAUTHORIZED,
+            ..
+        }
+    )
+}
+
 /// Runs a read pinned to the account that first loaded the screen. When the
 /// server refuses the pin (403) or answers for another account, the signed-in
 /// account changed: the read runs once more unpinned, so the screen re-pins to
