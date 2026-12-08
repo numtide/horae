@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::models::harvest_parity::{
-    ParityAmount, ParityCause, ParityGroup, ParityLink, ParityRecords, ParityValueKind,
+    ParityAmount, ParityCause, ParityGroup, ParityLink, ParityOverview, ParityRecords,
+    ParityValueKind,
 };
 use crate::ops::{Caller, OpError, harvest_parity};
 
@@ -295,14 +296,21 @@ async fn a_run_records_its_months_and_its_progress(pool: PgPool) {
     assert_eq!((all.reports_read, all.reports_total), (total, Some(total)));
 }
 
-async fn mirror_ready(harness: &Harness) -> bool {
+async fn overview(harness: &Harness) -> ParityOverview {
     let mut read = ops::begin_read(&harness.pool, Caller::session(harness.org, harness.org))
         .await
         .unwrap();
     harvest_parity::overview(&mut read.tx, &read.actor)
         .await
         .unwrap()
-        .mirror_ready
+}
+
+async fn mirror_ready(harness: &Harness) -> bool {
+    overview(harness).await.mirror_ready
+}
+
+async fn all_months_checked(harness: &Harness) -> bool {
+    overview(harness).await.all_months_checked
 }
 
 async fn set_minutes(harness: &Harness, entry: Uuid, minutes: i32) {
@@ -322,10 +330,13 @@ async fn the_mirror_is_ready_after_a_clean_check_of_every_month(pool: PgPool) {
     assert!(!mirror_ready(&harness).await);
     harness.run(ParityMonths::Nightly).await;
     assert!(!mirror_ready(&harness).await);
+    assert!(!all_months_checked(&harness).await);
     harness.run(ParityMonths::All).await;
     assert!(mirror_ready(&harness).await);
+    assert!(all_months_checked(&harness).await);
     harness.run(ParityMonths::Nightly).await;
     assert!(mirror_ready(&harness).await);
+    assert!(all_months_checked(&harness).await);
 
     // Another import needs every month checked again.
     sqlx::query!(
@@ -340,6 +351,7 @@ async fn the_mirror_is_ready_after_a_clean_check_of_every_month(pool: PgPool) {
     .await
     .unwrap();
     assert!(!mirror_ready(&harness).await);
+    assert!(!all_months_checked(&harness).await);
 }
 
 /// A nightly run skips months, so a clean one says nothing about what a check
@@ -354,6 +366,8 @@ async fn a_clean_night_does_not_make_the_mirror_ready(pool: PgPool) {
     assert_eq!(all.unexplained, 0);
     assert!(all.pending > 0);
     assert!(!mirror_ready(&harness).await);
+    // Every month was checked, whatever it found.
+    assert!(all_months_checked(&harness).await);
     set_minutes(&harness, entry, 90).await;
     let (night, _) = harness.run(ParityMonths::Nightly).await;
     assert_eq!((night.unexplained, night.pending), (0, 0));

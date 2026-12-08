@@ -13,6 +13,7 @@ assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Fixtures
 
 const firstRun = '019956ed-0000-7000-8000-0000000000c1';
 const secondRun = '019956ed-0000-7000-8000-0000000000c2';
+const queuedRun = '019956ed-0000-7000-8000-0000000000c3';
 const jobId = '019956ed-0000-7000-8000-0000000000d2';
 const person = '019956ed-0000-7000-8000-0000000000e1';
 const counts = { equal: 120, missing_in_horae: 0, extra_in_horae: 0, different: 0, refused: 0, skipped: 0, known: { rounding: 2, in_flight: 4 } };
@@ -51,8 +52,8 @@ const record = (n, minutes) => ({
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const failures = [];
   const errors = [];
-  let runs, schedule, starts, schedules, reads, recordReads;
-  const reset = () => { runs = [summary(firstRun, 'succeeded', 3)]; schedule = null; starts = []; schedules = []; reads = 0; recordReads = []; };
+  let runs, schedule, starts, schedules, reads, recordReads, allMonths, held;
+  const reset = () => { runs = [summary(firstRun, 'succeeded', 3)]; schedule = null; starts = []; schedules = []; reads = 0; recordReads = []; allMonths = true; held = false; };
   reset();
   page.on('pageerror', error => { if (error.name !== 'AbortError') errors.push(error.message); });
   await page.route(url => url.pathname.startsWith('/api/') && url.pathname.includes('harvest'), async route => {
@@ -65,11 +66,11 @@ const record = (n, minutes) => ({
     }
     if (pathname === '/api/import/harvest/history') return reply([]);
     if (pathname === '/api/import/harvest/parity/overview') {
-      // The third read after a start finds the check finished.
-      if (runs[0].status === 'running' && ++reads >= 3) runs = [summary(secondRun, 'succeeded', 0), ...runs.slice(1)];
+      // The third read after a start finds the check finished, unless it is held.
+      if (!held && runs[0].status === 'running' && ++reads >= 3) runs = [summary(secondRun, 'succeeded', 0), ...runs.slice(1)];
       const ready = runs[0].id === secondRun && runs[0].status === 'succeeded';
       return reply({ schedule, runs, days_since_unexplained: 0, ready: true,
-        checking: runs[0].status === 'running', mirror_ready: ready });
+        checking: runs[0].status === 'running', all_months_checked: allMonths, mirror_ready: ready });
     }
     if (pathname === '/api/import/harvest/parity/differences') {
       const clean = request.postDataJSON().run_id === secondRun;
@@ -156,13 +157,49 @@ const record = (n, minutes) => ({
       await page.goto(parity);
       await page.locator('#parity-actions-trigger').click();
       await page.getByRole('menuitem', { name: 'Check all months' }).click();
-      await expect(page.getByTestId('parity-progress')).toContainText('41 / 75 reports');
+      await expect(page.getByTestId('parity-progress')).toContainText('41 / 75');
       await expect(verdict).toHaveText('Ready for the mirror');
       await expect(page.getByText('No differences')).toBeVisible();
       assert.deepEqual(starts, ['all']);
       await page.getByTestId('parity-checks').getByRole('button', { name: /^30 Nov/ }).click();
       await expect(row('Entry hours differ')).toBeVisible();
       await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
+    });
+
+    await check('the main action checks every month until one check has', async () => {
+      allMonths = false;
+      await page.goto(parity);
+      const main = page.getByTestId('parity-run');
+      await expect(main).toHaveText('Check all months');
+      await main.click();
+      await expect(verdict).toHaveText('Ready for the mirror');
+      assert.deepEqual(starts, ['all']);
+    });
+
+    await check('a running check says what it does and lets no other start', async () => {
+      held = true;
+      const progress = page.getByTestId('parity-progress');
+      const states = [
+        ['first-records', [{ ...summary(queuedRun, 'running', 0), reports_read: 0, reports_total: null }], 'Reading Harvest records'],
+        ['first-reports', [summary(queuedRun, 'running', 0)], 'Reading Harvest reports41 / 75'],
+        ['previous', [summary(queuedRun, 'running', 0), summary(firstRun, 'succeeded', 3)], 'Reading Harvest reports41 / 75'],
+      ];
+      for (const [name, given, text] of states) {
+        runs = given;
+        allMonths = given.length > 1;
+        for (const width of [360, 1440]) {
+          await page.setViewportSize({ width, height: 900 });
+          await page.goto(parity);
+          await expect(progress).toHaveText(text);
+          await expect(page.getByTestId('parity-run')).toBeDisabled();
+          await expect(page.getByTestId('parity-run')).toHaveText('Checking…');
+          await expect(page.getByTestId('parity-page').locator('.skeleton')).toHaveCount(0);
+          if (shots) await page.screenshot({ path: path.join(shots, `parity-running-${name}-${width}.png`), fullPage: true });
+        }
+      }
+      await page.locator('#parity-actions-trigger').click();
+      await expect(page.getByRole('menuitem', { name: 'Check all months' })).toHaveAttribute('aria-disabled', 'true');
+      assert.deepEqual(starts, []);
     });
 
     await check('the nightly check turns on and off', async () => {

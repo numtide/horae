@@ -80,6 +80,7 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
     )
     .fetch_one(&mut **tx)
     .await?;
+    let readiness = readiness(tx, org_id).await?;
     Ok(ParityOverview {
         schedule: schedule(tx, org_id).await?,
         runs: parity::store::runs(&mut **tx, org_id, None, None, 10)
@@ -88,19 +89,29 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
         days_since_unexplained: last_unexplained.map(|at| (Utc::now() - at).num_days()),
         ready: ready(tx, org_id).await?,
         checking,
-        mirror_ready: mirror_ready(tx, org_id).await?,
+        all_months_checked: readiness.all_months_checked,
+        mirror_ready: readiness.mirror_ready,
     })
 }
 
-/// Whether the mirror can be turned on: the latest run over every month, on
-/// the last import's data, is clean, and so is every run after it. A nightly
-/// run skips months, so it can spoil that and never restore it.
-async fn mirror_ready(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
+#[derive(Default)]
+struct Readiness {
+    /// A run over every month succeeded on the last import's data.
+    all_months_checked: bool,
+    /// The latest such run is clean, and so is every run after it. A nightly
+    /// run skips months, so it can spoil that and never restore it.
+    mirror_ready: bool,
+}
+
+async fn readiness(tx: &mut Tx, org_id: Uuid) -> Result<Readiness, OpError> {
     let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
-        return Ok(false);
+        return Ok(Readiness::default());
     };
-    Ok(sqlx::query_scalar!(
-        r#"SELECT COALESCE(bool_and(r.unexplained = 0 AND r.pending = 0), false) AS "ready!"
+    // The run over every month is itself one of the rows, so none means none.
+    Ok(sqlx::query_as!(
+        Readiness,
+        r#"SELECT count(*) > 0 AS "all_months_checked!",
+                  COALESCE(bool_and(r.unexplained = 0 AND r.pending = 0), false) AS "mirror_ready!"
              FROM harvest_parity_runs r
              JOIN (SELECT started_at, id FROM harvest_parity_runs
                     WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'

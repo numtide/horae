@@ -7,7 +7,8 @@ use horae_core::money::{format_cents, parse_cents};
 use crate::i18n::Tr;
 use crate::models::harvest_parity::{
     ParityAmount, ParityCause, ParityDifferences, ParityExplained, ParityField, ParityGroup,
-    ParityImpact, ParityLink, ParityOverview, ParityRunSummary, ParitySubject, ParityValueKind,
+    ParityImpact, ParityLink, ParityMonths, ParityOverview, ParityRunSummary, ParitySubject,
+    ParityValueKind,
 };
 use uuid::Uuid;
 
@@ -63,6 +64,52 @@ impl Verdict {
             Self::Checking => "info",
             Self::NoCheck | Self::Unavailable => "neutral",
         }
+    }
+}
+
+/// What a check under way is doing. Its job's own phase is the same from start
+/// to end, so the run's counts say it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    /// Queued: no run yet.
+    Waiting,
+    /// Harvest's records, whose number is not known beforehand.
+    Records,
+    Reports {
+        read: i32,
+        total: i32,
+    },
+    /// All of Harvest is read.
+    Comparing,
+}
+
+impl Stage {
+    pub(super) fn of(run: Option<&ParityRunSummary>) -> Self {
+        match run.map(|run| (run.reports_read, run.reports_total)) {
+            None => Self::Waiting,
+            Some((_, None)) => Self::Records,
+            Some((read, Some(total))) if read < total => Self::Reports { read, total },
+            Some(_) => Self::Comparing,
+        }
+    }
+
+    pub(super) fn key(self) -> &'static str {
+        match self {
+            Self::Waiting => "waiting",
+            Self::Records => "records",
+            Self::Reports { .. } => "reports",
+            Self::Comparing => "comparing",
+        }
+    }
+}
+
+/// The months the page's main action checks: every one until a check has
+/// covered them since the last import, which the mirror needs.
+pub(super) fn months_to_run(overview: &ParityOverview) -> ParityMonths {
+    if overview.all_months_checked {
+        ParityMonths::Nightly
+    } else {
+        ParityMonths::All
     }
 }
 
@@ -353,7 +400,7 @@ pub(super) fn off(field: &ParityField) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::harvest_parity::{LayerCounts, ParityMonths};
+    use crate::models::harvest_parity::LayerCounts;
     use chrono::{DateTime, NaiveDate};
 
     fn run(status: &str, unexplained: i32, pending: i32) -> ParityRunSummary {
@@ -395,6 +442,7 @@ mod tests {
             days_since_unexplained: None,
             ready: true,
             checking: false,
+            all_months_checked: false,
             mirror_ready: false,
         }
     }
@@ -413,6 +461,28 @@ mod tests {
         assert_eq!(Verdict::of(&clean), Verdict::Ready);
         clean.runs.insert(0, run("failed", 0, 0));
         assert_eq!(Verdict::of(&clean), Verdict::Failed);
+    }
+
+    #[test]
+    fn a_running_check_goes_through_its_stages() {
+        let mut running = run("running", 0, 0);
+        assert_eq!(Stage::of(None), Stage::Waiting);
+        assert_eq!(Stage::of(Some(&running)), Stage::Records);
+        running.reports_total = Some(75);
+        assert_eq!(
+            Stage::of(Some(&running)),
+            Stage::Reports { read: 0, total: 75 }
+        );
+        running.reports_read = 75;
+        assert_eq!(Stage::of(Some(&running)), Stage::Comparing);
+    }
+
+    #[test]
+    fn every_month_is_checked_until_a_check_has_covered_them() {
+        let mut overview = overview(vec![run("succeeded", 0, 0)]);
+        assert_eq!(months_to_run(&overview), ParityMonths::All);
+        overview.all_months_checked = true;
+        assert_eq!(months_to_run(&overview), ParityMonths::Nightly);
     }
 
     #[test]

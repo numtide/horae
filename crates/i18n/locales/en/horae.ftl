@@ -970,6 +970,7 @@ harvest-parity-all-months-unchecked = All months to check
 harvest-parity-run = Run check
 harvest-parity-run-all = Check all months
 harvest-parity-starting = Starting…
+harvest-parity-checking = Checking…
 harvest-parity-try-again = Try again
 harvest-parity-stale = Could not refresh. Trying again…
 harvest-parity-started-toast = Check started
@@ -981,14 +982,21 @@ harvest-parity-nightly-off-toast = Nightly check off
 harvest-parity-download = Download CSV
 harvest-parity-csv = CSV
 harvest-parity-csv-label = Download the differences of the check of { $date } as CSV
-harvest-parity-progress = { $read } / { $total } reports
-harvest-parity-progress-label = Reports read
+harvest-parity-stage = { $stage ->
+    [records] Reading Harvest records
+    [reports] Reading Harvest reports
+    [comparing] Comparing
+   *[waiting] Waiting to start
+}
+harvest-parity-progress = { $read } / { $total }
 harvest-parity-empty = No check yet
 harvest-parity-import-first = Import from Harvest first
 harvest-parity-go-to-import = Go to import
 harvest-parity-facts-label = About this check
 harvest-parity-checked = Checked
+harvest-parity-started = Started
 harvest-parity-failed-at = Failed
+harvest-parity-previous = Previous check · { $date }
 harvest-parity-snapshot = Harvest data
 harvest-parity-rounding = Rounding
 harvest-parity-rounding-value = Harvest { $harvest } · { -brand } { $horae }
