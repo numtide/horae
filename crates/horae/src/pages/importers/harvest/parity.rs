@@ -38,8 +38,6 @@ pub(super) use summary::ParitySummary;
 pub(crate) use text::link_path;
 use text::{Verdict, download_href};
 
-/// The nightly time the check is turned on with; changed from the CLI.
-const NIGHTLY_AT: &str = "02:30";
 const TITLE_ID: &str = "parity-title";
 
 /// A run's differences, kept with the run they belong to.
@@ -57,21 +55,29 @@ pub fn HarvestParity() -> Element {
     let mut waiting = use_signal(|| None::<Uuid>);
     // The check opened from the list; none shows the latest completed one.
     let mut selected = use_signal(|| None::<Uuid>);
+    // The last read failed; what is shown is from before it.
+    let mut stale = use_signal(|| false);
+    let mut starting = use_signal(|| false);
 
     let _poll = use_resource(move || {
         follow();
         async move {
             loop {
                 let current = server_fns::harvest_parity_overview().await;
-                let known = matches!(&*overview.peek(), Some(Ok(_)));
-                let checking = match &current {
-                    Ok(current) => current.checking,
-                    // A read that fails while a check runs is tried again.
-                    Err(_) => known && waiting.peek().is_some(),
-                };
+                // What is on screen stays through a read that fails, which is
+                // tried again; only a refusal replaces it.
+                let failed = matches!(&current, Err(error) if !text::refused(error))
+                    && matches!(&*overview.peek(), Some(Ok(_)));
+                if *stale.peek() != failed {
+                    stale.set(failed);
+                }
+                if failed {
+                    pause().await;
+                    continue;
+                }
+                let checking = matches!(&current, Ok(current) if current.checking);
                 let changed = match (&*overview.peek(), &current) {
                     (Some(Ok(before)), Ok(now)) => before != now,
-                    (_, Err(_)) => !checking,
                     _ => true,
                 };
                 let job = *waiting.peek();
@@ -115,6 +121,7 @@ pub fn HarvestParity() -> Element {
                 return;
             }
             busy.set(true);
+            starting.set(true);
             error.set(None);
             match server_fns::run_harvest_parity(months).await {
                 Ok(job) => {
@@ -127,6 +134,7 @@ pub fn HarvestParity() -> Element {
                     error_line(&failure).unwrap_or_else(|| failure.to_string()),
                 )),
             }
+            starting.set(false);
             busy.set(false);
         });
     });
@@ -137,7 +145,12 @@ pub fn HarvestParity() -> Element {
             }
             busy.set(true);
             error.set(None);
-            match server_fns::set_harvest_parity_schedule(enabled, NIGHTLY_AT.to_owned()).await {
+            // A time set from the CLI is kept.
+            let at = match &*overview.peek() {
+                Some(Ok(overview)) => text::nightly_time(overview).to_owned(),
+                _ => text::NIGHTLY_AT.to_owned(),
+            };
+            match server_fns::set_harvest_parity_schedule(enabled, at).await {
                 Ok(_) => {
                     toasts.success(if enabled {
                         tr.harvest_parity_nightly_on_toast()
@@ -179,7 +192,7 @@ pub fn HarvestParity() -> Element {
                     overview: overview.clone(),
                     run: text::shown_run(overview, selected()).cloned(),
                     found: found.filter(|(id, _)| Some(*id) == shown()).map(|(_, found)| found.map_err(FoundError)),
-                    busy: busy(), error: error(), waiting: waiting().is_some(),
+                    busy: busy(), starting: starting(), stale: stale(), error: error(), waiting: waiting().is_some(),
                     on_run: run, on_schedule: schedule, on_select: select, on_retry: retry_differences,
                 }
             }
@@ -211,6 +224,10 @@ fn Loaded(
     /// Its differences; `None` while they load.
     found: Option<Result<ParityDifferences, FoundError>>,
     busy: bool,
+    /// A check is being started.
+    starting: bool,
+    /// The last read failed and is being tried again.
+    stale: bool,
     error: Option<String>,
     /// A check was started here and has not ended.
     waiting: bool,
@@ -242,12 +259,15 @@ fn Loaded(
     let nothing_left = matches!(verdict, Verdict::NotReady)
         && text::shown_run(&overview, None).is_some_and(text::clean);
     let run_nightly = use_callback(move |_| on_run.call(ParityMonths::Nightly));
+    // A failed check is tried again whole: over the months it was to compare.
+    let failed_months = failed.map(|run| run.months_mode).unwrap_or_default();
+    let run_again = use_callback(move |_| on_run.call(failed_months));
     let run_all = use_callback(move |_| on_run.call(ParityMonths::All));
     let toggle_nightly = use_callback(move |_| on_schedule.call(!nightly_on));
     let disabled = busy || checking;
     let actions = overview.ready.then(|| {
         rsx! {
-            Button { label: if busy { tr.harvest_parity_starting() } else { tr.harvest_parity_run() },
+            Button { label: if starting { tr.harvest_parity_starting() } else { tr.harvest_parity_run() },
                 disabled, onclick: run_nightly, "data-testid": "parity-run",
             }
             Menu { id: "parity-actions", label: tr.action_menu(), align_right: true, trigger_class: "text-sm py-3 px-5", busy,
@@ -282,6 +302,9 @@ fn Loaded(
         if checking {
             Progress { run: overview.runs.first().filter(|run| run.status == "running").cloned() }
         }
+        if stale {
+            div { class: "alert alert-warning mb-6", role: "status", "data-testid": "parity-stale", {tr.harvest_parity_stale()} }
+        }
         if let Some(message) = error {
             div { class: "alert alert-danger mb-6", role: "alert", "{message}" }
         }
@@ -290,13 +313,15 @@ fn Loaded(
                 span { class: "wrap-anywhere", {failed.error.clone().unwrap_or_default()} }
                 if overview.ready {
                     Button { variant: ButtonVariant::Secondary, small: true, label: tr.harvest_parity_try_again(),
-                        disabled, onclick: run_nightly,
+                        disabled, onclick: run_again, "data-testid": "parity-try-again",
                     }
                 }
             }
         }
         match &run {
             None if checking => rsx! { Skeleton { label: tr.harvest_parity_loading() } },
+            // Only checks that failed: the error and the list say it.
+            None if !overview.runs.is_empty() => rsx! {},
             None if overview.ready => rsx! {
                 EmptyState { icon: "history", title: tr.harvest_parity_empty() }
             },
@@ -309,7 +334,7 @@ fn Loaded(
             },
             Some(run) => rsx! {
                 Facts { run: run.clone(), failed_at: failed.map(|run| run.started_at) }
-                Metrics { run: run.clone(), runs: overview.runs.clone(), found: found.as_ref().and_then(|found| found.as_ref().ok()).cloned() }
+                Metrics { run: run.clone(), runs: overview.runs.clone(), found: found.as_ref().and_then(|found| found.as_ref().ok()).filter(|found| !text::gone(run, found)).cloned() }
                 for id in [run.id] {
                     Differences { key: "{id}", run: run.clone(), found: found.clone().map(|found| found.map(|found| found.groups)), busy: checking, on_retry }
                 }

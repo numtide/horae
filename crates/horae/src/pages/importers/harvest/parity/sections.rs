@@ -5,7 +5,7 @@ use super::text::{self, NONE};
 use crate::components::badge::Badge;
 use crate::components::card::Card;
 use crate::components::icons::NavIcon;
-use crate::components::menu::RowActions;
+use crate::components::menu::{MenuItem, RowActions};
 use crate::components::table::DataTable;
 use crate::components::today::local_time;
 use crate::i18n::use_tr;
@@ -127,6 +127,7 @@ pub(super) fn Checks(
 fn Check(run: ParityRunSummary, current: bool, most: i32, on_select: Callback<Uuid>) -> Element {
     let tr = use_tr();
     let id = run.id;
+    let open = use_callback(move |_| on_select.call(id));
     let completed = text::completed(&run);
     let when = local_time(run.started_at)
         .format(text::DAY_TIME)
@@ -169,6 +170,7 @@ fn Check(run: ParityRunSummary, current: bool, most: i32, on_select: Callback<Uu
             td { class: "text-right",
                 if completed {
                     RowActions { id: "parity-check-{id}", name: tr.harvest_parity_check_name(when.clone()),
+                        MenuItem { onclick: open, {tr.harvest_parity_open_check()} }
                         a { role: "menuitem", tabindex: "-1", class: "menu-item", href: text::download_href(&run), download: "",
                             {tr.harvest_parity_download()}
                         }

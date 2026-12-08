@@ -194,6 +194,8 @@ struct Probe {
     records: Rc<RefCell<Option<horae_types::harvest_parity::ParityRecords>>>,
     record_reads: Rc<RefCell<Vec<horae_types::harvest_parity::ParityCause>>>,
     parity_runs: Rc<RefCell<Vec<horae_types::harvest_parity::ParityMonths>>>,
+    /// The parity overview does not answer.
+    parity_down: Rc<RefCell<bool>>,
 }
 
 impl Probe {
@@ -1610,7 +1612,11 @@ mod server_fns {
 
     /// No run yet, and none can start, unless the test gives an overview.
     pub async fn harvest_parity_overview() -> Result<ParityOverview, ServerFnError> {
-        let given = consume_context::<Probe>().parity.borrow().clone();
+        let probe = consume_context::<Probe>();
+        if *probe.parity_down.borrow() {
+            return Err(ServerFnError::new("parity does not answer"));
+        }
+        let given = probe.parity.borrow().clone();
         Ok(given.unwrap_or(ParityOverview {
             schedule: None,
             runs: Vec::new(),

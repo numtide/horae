@@ -18,6 +18,7 @@ pub fn ParitySummary() -> Element {
             Some(run) => server_fns::harvest_parity_differences(run.id)
                 .await
                 .ok()
+                .filter(|found| !text::gone(run, found))
                 .map(|found| found.impact),
             None => None,
         };

@@ -1,6 +1,7 @@
 //! What the parity page says of a run: its verdict, its figures, and the
 //! names of causes, records and values.
 
+use dioxus::prelude::ServerFnError;
 use horae_core::money::{format_cents, parse_cents};
 
 use crate::i18n::Tr;
@@ -78,6 +79,35 @@ pub(super) fn shown_run(
     runs.clone()
         .find(|run| Some(run.id) == selected)
         .or_else(|| runs.next())
+}
+
+/// The nightly time the check is first turned on with.
+pub(super) const NIGHTLY_AT: &str = "02:30";
+
+/// The time to turn the nightly check on at: the one it had, if any.
+pub(super) fn nightly_time(overview: &ParityOverview) -> &str {
+    match &overview.schedule {
+        Some(schedule) if !schedule.local_time.is_empty() => &schedule.local_time,
+        _ => NIGHTLY_AT,
+    }
+}
+
+/// Whether the server refused a read, as against failing to answer it.
+pub(super) fn refused(error: &ServerFnError) -> bool {
+    const UNAUTHORIZED: u16 = 401;
+    crate::components::screen_state::is_refusal(error)
+        || matches!(
+            error,
+            ServerFnError::ServerError {
+                code: UNAUTHORIZED,
+                ..
+            }
+        )
+}
+
+/// Whether a run's findings have been deleted: they go before it does.
+pub(super) fn gone(run: &ParityRunSummary, found: &ParityDifferences) -> bool {
+    found.groups.is_empty() && !clean(run)
 }
 
 /// Nothing unexplained and nothing new.
@@ -383,6 +413,18 @@ mod tests {
         assert_eq!(Verdict::of(&clean), Verdict::Ready);
         clean.runs.insert(0, run("failed", 0, 0));
         assert_eq!(Verdict::of(&clean), Verdict::Failed);
+    }
+
+    #[test]
+    fn the_nightly_check_keeps_the_time_it_had() {
+        let mut overview = overview(Vec::new());
+        assert_eq!(nightly_time(&overview), NIGHTLY_AT);
+        overview.schedule = Some(crate::models::harvest_parity::ParitySchedule {
+            enabled: false,
+            local_time: "04:15".into(),
+            next_due_at: None,
+        });
+        assert_eq!(nightly_time(&overview), "04:15");
     }
 
     #[test]

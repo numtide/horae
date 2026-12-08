@@ -265,8 +265,75 @@ fn a_failed_check_shows_why_over_the_last_results() {
             "Entry hours differ",
         ],
     );
-    ui.click("parity-run");
+    ui.click("parity-try-again");
     assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::Nightly]);
+}
+
+#[test]
+fn a_failed_check_of_every_month_is_tried_again_over_every_month() {
+    let mut failed = run(7, "failed", 0, 0);
+    failed.months_mode = ParityMonths::All;
+    let (probe, mut ui) = open(overview(vec![failed]), None);
+    // The failure is the whole story: the page does not add "No check yet".
+    assert!(!ui.html().contains("No check yet"));
+    ui.click("parity-try-again");
+    assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::All]);
+}
+
+/// A check this tab did not start (a nightly one, another tab's) is followed
+/// through a read that fails.
+#[test]
+fn a_failed_read_keeps_the_page_and_is_tried_again() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+        .unwrap();
+    let _guard = runtime.enter();
+    let tick = |ui: &mut Ui| {
+        runtime.block_on(tokio::time::sleep(std::time::Duration::from_millis(1_100)));
+        ui.settle();
+    };
+    let mut checking = overview(vec![run(7, "running", 0, 0), run(6, "succeeded", 12, 0)]);
+    checking.checking = true;
+    let (probe, mut ui) = open(checking, Some(differences()));
+    *probe.records.borrow_mut() = Some(ParityRecords {
+        records: Vec::new(),
+        more: false,
+    });
+    ui.click("parity-group-0");
+    has(&ui.html(), &["parity-records"]);
+
+    *probe.parity_down.borrow_mut() = true;
+    tick(&mut ui);
+    let html = ui.html();
+    // The results stay, with the opened cause still open.
+    has(
+        &html,
+        &["Could not refresh", "Entry hours differ", "parity-records"],
+    );
+    assert!(!html.contains("Could not load"), "{html}");
+
+    *probe.parity_down.borrow_mut() = false;
+    *probe.parity.borrow_mut() = Some(overview(vec![
+        run(7, "succeeded", 3, 0),
+        run(6, "succeeded", 12, 0),
+    ]));
+    tick(&mut ui);
+    let html = ui.html();
+    has(&html, &["Not ready for the mirror"]);
+    assert!(!html.contains("Could not refresh"), "{html}");
+}
+
+#[test]
+fn a_first_read_that_fails_can_be_tried_again() {
+    let probe = Probe::default();
+    *probe.parity_down.borrow_mut() = true;
+    let mut ui = Ui::at(&probe, PAGE);
+    has(&ui.html(), &["Could not load parity"]);
+    *probe.parity_down.borrow_mut() = false;
+    *probe.parity.borrow_mut() = Some(overview(Vec::new()));
+    ui.click("parity-retry");
+    has(&ui.html(), &["No check yet"]);
 }
 
 #[test]
@@ -309,6 +376,7 @@ fn an_old_check_whose_details_are_gone_does_not_look_clean() {
     let (_, ui) = open(overview(vec![run(7, "succeeded", 12, 3)]), Some(nothing()));
     let html = ui.html();
     has(&html, &["Details no longer kept"]);
+    assert!(!html.contains("0:00"), "{html}");
     assert!(!html.contains("No differences"), "{html}");
 }
 

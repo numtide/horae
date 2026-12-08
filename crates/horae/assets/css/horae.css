@@ -2262,6 +2262,7 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 /* Parity: figures as wide as they need, and a bar of what is wrong. */
 .parity-metrics { display: flex; flex-wrap: wrap; gap: var(--space-4); }
 .parity-metrics > .metric-card { flex: 1 1 auto; }
+.parity-off { color: var(--color-danger-fg); }
 .parity-bar::-webkit-progress-value { background: var(--color-danger); }
 .parity-bar::-moz-progress-bar { background: var(--color-danger); }
 /* Import writes to Horae: pine, so it can't be mistaken for an amber preview. */

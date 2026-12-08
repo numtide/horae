@@ -971,6 +971,7 @@ harvest-parity-run = Run check
 harvest-parity-run-all = Check all months
 harvest-parity-starting = Starting…
 harvest-parity-try-again = Try again
+harvest-parity-stale = Could not refresh. Trying again…
 harvest-parity-started-toast = Check started
 harvest-parity-nightly = Nightly check
 harvest-parity-nightly-on = On · { $time }
@@ -1218,6 +1219,7 @@ harvest-parity-rule = { $rule ->
    *[other] Other
 }
 harvest-parity-checks-title = Checks
+harvest-parity-open-check = Open
 harvest-parity-check-name = check of { $date }
 harvest-parity-when = When
 harvest-parity-result = Result

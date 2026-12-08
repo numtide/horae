@@ -13,7 +13,7 @@ use crate::components::table::{DataTable, NameCell, TableMessage, TableSkeleton}
 use crate::components::today::local_time;
 use crate::i18n::use_tr;
 use crate::models::harvest_parity::{
-    ParityCause, ParityField, ParityGroup, ParityRecord, ParityRunSummary,
+    ParityCause, ParityField, ParityGroup, ParityRecord, ParityRunSummary, ParityValueKind,
 };
 use crate::server_fns;
 
@@ -37,7 +37,7 @@ pub(super) fn Differences(
         section { class: "card p-0 overflow-hidden mb-6", aria_labelledby: DIFFERENCES_ID, "data-testid": "parity-differences",
             div { class: "flex items-center justify-between gap-3 px-6 py-4",
                 h2 { id: DIFFERENCES_ID, tabindex: "-1", class: "card-title m-0", {tr.harvest_parity_differences_title()} }
-                a { class: "text-sm", href: text::download_href(&run), download: "", "data-testid": "parity-download",
+                a { class: "text-sm py-1", href: text::download_href(&run), download: "", "data-testid": "parity-download",
                     aria_label: tr.harvest_parity_csv_label(date), {tr.harvest_parity_csv()}
                 }
             }
@@ -192,8 +192,9 @@ fn Records(run: Uuid, cause: ParityCause) -> Element {
         .any(|field| field.expected.is_some());
     let columns = if values { 4 } else { 3 };
     rsx! {
-        DataTable { label, flush: true, compact: true, busy: loading() && !rows.is_empty(),
-            table { class: "name-table", "data-testid": "parity-records",
+        // Without a label of its own: the table around it is the one that scrolls.
+        DataTable { flush: true, compact: true, busy: loading() && !rows.is_empty(),
+            table { class: "name-table", aria_label: label, "data-testid": "parity-records",
                 thead {
                     tr {
                         th { scope: "col", "{entity}" }
@@ -288,7 +289,12 @@ fn Record(
             }
             for field in record.fields.iter() {
                 tr { key: "{field.field}",
-                    th { scope: "row", class: "font-normal", {text::field_label(tr, &field.field)} }
+                    th { scope: "row", class: "font-normal",
+                        {text::field_label(tr, &field.field)}
+                        if let Some(amount) = record.amount.as_ref().filter(|_| field.kind == ParityValueKind::Money) {
+                            " · {amount.currency}"
+                        }
+                    }
                     Values { field: field.clone(), expected }
                 }
             }
@@ -301,7 +307,7 @@ fn Record(
 #[component]
 fn Values(field: ParityField, expected: bool) -> Element {
     let tr = use_tr();
-    let mono = field.kind != crate::models::harvest_parity::ParityValueKind::Text;
+    let mono = field.kind != ParityValueKind::Text;
     let class = if mono {
         "text-right text-mono"
     } else {
@@ -315,6 +321,6 @@ fn Values(field: ParityField, expected: bool) -> Element {
     rsx! {
         td { class, {text::value(tr, field.kind, &field.harvest)} }
         td { class, {text::value(tr, field.kind, &field.horae)} }
-        td { class: if !expected && last != NONE { "text-right text-mono text-danger" } else { "text-right text-mono" }, "{last}" }
+        td { class: if !expected && last != NONE { "text-right text-mono parity-off" } else { "text-right text-mono" }, "{last}" }
     }
 }
