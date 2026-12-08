@@ -850,7 +850,7 @@ harvest-errors-new-people-title = { -people } new to Horae, added as members
 harvest-errors-new-people-hint = Their time comes across under their name. They are active or deactivated as in Harvest, or deactivated from a CSV file, and only active members can sign in. Not an error; listed so you can check the emails.
 harvest-history-ready = Ready to import
 harvest-history-imported = Imported
-harvest-history-replaced = Replaced by a newer run
+harvest-history-replaced = Replaced
 # The link that opens a run: its date as shown, what the run was and its status.
 harvest-history-open = { $date }: { $run }, { $status }
 harvest-runs-more-failed = Could not load more runs. Try again.
@@ -881,6 +881,7 @@ harvest-mirror-synced = Synced from Harvest
 # Why a mirrored record, or a new one of its kind, can't be changed in Horae.
 harvest-mirror-read-only = Synced from Harvest: keep tracking and editing in Harvest while the mirror runs.
 harvest-mirror-title = Harvest mirror
+harvest-reconnect = Reconnect Harvest
 harvest-mirror-failed = Could not load the mirror's status.
 harvest-mirror-state-on = On
 harvest-mirror-state-on-not-running = On, not running

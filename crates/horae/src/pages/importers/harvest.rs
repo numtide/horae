@@ -68,6 +68,15 @@ pub(crate) use parity::link_path as parity_link_path;
 pub use run::HarvestRun;
 pub use runs::HarvestRuns;
 
+/// The job kinds History lists. Mirror passes and parity checks have their own
+/// places, and a pass every few minutes would push the imports out.
+fn import_kinds() -> Option<Vec<String>> {
+    Some(vec![
+        "harvest_api_import".into(),
+        "harvest_csv_import".into(),
+    ])
+}
+
 /// Loaded/loading/error view of the connection resource.
 #[derive(Clone, PartialEq)]
 pub(super) enum Conn {

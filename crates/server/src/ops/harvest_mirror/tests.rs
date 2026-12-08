@@ -334,11 +334,16 @@ async fn a_refused_connection_resumes_only_once_renewed(pool: PgPool) {
     mirror::pause_in(&mut conn, org.id, PauseReason::ConnectionRefused, None)
         .await
         .unwrap();
+    let reconnect_required = async || {
+        let mut tx = pool.begin().await.unwrap();
+        read(&mut tx, org.id).await.unwrap().reconnect_required
+    };
     let refused = as_admin(&pool, &org, async |tx, actor| resume(tx, actor).await).await;
     assert!(
         matches!(refused, Err(OpError::Conflict(ref m)) if m == RECONNECT),
         "{refused:?}"
     );
+    assert!(reconnect_required().await);
     sqlx::query!(
         "UPDATE harvest_credentials SET updated_at = now() + interval '1 second' WHERE org_id = $1",
         org.id
@@ -346,6 +351,7 @@ async fn a_refused_connection_resumes_only_once_renewed(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
+    assert!(!reconnect_required().await);
     as_admin(&pool, &org, async |tx, actor| resume(tx, actor).await)
         .await
         .unwrap();

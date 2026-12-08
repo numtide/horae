@@ -619,16 +619,16 @@ pub async fn list<'e, E: sqlx::PgExecutor<'e>>(
     limit: i64,
     before: Option<Uuid>,
 ) -> anyhow::Result<Vec<crate::models::JobStatus>> {
-    list_of(exec, org_id, limit, before, None).await
+    list_of(exec, org_id, limit, before, &[]).await
 }
 
-/// [`list`], only the jobs of `kind` when one is given.
+/// [`list`], only the jobs of `kinds` when any is given.
 pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     org_id: Uuid,
     limit: i64,
     before: Option<Uuid>,
-    kind: Option<&str>,
+    kinds: &[String],
 ) -> anyhow::Result<Vec<crate::models::JobStatus>> {
     let rows = sqlx::query!(
         r#"SELECT id, kind, status, phase, processed_count, total_count,
@@ -659,13 +659,13 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
               AND ($3::uuid IS NULL OR (created_at, id) < (
                   SELECT created_at, id FROM horae_jobs WHERE id = $3 AND org_id = $1
               ))
-              AND ($4::text IS NULL OR kind = $4)
+              AND (cardinality($4::text[]) = 0 OR kind = ANY($4))
             ORDER BY created_at DESC, id DESC
             LIMIT $2"#,
         org_id,
         limit.clamp(1, 100),
         before,
-        kind,
+        kinds,
     )
     .fetch_all(exec)
     .await?;
@@ -2205,6 +2205,46 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         failed_csv_report(pool, ImportMode::DryRun).await;
+    }
+
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn history_lists_only_the_kinds_asked_for(pool: sqlx::PgPool) {
+        let org_id = org(&pool).await;
+        for kind in [
+            "harvest_csv_import",
+            "harvest_mirror_pass",
+            "harvest_api_import",
+        ] {
+            let id = enqueue(
+                &pool,
+                org_id,
+                &JobPayload::Synthetic,
+                kind,
+                JobPolicy::default(),
+            )
+            .await
+            .unwrap();
+            sqlx::query!("UPDATE horae_jobs SET kind = $2 WHERE id = $1", id, kind)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let listed = async |kinds: &[&str]| {
+            let kinds: Vec<String> = kinds.iter().map(ToString::to_string).collect();
+            let mut found: Vec<String> = list_of(&pool, org_id, 20, None, &kinds)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|job| job.kind)
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(
+            listed(&["harvest_api_import", "harvest_csv_import"]).await,
+            ["harvest_api_import", "harvest_csv_import"]
+        );
+        assert_eq!(listed(&[]).await.len(), 3);
     }
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]

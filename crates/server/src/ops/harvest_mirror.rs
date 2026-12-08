@@ -261,6 +261,8 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
                   m.enabled_at AS "enabled_at: DateTime<Utc>",
                   m.last_success_at AS "last_success_at: DateTime<Utc>", m.last_pass_job_id,
                   c.synced_watermark AS "watermarks?", c.harvest_account_id AS "account?",
+                  COALESCE(m.pause_reason = 'connection_refused', false)
+                      AND NOT COALESCE(c.updated_at > m.updated_at, false) AS "reconnect_required!",
                   s.next_due_at AS "next_pass_at?: DateTime<Utc>"
              FROM harvest_mirrors m
              JOIN users u ON u.id = m.authority_id
@@ -277,6 +279,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         return Ok(MirrorStatus {
             state: MirrorState::Off,
             pause_reason: None,
+            reconnect_required: false,
             interval_secs: 300,
             authority: None,
             enabled_at: None,
@@ -409,6 +412,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             "authority_lost" => PauseReason::AuthorityLost,
             _ => PauseReason::ConnectionRefused,
         }),
+        reconnect_required: row.reconnect_required,
         interval_secs: row.interval_secs,
         authority: Some(MirrorAuthority {
             id: row.authority_id,

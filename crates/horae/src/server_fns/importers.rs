@@ -248,11 +248,12 @@ pub async fn get_harvest_import_job(
     commands::status(&state.db, caller.org_id, caller.user_id, job_id).await
 }
 
+/// Jobs newest first, of every kind unless `kinds` names some.
 #[dioxus_fullstack::post("/api/import/harvest/history")]
 pub async fn list_harvest_import_jobs(
     before: Option<uuid::Uuid>,
     limit: Option<i64>,
-    kind: Option<String>,
+    kinds: Option<Vec<String>>,
 ) -> Result<Vec<crate::models::JobStatus>, ServerFnError> {
     let caller = unchecked_session_caller().await?;
     let state = crate::state::global_state().await;
@@ -262,7 +263,7 @@ pub async fn list_harvest_import_jobs(
         caller.user_id,
         limit.unwrap_or(20),
         before,
-        kind.as_deref(),
+        &kinds.unwrap_or_default(),
     )
     .await
 }
