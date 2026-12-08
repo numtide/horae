@@ -1,6 +1,6 @@
 //! Truthful labels for observed import data; unknown metadata stays unknown.
 
-use horae_core::importers::harvest::types::{EntityType, ImportMode, ImportReport};
+use horae_core::importers::harvest::types::{EntityCounts, EntityType, ImportMode, ImportReport};
 
 use crate::i18n::Tr;
 
@@ -73,6 +73,77 @@ pub(super) fn ready_and_skipped(report: &ImportReport) -> (u64, u64) {
                 skipped + counts.errored,
             )
         })
+}
+
+/// The run's report, also the partial one of a run under way.
+pub(super) fn report(job: &crate::models::JobStatus) -> Option<ImportReport> {
+    job.report
+        .clone()
+        .and_then(|value| serde_json::from_value(value).ok())
+}
+
+/// A report's counts over every type of record.
+pub(super) fn totals(report: &ImportReport) -> EntityCounts {
+    EntityType::ALL
+        .iter()
+        .fold(EntityCounts::default(), |mut total, &entity| {
+            let counts = report.summary.counts(entity);
+            total.created += counts.created;
+            total.updated += counts.updated;
+            total.skipped += counts.skipped;
+            total.errored += counts.errored;
+            total
+        })
+}
+
+/// How far a run got with one type of record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Stage {
+    Waiting,
+    Reading,
+    /// Read from Harvest, and neither checked nor written yet.
+    Read,
+    Working,
+    Done,
+    /// The run ended while on this type.
+    Stopped,
+}
+
+/// The phase of an API run, seen from one type of record: it downloads every
+/// type but time entries in order, goes through them, then through the time
+/// entries. `None` when the phase does not say.
+pub(super) fn stage(job: &crate::models::JobStatus, entity: EntityType) -> Option<Stage> {
+    let entries = entity == EntityType::TimeEntry;
+    let stage = match job.phase.as_deref() {
+        None => Stage::Waiting,
+        Some("catalog") if entries => Stage::Waiting,
+        Some("catalog") => Stage::Working,
+        Some("time_entries") if entries => Stage::Working,
+        Some("time_entries") => Stage::Done,
+        Some(phase) => {
+            let reading = match phase.strip_prefix("download_")? {
+                "clients" => EntityType::Client,
+                "projects" => EntityType::Project,
+                "tasks" | "task_assignments" => EntityType::Task,
+                "users" | "user_assignments" => EntityType::Person,
+                "invoices" => EntityType::Invoice,
+                "time_entries" => EntityType::TimeEntry,
+                _ => return None,
+            };
+            let place = |wanted| EntityType::ALL.iter().position(|&e| e == wanted);
+            match place(entity).cmp(&place(reading)) {
+                std::cmp::Ordering::Less => Stage::Read,
+                std::cmp::Ordering::Equal => Stage::Reading,
+                std::cmp::Ordering::Greater => Stage::Waiting,
+            }
+        }
+    };
+    let under_way = matches!(stage, Stage::Reading | Stage::Working);
+    Some(if under_way && !job.is_active() {
+        Stage::Stopped
+    } else {
+        stage
+    })
 }
 
 /// What a running job is doing and how far it got. `total` is `None` while
@@ -322,6 +393,37 @@ mod tests {
         assert_eq!(progress(&queued, None).label, "Waiting to start…");
         let csv = progress(&running(Some("time_entries"), 504, None), None);
         assert_eq!((csv.done, csv.total), (Some(504), None));
+    }
+
+    #[test]
+    fn each_type_follows_the_runs_phase() {
+        use EntityType::{Client, Person, Project, Task, TimeEntry};
+        for (phase, entity, expected) in [
+            (None, Client, Some(Stage::Waiting)),
+            (Some("download_projects"), Client, Some(Stage::Read)),
+            (Some("download_projects"), Project, Some(Stage::Reading)),
+            (Some("download_projects"), Task, Some(Stage::Waiting)),
+            (
+                Some("download_user_assignments"),
+                Person,
+                Some(Stage::Reading),
+            ),
+            (Some("catalog"), Person, Some(Stage::Working)),
+            (Some("catalog"), TimeEntry, Some(Stage::Waiting)),
+            (Some("time_entries"), Client, Some(Stage::Done)),
+            (Some("time_entries"), TimeEntry, Some(Stage::Working)),
+            (Some("cancelling"), TimeEntry, None),
+        ] {
+            assert_eq!(
+                stage(&running(phase, 0, None), entity),
+                expected,
+                "{phase:?} {entity:?}"
+            );
+        }
+        let mut failed = running(Some("time_entries"), 0, None);
+        failed.status = "failed".into();
+        assert_eq!(stage(&failed, TimeEntry), Some(Stage::Stopped));
+        assert_eq!(stage(&failed, Client), Some(Stage::Done));
     }
 
     #[test]

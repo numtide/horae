@@ -1,33 +1,37 @@
 use dioxus::prelude::*;
-use horae_core::importers::harvest::types::{ImportMode, ImportReport, SourceKind, SyncScope};
+use horae_core::importers::harvest::types::{ImportMode, SourceKind, SyncScope};
+use uuid::Uuid;
 
 use super::connect_banner::ConnectBanner;
 use super::connect_outcome::ConnectOutcome;
 use super::connection_card::ConnectionCard;
-use super::history_table::HistoryTable;
+use super::history_table::{self, HistoryTable};
+use super::import_card::ImportCard;
+use super::import_errors::ImportErrors;
 use super::mirror::MirrorPanel;
 use super::parity::ParitySummary;
-use super::run_panel::RunPanel;
 use super::{Conn, go_to_harvest, import_kinds, pause, presentation, use_connection};
-use crate::components::screen_state::{EmptyState, ErrorState, LOAD_FAILED, Loading};
-use crate::components::today::local_time;
+use crate::components::card::Card;
+use crate::components::screen_state::{EmptyState, ErrorState, LoadError, Skeleton, error_line};
+use crate::i18n::{Tr, use_tr};
 use crate::models::harvest_mirror::MirrorState;
 use crate::models::{CommitAvailability, JobErrorKind, JobStatus, RetryAvailability};
 use crate::route::Route;
 use crate::server_fns;
 
-/// The Harvest page: the connection, the two steps (Preview → Import) with
-/// the current run's progress in place, and the latest runs.
+/// The Harvest page: the connection with the one thing to do next, the latest
+/// run, parity, the mirror and the runs before. While the mirror is on or
+/// paused it comes first, in place of the import.
 #[component]
 pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
-    let tr = crate::i18n::use_tr();
+    let tr = use_tr();
     let mut status = use_connection();
     let mut mirror = use_resource(server_fns::mirror::harvest_mirror_status);
-    let mut history = use_signal(|| None::<Result<Vec<JobStatus>, String>>);
+    let mut history = use_signal(|| None::<Result<Vec<JobStatus>, ServerFnError>>);
     // Bumped to read the runs again after an action.
     let mut follow = use_signal(|| 0_u64);
-    let recheck = use_callback(move |_| status.restart());
-    let refresh_history = use_callback(move |_| follow += 1);
+    // Bumped when a run ends.
+    let mut ended = use_signal(|| 0_u64);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
 
@@ -38,16 +42,17 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
         async move {
             let mut was_active = false;
             loop {
-                let current = server_fns::list_harvest_import_jobs(None, Some(5), import_kinds())
-                    .await
-                    .map_err(|e| e.to_string());
+                let current =
+                    server_fns::list_harvest_import_jobs(None, Some(5), import_kinds()).await;
                 let active = matches!(&current, Ok(jobs) if jobs.iter().any(JobStatus::is_active));
-                if history.peek().as_ref() != Some(&current) {
+                let same = matches!((&*history.peek(), &current), (Some(Ok(before)), Ok(now)) if before == now);
+                if !same {
                     history.set(Some(current));
                 }
                 if !active {
                     if was_active {
                         status.restart();
+                        ended += 1;
                     }
                     return;
                 }
@@ -56,55 +61,62 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             }
         }
     });
-
+    let refresh_history = use_callback(move |_| follow += 1);
+    let recheck = use_callback(move |_| status.restart());
     let changed = use_callback(move |_: ()| {
         status.restart();
         mirror.restart();
         follow += 1;
     });
-    let run_changed = use_callback(move |_: Option<uuid::Uuid>| follow += 1);
 
     let conn = Conn::from_resource(&status);
-    let connection = conn.ready().cloned();
-    let generation = connection.as_ref().map(|s| s.account_generation);
-    let account = connection.as_ref().and_then(|s| s.account_id.clone());
-    let start = move |mode: ImportMode, sync: SyncScope| {
+    let generation = conn.ready().map(|s| s.account_generation);
+    // One way to run every action: refuse a second click, keep the error here.
+    let act = use_callback(move |action: Action| {
         spawn(async move {
             if *busy.peek() {
                 return;
             }
             busy.set(true);
             error.set(None);
-            if let Err(e) = server_fns::start_harvest_api_import(mode, sync, generation).await {
-                error.set(Some(e.to_string()));
+            let start = |mode, sync| server_fns::start_harvest_api_import(mode, sync, generation);
+            let result = match action {
+                Action::Connect => go_to_harvest().await,
+                Action::Preview => start(ImportMode::DryRun, SyncScope::Full).await.map(|_| ()),
+                Action::Sync => start(ImportMode::Commit, SyncScope::Incremental)
+                    .await
+                    .map(|_| ()),
+                Action::Import(id) => server_fns::commit_harvest_import_preview(id)
+                    .await
+                    .map(|_| ()),
+                Action::Continue(id) => server_fns::retry_harvest_import_job(id).await.map(|_| ()),
+                Action::Cancel(id) => server_fns::cancel_harvest_import_job(id).await.map(|_| ()),
+            };
+            if let Err(failure) = result {
+                let what = tr.harvest_action_failed(action.key());
+                error.set(Some(match error_line(&failure) {
+                    Some(reason) => tr.harvest_action_failed_because(reason, what),
+                    None => what,
+                }));
             }
-            follow += 1;
-            busy.set(false);
-        });
-    };
-    let connect = use_callback(move |_: ()| {
-        spawn(async move {
-            if *busy.peek() {
-                return;
-            }
-            busy.set(true);
-            error.set(None);
-            if let Err(e) = go_to_harvest().await {
-                error.set(Some(format!(
-                    "Could not start Harvest connection. Try connecting again. {e}"
-                )));
+            // A refusal usually means the run moved on, so it is read again too.
+            if action != Action::Connect {
+                follow += 1;
             }
             busy.set(false);
         });
     });
+    let connect = use_callback(move |_: ()| act.call(Action::Connect));
+    let cancel = use_callback(move |id: Uuid| act.call(Action::Cancel(id)));
 
     let jobs = match &*history.read() {
         Some(Ok(jobs)) => Some(jobs.clone()),
         _ => None,
     };
-    let latest_api = jobs.as_ref().and_then(|jobs| {
+    let latest = jobs.as_ref().and_then(|jobs| {
         jobs.iter()
             .find(|job| job.source == Some(SourceKind::HarvestApi))
+            .filter(|job| !of_previous_account(job))
             .cloned()
     });
     // Followed live, unlike `active_imports`, which is read with the connection.
@@ -121,156 +133,130 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             status.reconnect_required,
         ),
     };
-    let refused = mirror_refused
-        || (!mirrored
-            && latest_api.as_ref().is_some_and(|job| {
-                job.status == "failed" && job.error_kind == Some(JobErrorKind::ReconnectRequired)
-            }));
-    let step = if mirror_known {
-        Step::of(&conn, latest_api, mirrored)
+    let next = if mirror_known && jobs.is_some() {
+        Next::of(&conn, latest.as_ref(), mirrored, mirror_refused)
     } else {
-        Step::Loading
+        Next::Unknown
     };
-    let (first, second) = step.progress();
-    let csv_link = rsx! {
-        if !mirrored {
-            Link { to: Route::HarvestCsv {}, class: "text-sm", "data-testid": "use-csv", "Import a CSV export instead" }
+    let refused =
+        mirror_refused || matches!(&next, Next::Reconnect { forbidden, .. } if !*forbidden);
+    let (primary, secondary) = next.offers(tr);
+    let busy_now = busy();
+    let actions = rsx! {
+        if let Some(offer) = secondary {
+            button { r#type: "button", class: "btn btn-secondary", "data-testid": offer.id.to_owned(), disabled: busy_now,
+                onclick: move |_| act.call(offer.action), "{offer.label}"
+            }
+        }
+        match primary {
+            Some(Primary::Offer(offer)) => rsx! {
+                button { r#type: "button", class: "btn btn-primary", "data-testid": offer.id.to_owned(), disabled: busy_now,
+                    onclick: move |_| act.call(offer.action),
+                    if busy_now && offer.action == Action::Connect { {tr.harvest_connecting()} } else { "{offer.label}" }
+                }
+            },
+            Some(Primary::Running(label)) => rsx! {
+                button { r#type: "button", class: "btn btn-primary", disabled: true, "{label}" }
+            },
+            Some(Primary::Setup) => rsx! {
+                Link { to: Route::HarvestOAuth { focus: Default::default() }, class: "btn btn-primary",
+                    "data-testid": "setup-harvest-oauth", {tr.harvest_set_up()}
+                }
+            },
+            None => rsx! {},
         }
     };
+    let connected = conn.ready().is_some_and(|status| status.connected);
+    // While mirrored there is a run to show only if one started before.
+    let shown = latest.clone().filter(|job| !mirrored || job.is_active());
+    let failed_run = shown.as_ref().filter(|job| !job.is_active()).filter(|job| {
+        presentation::report(job).is_some_and(|report| presentation::totals(&report).errored > 0)
+    });
+    let announcement = latest
+        .as_ref()
+        .map(|job| {
+            tr.harvest_run_announcement(
+                presentation::run_label(job),
+                history_table::status(tr, job).1,
+            )
+        })
+        .unwrap_or_default();
 
     rsx! {
         div { class: "himp-page min-w-0",
-            ConnectionCard { connection: conn.clone(), refused, importing, on_changed: changed }
-            section { class: "card flex flex-col gap-6", aria_label: "Import from Harvest",
-                if let Some(failure) = outcome.0 {
-                    ConnectBanner { failure, busy: busy(), on_connect: connect }
-                }
-                ol { class: "himp-steps", aria_label: "Import steps",
-                    li { class: "himp-step", "data-state": first,
-                        aria_current: (first == "current").then_some("step"),
-                        aria_label: (first == "done").then_some("Preview, done"),
-                        span { class: "himp-step-dot", "1" } "Preview"
-                    }
-                    li { class: "himp-step-line", aria_hidden: "true" }
-                    li { class: "himp-step", "data-state": second,
-                        aria_current: (second == "current").then_some("step"),
-                        aria_label: (second == "done").then_some("Import, done"),
-                        span { class: "himp-step-dot", "2" } "Import"
-                    }
-                }
-                match &step {
-                    Step::Loading => rsx! { Loading { label: "Checking connection…" } },
-                    // The detail is a transport message; the state says what to do instead.
-                    Step::Unavailable(_) => rsx! {
+            ConnectionCard { connection: conn.clone(), refused, importing, csv: mirror_known && !mirrored, on_changed: changed, actions }
+            // Always mounted, so that a run ending is announced.
+            p { class: "sr-only", role: "status", "{announcement}" }
+            if let Some(failure) = outcome.0 {
+                div { class: "mb-6", ConnectBanner { failure, busy: busy_now, on_connect: connect } }
+            }
+            if let Some(message) = error() {
+                div { class: "alert alert-danger mb-6", role: "alert", "data-testid": "action-error", "{message}" }
+            }
+            if mirrored {
+                MirrorPanel { status: mirror }
+            }
+            match (&conn, &*history.read(), shown.clone()) {
+                (Conn::Err(_), ..) => rsx! {
+                    Card { title: tr.harvest_import_title(), id: "import-title", focusable: true, flush: true,
                         ErrorState {
-                            title: "Could not check Harvest connection",
-                            body: "The connection status did not load.",
-                            retry_id: "recheck-connection",
-                            onretry: recheck,
-                            inset: true,
-                            actions: csv_link,
+                            title: tr.harvest_connection_failed(),
+                            body: tr.harvest_connection_failed_hint(),
+                            retry_id: "recheck-connection", onretry: recheck,
+                            focus_on_recovery: "import-title", inset: true,
                         }
-                    },
-                    Step::Setup => rsx! {
-                        div { class: "flex flex-col gap-4",
-                            h2 { class: "card-title m-0", "Set up the Harvest OAuth app" }
-                            p { class: "text-sm text-secondary", "Set up the Harvest OAuth app before connecting." }
-                            div { class: "flex gap-4 items-center flex-wrap",
-                                Link { to: Route::HarvestOAuth { focus: Default::default() }, class: "btn btn-primary", "data-testid": "setup-harvest-oauth", "Set up OAuth app" }
-                                {csv_link}
-                            }
+                    }
+                },
+                (_, _, Some(job)) => rsx! {
+                    div { class: if mirrored { "mt-6" },
+                        ImportCard { job, busy: busy_now, on_cancel: cancel }
+                    }
+                },
+                _ if mirrored => rsx! {},
+                // History shows this failure, with the way to try again.
+                (_, Some(Err(_)), _) => rsx! {},
+                (Conn::Loading, ..) | (_, None, _) => rsx! {
+                    Card { title: tr.harvest_import_title(), id: "import-title", focusable: true, flush: true,
+                        Skeleton { rows: 6, columns: 5, label: tr.harvest_import_loading() }
+                    }
+                },
+                (Conn::Ready(status), ..) => rsx! {
+                    Card { title: tr.harvest_import_title(), id: "import-title", focusable: true, flush: true,
+                        if !status.configured {
+                            EmptyState { icon: "import", title: tr.harvest_import_empty(), body: tr.harvest_import_empty_set_up(), inset: true }
+                        } else if !status.connected {
+                            EmptyState { icon: "import", title: tr.harvest_import_empty(), body: tr.harvest_import_empty_connect(), inset: true }
+                        } else if status.has_provenance {
+                            EmptyState { icon: "import", title: tr.harvest_import_empty_recent(), inset: true }
+                        } else {
+                            EmptyState { icon: "import", title: tr.harvest_import_empty_preview(), body: tr.harvest_import_empty_preview_hint(), inset: true }
                         }
-                    },
-                    Step::Connect { bound } => rsx! {
-                        div { class: "flex flex-col gap-4",
-                            h2 { class: "card-title m-0",
-                                if *bound { "Reconnect your Harvest account" } else { "Connect your Harvest account" }
-                            }
-                            p { class: "text-sm text-secondary",
-                                if *bound { "Imported data and the account binding are kept. Harvest asks you to approve read-only access again." }
-                                else { "Harvest asks you to approve read-only access. Afterwards you come back here to preview the import." }
-                            }
-                            div { class: "flex gap-4 items-center flex-wrap",
-                                button { r#type: "button", class: "btn btn-primary", "data-testid": "connect-harvest".to_owned(),
-                                    disabled: busy(), onclick: move |_| connect.call(()),
-                                    if busy() { "Connecting…" } else if *bound { "Reconnect Harvest" } else { "Connect Harvest" }
-                                }
-                                {csv_link}
-                            }
-                        }
-                    },
-                    Step::Ready => rsx! {
-                        div { class: "flex flex-col gap-4",
-                            h2 { class: "card-title m-0", "See what Harvest would bring in" }
-                            p { class: "text-sm text-secondary",
-                                "The preview reads clients, projects, tasks, people and time entries, and lists anything that can't be imported. Nothing in Horae changes until you import."
-                            }
-                            div { class: "flex gap-4 items-center flex-wrap",
-                                button { r#type: "button", class: "btn btn-primary", "data-testid": "preview-api".to_owned(),
-                                    disabled: busy(), onclick: move |_| start(ImportMode::DryRun, SyncScope::Full),
-                                    "Start preview"
-                                }
-                                {csv_link}
-                            }
-                        }
-                    },
-                    Step::Run(job) => rsx! {
-                        for job in [job.clone()] {
-                            RunPanel { key: "{job.id}", job, account: account.clone(), generation, can_start: !mirrored, on_change: run_changed, summary: true }
-                        }
-                    },
-                    Step::Imported(last) => rsx! {
-                        div { class: "flex flex-col gap-4",
-                            h2 { class: "card-title m-0", "Harvest is imported" }
-                            if last.is_some() || !mirrored {
-                                p { class: "text-sm text-secondary",
-                                    if let Some(job) = last { "{imported_line(job)} " }
-                                    if !mirrored { "To bring in what changed in Harvest since then, sync. Edits you made in Horae are kept." }
-                                }
-                            }
-                            div { class: "flex gap-4 items-center flex-wrap",
-                                if mirror_refused {
-                                    button { r#type: "button", class: "btn btn-primary", "data-testid": "reconnect".to_owned(),
-                                        disabled: busy(), onclick: move |_| connect.call(()),
-                                        {tr.harvest_reconnect()}
-                                    }
-                                } else if !mirrored {
-                                    button { r#type: "button", class: "btn btn-primary", "data-testid": "resync".to_owned(),
-                                        disabled: busy(), onclick: move |_| start(ImportMode::Commit, SyncScope::Incremental),
-                                        "Sync changes"
-                                    }
-                                }
-                                if let Some(job) = last {
-                                    Link { to: Route::HarvestRun { id: job.id }, class: "text-sm", "View the import" }
-                                }
-                            }
-                        }
-                    },
-                }
-                if let Some(message) = error() {
-                    div { class: "alert alert-danger", role: "alert", "{message}" }
-                }
+                    }
+                },
             }
-            if connection.as_ref().is_some_and(|status| status.connected) {
-                ParitySummary {}
+            for id in failed_run.map(|job| job.id) {
+                ImportErrors { key: "{id}", id }
             }
-            MirrorPanel { status: mirror }
+            if connected {
+                ParitySummary { refresh: ended }
+            }
+            if !mirrored {
+                MirrorPanel { status: mirror }
+            }
             section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "history-title",
                 // The flush table draws its own rule under the header; the other states need one.
-                div { class: if matches!(&*history.read(), Some(Ok(jobs)) if !jobs.is_empty()) { "flex items-center justify-between gap-3 px-6 py-4" } else { "flex items-center justify-between gap-3 px-6 py-4 border-b" },
-                    h2 { id: "history-title", tabindex: "-1", class: "card-title m-0", "History" }
-                    Link { to: Route::HarvestRuns {}, class: "text-sm", "data-testid": "all-runs", "All runs" }
+                div { class: if jobs.as_ref().is_some_and(|jobs| !jobs.is_empty()) { "flex items-center justify-between gap-3 px-6 py-4" } else { "flex items-center justify-between gap-3 px-6 py-4 border-b" },
+                    h2 { id: "history-title", tabindex: "-1", class: "card-title m-0", {tr.harvest_history_title()} }
+                    Link { to: Route::HarvestRuns {}, class: "text-sm", "data-testid": "all-runs", {tr.harvest_history_all()} }
                 }
                 match &*history.read() {
-                    None => rsx! { Loading { label: "Loading runs…", class: "p-5" } },
-                    Some(Err(_)) => rsx! {
-                        ErrorState { title: "Could not load runs", body: LOAD_FAILED,
-                            retry_id: "refresh-history", onretry: refresh_history,
-                            focus_on_recovery: "history-title", inset: true,
-                        }
+                    None => rsx! { Skeleton { rows: 3, columns: 6, label: tr.harvest_history_loading() } },
+                    Some(Err(failure)) => rsx! {
+                        LoadError { error: failure.clone(), what: tr.harvest_history_what(), retry: refresh_history,
+                            retry_id: "refresh-history", focus_on_recovery: "history-title", inset: true }
                     },
                     Some(Ok(jobs)) if jobs.is_empty() => rsx! {
-                        EmptyState { icon: "import", title: "No runs yet", body: "Start a preview to create one.", inset: true }
+                        EmptyState { icon: "import", title: tr.harvest_history_empty(), inset: true }
                     },
                     Some(Ok(jobs)) => rsx! { HistoryTable { jobs: jobs.clone(), flush: true } },
                 }
@@ -279,26 +265,81 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     }
 }
 
-/// Where the Harvest page stands. A run is shown while it is active, when it
-/// stopped, or when it is a preview that can still be imported.
-#[derive(Clone, PartialEq)]
-enum Step {
-    Loading,
-    Unavailable(String),
-    Setup,
-    Connect { bound: bool },
-    Ready,
-    Run(JobStatus),
-    Imported(Option<JobStatus>),
+/// A run of a Harvest account no longer connected says nothing of this one.
+fn of_previous_account(job: &JobStatus) -> bool {
+    job.retry_availability == RetryAvailability::PreviousAccount
+        || job.commit_availability == CommitAvailability::PreviousAccount
 }
 
-impl Step {
-    /// `mirrored`: the mirror is on or paused, so a run can only be watched.
-    fn of(conn: &Conn, latest: Option<JobStatus>, mirrored: bool) -> Self {
-        let status = match conn {
-            Conn::Loading => return Self::Loading,
-            Conn::Err(detail) => return Self::Unavailable(detail.clone()),
-            Conn::Ready(status) => status,
+#[derive(Clone, Copy, PartialEq)]
+enum Action {
+    Connect,
+    Preview,
+    Sync,
+    Import(Uuid),
+    Continue(Uuid),
+    Cancel(Uuid),
+}
+
+impl Action {
+    fn key(self) -> &'static str {
+        match self {
+            Self::Connect => "connect",
+            Self::Preview => "preview",
+            Self::Sync => "sync",
+            Self::Import(_) => "import",
+            Self::Continue(_) => "continue",
+            Self::Cancel(_) => "cancel",
+        }
+    }
+}
+
+/// A button of the header.
+#[derive(Clone, PartialEq)]
+struct Offer {
+    id: &'static str,
+    label: String,
+    action: Action,
+}
+
+impl Offer {
+    fn new(id: &'static str, label: String, action: Action) -> Self {
+        Self { id, label, action }
+    }
+}
+
+enum Primary {
+    Offer(Offer),
+    /// A run is under way: the action is there, and waits.
+    Running(String),
+    Setup,
+}
+
+/// What there is to do next on the page.
+#[derive(Clone, PartialEq)]
+enum Next {
+    /// Not known yet, or the mirror does it.
+    Unknown,
+    Setup,
+    Connect {
+        bound: bool,
+    },
+    /// Harvest refused the connection or, `forbidden`, its user's permissions.
+    Reconnect {
+        forbidden: bool,
+        stopped: Option<JobStatus>,
+    },
+    Running(JobStatus),
+    Continue(JobStatus),
+    Import(JobStatus),
+    Sync,
+    Preview,
+}
+
+impl Next {
+    fn of(conn: &Conn, latest: Option<&JobStatus>, mirrored: bool, mirror_refused: bool) -> Self {
+        let Some(status) = conn.ready() else {
+            return Self::Unknown;
         };
         if !status.configured {
             return Self::Setup;
@@ -308,50 +349,121 @@ impl Step {
                 bound: status.account_id.is_some(),
             };
         }
-        match latest {
-            Some(job)
-                if job.is_active()
-                    || (!mirrored
-                        && ((job.can_retry()
-                            && job.retry_availability == RetryAvailability::Available)
-                            || job.commit_availability == CommitAvailability::Available)) =>
-            {
-                Self::Run(job)
+        if mirror_refused {
+            return Self::Reconnect {
+                forbidden: false,
+                stopped: None,
+            };
+        }
+        if let Some(job) = latest.filter(|job| job.is_active()) {
+            return Self::Running(job.clone());
+        }
+        if mirrored {
+            return Self::Unknown;
+        }
+        let Some(job) = latest else {
+            return if status.has_provenance {
+                Self::Sync
+            } else {
+                Self::Preview
+            };
+        };
+        let retryable = job.can_retry() && job.retry_availability == RetryAvailability::Available;
+        let refusal = match job.error_kind.filter(|_| job.status == "failed") {
+            Some(JobErrorKind::ReconnectRequired) => Some(false),
+            Some(
+                JobErrorKind::Forbidden
+                | JobErrorKind::CollectionForbidden(_)
+                | JobErrorKind::InvoicesForbidden,
+            ) => Some(true),
+            Some(JobErrorKind::Unavailable) | None => None,
+        };
+        if let Some(forbidden) = refusal {
+            Self::Reconnect {
+                forbidden,
+                stopped: retryable.then(|| job.clone()),
             }
-            Some(job) if job.mode == Some(ImportMode::Commit) && job.status == "succeeded" => {
-                Self::Imported(Some(job))
-            }
-            _ if status.has_provenance || mirrored => Self::Imported(None),
-            _ => Self::Ready,
+        } else if retryable {
+            Self::Continue(job.clone())
+        } else if job.commit_availability == CommitAvailability::Available {
+            Self::Import(job.clone())
+        } else if status.has_provenance
+            || (job.mode == Some(ImportMode::Commit) && job.status == "succeeded")
+        {
+            Self::Sync
+        } else {
+            Self::Preview
         }
     }
 
-    /// The Preview and Import steps' states: "current", "done" or "".
-    fn progress(&self) -> (&'static str, &'static str) {
-        match self {
-            Self::Ready => ("current", ""),
-            Self::Run(job) if job.mode == Some(ImportMode::Commit) => ("done", "current"),
-            Self::Run(job) if job.status == "succeeded" => ("done", "current"),
-            Self::Run(_) => ("current", ""),
-            Self::Imported(_) => ("done", "done"),
-            _ => ("", ""),
-        }
+    /// The header's main action, and the other one when there is a choice.
+    fn offers(&self, tr: Tr) -> (Option<Primary>, Option<Offer>) {
+        let continue_run = |job: &JobStatus| {
+            Offer::new(
+                "retry-run",
+                tr.harvest_continue(run_key(job)),
+                Action::Continue(job.id),
+            )
+        };
+        let preview_again =
+            || Offer::new("new-preview", tr.harvest_preview_again(), Action::Preview);
+        let (primary, secondary) = match self {
+            Self::Unknown => return (None, None),
+            Self::Setup => return (Some(Primary::Setup), None),
+            Self::Running(job) => {
+                let label = tr.harvest_running(run_key(job));
+                return (Some(Primary::Running(label)), None);
+            }
+            Self::Connect { bound } => {
+                let label = if *bound {
+                    tr.harvest_reconnect()
+                } else {
+                    tr.harvest_connect()
+                };
+                (Offer::new("connect-harvest", label, Action::Connect), None)
+            }
+            Self::Reconnect { forbidden, stopped } => {
+                let label = if *forbidden {
+                    tr.harvest_reconnect_administrator()
+                } else {
+                    tr.harvest_reconnect()
+                };
+                (
+                    Offer::new("reconnect", label, Action::Connect),
+                    stopped.as_ref().map(continue_run),
+                )
+            }
+            Self::Continue(job) => (
+                continue_run(job),
+                (job.mode != Some(ImportMode::Commit)).then(preview_again),
+            ),
+            Self::Import(job) => {
+                let ready = presentation::report(job)
+                    .map_or(0, |report| presentation::ready_and_skipped(&report).0);
+                let label = tr.harvest_import_records_action(
+                    i64::try_from(ready).unwrap_or(i64::MAX),
+                    presentation::count(ready),
+                );
+                (
+                    Offer::new("commit-preview", label, Action::Import(job.id)),
+                    Some(preview_again()),
+                )
+            }
+            Self::Sync => (Offer::new("resync", tr.harvest_sync(), Action::Sync), None),
+            Self::Preview => (
+                Offer::new("preview-api", tr.harvest_preview(), Action::Preview),
+                None,
+            ),
+        };
+        (Some(Primary::Offer(primary)), secondary)
     }
 }
 
-fn imported_line(job: &JobStatus) -> String {
-    let Some(report) = job
-        .report
-        .clone()
-        .and_then(|value| serde_json::from_value::<ImportReport>(value).ok())
-    else {
-        return String::new();
-    };
-    let (ready, skipped) = presentation::ready_and_skipped(&report);
-    let when = local_time(job.finished_at.unwrap_or(job.created_at)).format("%d %b %Y, %H:%M");
-    format!(
-        "{} records imported on {when}; {} skipped.",
-        presentation::count(ready),
-        presentation::count(skipped)
-    )
+/// Which of a preview, an import and a sync a run is, for the catalog.
+fn run_key(job: &JobStatus) -> &'static str {
+    match (job.mode, job.sync) {
+        (Some(ImportMode::Commit), Some(SyncScope::Incremental)) => "sync",
+        (Some(ImportMode::Commit), _) => "import",
+        _ => "preview",
+    }
 }

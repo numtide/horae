@@ -13,8 +13,8 @@ mod harvest;
 #[allow(unused_imports)]
 pub(crate) use harvest::parity_link_path;
 pub use harvest::{
-    ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestParity, HarvestRun,
-    HarvestRuns, SecretFocus,
+    ConnectOutcome, HarvestCsv, HarvestMirrorPasses, HarvestOAuth, HarvestOverview, HarvestParity,
+    HarvestRun, HarvestRuns, SecretFocus,
 };
 
 /// The sources Horae imports from: the Harvest API and a Harvest CSV export.

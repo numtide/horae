@@ -29,8 +29,14 @@ mod entity_table;
 mod error_groups;
 #[path = "harvest/history_table.rs"]
 mod history_table;
+#[path = "harvest/import_card.rs"]
+mod import_card;
+#[path = "harvest/import_errors.rs"]
+mod import_errors;
 #[path = "harvest/mirror.rs"]
 mod mirror;
+#[path = "harvest/mirror_passes.rs"]
+mod mirror_passes;
 #[path = "harvest/missing_people.rs"]
 mod missing_people;
 #[path = "harvest/missing_person_row.rs"]
@@ -60,6 +66,7 @@ mod runs;
 
 pub use connect_outcome::{ConnectOutcome, SecretFocus};
 pub use csv::HarvestCsv;
+pub use mirror_passes::HarvestMirrorPasses;
 pub use oauth::HarvestOAuth;
 pub use overview::HarvestOverview;
 pub use parity::HarvestParity;
@@ -91,8 +98,9 @@ impl Conn {
         status: &Resource<Result<ConnectionStatus, ServerFnError>>,
     ) -> Self {
         match (&*status.state().read(), &*status.read_unchecked()) {
-            (UseResourceState::Pending, _) | (_, None) => Self::Loading,
+            // What is known stays while it is read again.
             (_, Some(Ok(s))) => Self::Ready(s.clone()),
+            (UseResourceState::Pending, _) | (_, None) => Self::Loading,
             (_, Some(Err(e))) => Self::Err(e.to_string()),
         }
     }
@@ -102,7 +110,6 @@ impl Conn {
             Self::Loading => "Checking connection…",
             Self::Err(_) => "Status unavailable",
             Self::Ready(s) if !s.configured => "Not configured",
-            Self::Ready(s) if s.connected && s.token_expired => "Token expired",
             Self::Ready(s) if s.connected => "Connected",
             Self::Ready(s) if s.account_id.is_some() => "Disconnected",
             Self::Ready(_) => "Not connected",
@@ -112,7 +119,6 @@ impl Conn {
     /// The badge class that goes with [`Self::label`].
     pub(super) fn tone(&self) -> &'static str {
         match self {
-            Self::Ready(s) if s.connected && s.token_expired => "badge-warning",
             Self::Ready(s) if s.connected => "badge-success",
             Self::Err(_) => "badge-danger",
             _ => "badge-neutral",
@@ -150,6 +156,17 @@ fn entity_label(e: EntityType) -> &'static str {
         EntityType::Person => "People",
         EntityType::Invoice => "Invoices",
         EntityType::TimeEntry => "Time entries",
+    }
+}
+
+/// One label and value of a card's `dl.fact-rows`.
+#[component]
+fn Fact(#[props(into)] label: String, children: Element) -> Element {
+    rsx! {
+        div {
+            dt { "{label}" }
+            dd { {children} }
+        }
     }
 }
 
