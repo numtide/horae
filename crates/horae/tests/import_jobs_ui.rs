@@ -1604,7 +1604,6 @@ mod server_fns {
             days_since_unexplained: None,
             ready: false,
             checking: false,
-            all_months_checked: false,
             mirror_ready: false,
         })
     }

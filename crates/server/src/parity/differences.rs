@@ -88,12 +88,16 @@ pub async fn by_cause(
     let mut rules: BTreeMap<String, ParityImpact> = BTreeMap::new();
     for row in rows {
         if let Some(rule) = row.rule {
-            add(
-                rules.entry(rule).or_default(),
-                row.minutes,
-                &row.currency,
-                row.cents,
-            );
+            // Every report repeats the same time: the clients' months, where
+            // each entry is once, stand for all of them.
+            if row.layer == Layer::Records.as_str() || row.entity == "report_client" {
+                add(
+                    rules.entry(rule).or_default(),
+                    row.minutes,
+                    &row.currency,
+                    row.cents,
+                );
+            }
             continue;
         }
         if row.layer == Layer::Records.as_str() {

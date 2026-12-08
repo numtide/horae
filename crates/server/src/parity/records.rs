@@ -939,6 +939,13 @@ impl HoraeEntry {
     }
 }
 
+/// The minutes Harvest bills an entry for: its hours after the account's
+/// rounding. Negative for a correction.
+fn billed_minutes(entry: &ApiTimeEntry) -> i64 {
+    let hours = entry.rounded_hours.as_ref().unwrap_or(&entry.hours);
+    super::signed_minutes(hours).unwrap_or_default()
+}
+
 /// What Harvest bills for `minutes` of an entry: nothing on a fixed-fee
 /// project, which bills its fee.
 fn harvest_worth(entry: &ApiTimeEntry, scope: &Scope, minutes: i64, currency: &str) -> i64 {
@@ -1035,6 +1042,8 @@ async fn time_entries(
     // A correction is compared within its original: Horae's entry holds the
     // net of both, so Harvest's side is their minutes summed.
     let mut corrected: HashMap<Uuid, (i64, bool)> = HashMap::new();
+    // What those corrections take off the minutes Harvest bills.
+    let mut corrected_billed: HashMap<Uuid, i64> = HashMap::new();
     for entry in &harvest.entries {
         if provenance.is_correction(entry.id)
             && let Some(id) = provenance.horae(EntityType::TimeEntry, entry.id)
@@ -1042,6 +1051,7 @@ async fn time_entries(
             let (sum, in_flight) = corrected.entry(id).or_default();
             *sum += super::signed_minutes(&entry.hours).unwrap_or_default();
             *in_flight |= in_flight_of(entry);
+            *corrected_billed.entry(id).or_default() += billed_minutes(entry);
         }
     }
     for entry in &harvest.entries {
@@ -1069,7 +1079,7 @@ async fn time_entries(
                     .unwrap_or_default();
                 ids.impact = Impact {
                     minutes,
-                    cents: harvest_worth(entry, scope, minutes, &currency),
+                    cents: harvest_worth(entry, scope, billed_minutes(entry), &currency),
                     currency,
                 };
                 ids.subject = Some(ParitySubject {
@@ -1193,9 +1203,10 @@ async fn time_entries(
             ids.impact.minutes = (harvest - i64::from(row.minutes)).abs();
         }
         if ["minutes", "rate", "billable"].into_iter().any(differs) {
-            // The same minutes are worth what the reports round them to.
+            // Both sides as they bill them, after rounding.
             let minutes = if differs("minutes") {
-                harvest_minutes.unwrap_or_default()
+                let correction = corrected_billed.get(&row.id).copied();
+                billed_minutes(entry) + correction.unwrap_or_default()
             } else {
                 row.effective_minutes
             };

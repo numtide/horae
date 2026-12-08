@@ -183,7 +183,8 @@ differing fields or their values, so a difference whose value moves between runs
 total, an entry edited again) or that another field joins is still the same finding. It is
 `confirmed` when the latest earlier completed run that compared its scope had it too: for a month
 or a week of the totals layer, the latest run whose `months` or `weeks` include it; for anything
-else, the previous run; in the operations layer, from its first run. Unexplained = confirmed and
+else, the previous run; in the operations layer, from its first run. A record that differed in other
+fields only, not in the one that now names it (Differences, below), is seen for the first time. Unexplained = confirmed and
 not `known`; pending = first seen and not `known`.
 
 A not-compared finding (`in_flight`, `stale`, `deletion_pending`) is fingerprinted with the class it
@@ -315,9 +316,10 @@ beside the import ones:
 | `records` | `harvest_parity_records` | `/api/import/harvest/parity/records` | 50 records of one cause, from an offset |
 | `findings` | (CSV route) | | a run's findings, by run id or job id |
 
-The mirror can be turned on (`mirror_ready`) when the latest completed run has no unexplained and
-no new differences, and a run over every month has completed since the last import. Nothing
-enforces it: `mirror enable` does not look.
+The mirror can be turned on (`mirror_ready`) when the latest run over every month since the last
+import has no unexplained and no new differences, and no run after it has any. A nightly run skips
+months, so a clean one never makes the mirror ready; after a run finds a difference, it takes
+another clean run over every month. Nothing enforces it: `mirror enable` does not look.
 
 ## Differences
 
@@ -325,7 +327,8 @@ A cause is a layer, an entity, a class and one more word: the field that names a
 one that moves hours or money most directly when several differ), a replay's action, or nothing
 for a missing or extra record and for a report's row. Each cause has its records, how many of its
 findings are confirmed and new, when the oldest was first seen, and its impact. Causes are listed by
-layer, then by amount, hours and records. Explained results are counted by rule.
+layer, then by amount, hours and records. Explained results are counted by rule; their impact adds up
+records and the clients' monthly totals only, since the other reports repeat the same time.
 
 The impact is how far apart the sides are, as absolute minutes and hundredths per currency. It is
 computed when the run compares, because afterwards nothing holds Harvest's side of a missing
@@ -333,7 +336,7 @@ record:
 
 - a missing or extra time entry counts whole: its minutes, and what it bills;
 - an entry that differs in minutes, rate or billable counts the gap in minutes and in what each
-  side bills;
+  side bills, both after time rounding;
 - a fixed fee counts the gap between the fees;
 - an invoice or an aggregate counts its widest gap in hours and in an amount, or whole when one
   side lacks it.

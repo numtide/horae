@@ -80,16 +80,6 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
     )
     .fetch_one(&mut **tx)
     .await?;
-    let all_months_checked = all_months_checked(tx, org_id).await?;
-    let clean = sqlx::query_scalar!(
-        r#"SELECT unexplained = 0 AND pending = 0 AS "clean!" FROM harvest_parity_runs
-            WHERE org_id = $1 AND status IN ('succeeded', 'partial')
-            ORDER BY started_at DESC, id DESC LIMIT 1"#,
-        org_id
-    )
-    .fetch_optional(&mut **tx)
-    .await?
-    .unwrap_or(false);
     Ok(ParityOverview {
         schedule: schedule(tx, org_id).await?,
         runs: parity::store::runs(&mut **tx, org_id, None, None, 10)
@@ -98,21 +88,26 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
         days_since_unexplained: last_unexplained.map(|at| (Utc::now() - at).num_days()),
         ready: ready(tx, org_id).await?,
         checking,
-        all_months_checked,
-        mirror_ready: clean && all_months_checked,
+        mirror_ready: mirror_ready(tx, org_id).await?,
     })
 }
 
-/// Whether a run over every month has completed on the data Horae holds: the
-/// last import's.
-async fn all_months_checked(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
+/// Whether the mirror can be turned on: the latest run over every month, on
+/// the last import's data, is clean, and so is every run after it. A nightly
+/// run skips months, so it can spoil that and never restore it.
+async fn mirror_ready(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
     let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
         return Ok(false);
     };
     Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM harvest_parity_runs
-                          WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
-                            AND import_job_id = $2) AS "checked!""#,
+        r#"SELECT COALESCE(bool_and(r.unexplained = 0 AND r.pending = 0), false) AS "ready!"
+             FROM harvest_parity_runs r
+             JOIN (SELECT started_at, id FROM harvest_parity_runs
+                    WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
+                      AND import_job_id = $2
+                    ORDER BY started_at DESC, id DESC LIMIT 1) whole
+               ON (r.started_at, r.id) >= (whole.started_at, whole.id)
+            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')"#,
         org_id,
         snapshot.import_job_id,
     )
@@ -239,6 +234,7 @@ pub async fn records(
     offset: i64,
 ) -> Result<ParityRecords, OpError> {
     actor.require_administrator()?;
+    summary(tx, actor.org_id(), run_id).await?;
     parity::differences::records(tx, actor.org_id(), run_id, group, offset)
         .await
         .map_err(storage)

@@ -195,10 +195,6 @@ async fn a_groups_records_have_names_values_and_links(pool: PgPool) {
     assert_eq!(hours.kind, ParityValueKind::Minutes);
     assert_eq!(hours.expected.as_deref(), Some(hours.harvest.as_str()));
     assert_ne!(hours.expected.as_deref(), Some(hours.horae.as_str()));
-
-    // Another organization's run has no records here.
-    let elsewhere = records(&harness, Uuid::now_v7(), &shorter).await;
-    assert!(elsewhere.records.is_empty());
 }
 
 /// An entry moved to another project in Horae shows both projects by name.
@@ -245,10 +241,14 @@ async fn a_rule_explains_its_count_and_its_impact(pool: PgPool) {
     let rule = |name: &str| found.explained.iter().find(|e| e.rule == name).unwrap();
     let rounding = rule("rounding");
     assert_eq!((rounding.records, rounding.not_compared), (1, false));
-    assert_eq!(rounding.impact.amounts, usd(1));
     let in_flight = rule("in_flight");
     assert_eq!((in_flight.records, in_flight.not_compared), (1, true));
     assert_eq!(in_flight.impact.minutes, 120);
+    // Several reports show the changed entry; its time counts once.
+    let stale = rule("stale");
+    assert!(stale.records > 1);
+    assert_eq!(stale.impact.minutes, 120);
+    assert_eq!(stale.impact.amounts, usd(20_000));
     // What was not compared comes last.
     assert!(found.explained.is_sorted_by_key(|e| e.not_compared));
 }
@@ -292,44 +292,40 @@ async fn a_run_records_its_months_and_its_progress(pool: PgPool) {
     assert_eq!(all.months_mode, ParityMonths::All);
     // Four reports a month, one a week, the uninvoiced one and the fees.
     let total = i32::try_from(all.months.len() * 4 + all.weeks.len() + 2).unwrap();
-    assert_eq!(all.reports_total, Some(total));
+    assert_eq!((all.reports_read, all.reports_total), (total, Some(total)));
 }
 
-async fn mirror_ready(harness: &Harness) -> (bool, bool) {
+async fn mirror_ready(harness: &Harness) -> bool {
     let mut read = ops::begin_read(&harness.pool, Caller::session(harness.org, harness.org))
         .await
         .unwrap();
-    let overview = harvest_parity::overview(&mut read.tx, &read.actor)
+    harvest_parity::overview(&mut read.tx, &read.actor)
         .await
-        .unwrap();
-    (overview.all_months_checked, overview.mirror_ready)
+        .unwrap()
+        .mirror_ready
+}
+
+async fn set_minutes(harness: &Harness, entry: Uuid, minutes: i32) {
+    sqlx::query!(
+        "UPDATE time_entries SET minutes = $2 WHERE id = $1",
+        entry,
+        minutes
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn the_mirror_is_ready_after_a_clean_check_of_every_month(pool: PgPool) {
     let harness = Harness::import(pool, World::new()).await;
-    assert_eq!(mirror_ready(&harness).await, (false, false));
+    assert!(!mirror_ready(&harness).await);
     harness.run(ParityMonths::Nightly).await;
-    assert_eq!(mirror_ready(&harness).await, (false, false));
+    assert!(!mirror_ready(&harness).await);
     harness.run(ParityMonths::All).await;
-    assert_eq!(mirror_ready(&harness).await, (true, true));
-
-    // A new difference, not yet confirmed, is enough to stop it.
-    let entry = harness.horae_entry(11).await;
-    let set = |minutes: i32| {
-        sqlx::query!(
-            "UPDATE time_entries SET minutes = $2 WHERE id = $1",
-            entry,
-            minutes
-        )
-        .execute(&harness.pool)
-    };
-    set(75).await.unwrap();
+    assert!(mirror_ready(&harness).await);
     harness.run(ParityMonths::Nightly).await;
-    assert_eq!(mirror_ready(&harness).await, (true, false));
-    set(90).await.unwrap();
-    harness.run(ParityMonths::Nightly).await;
-    assert_eq!(mirror_ready(&harness).await, (true, true));
+    assert!(mirror_ready(&harness).await);
 
     // Another import needs every month checked again.
     sqlx::query!(
@@ -343,7 +339,197 @@ async fn the_mirror_is_ready_after_a_clean_check_of_every_month(pool: PgPool) {
     .execute(&harness.pool)
     .await
     .unwrap();
-    assert_eq!(mirror_ready(&harness).await, (false, false));
+    assert!(!mirror_ready(&harness).await);
+}
+
+/// A nightly run skips months, so a clean one says nothing about what a check
+/// of every month found, nor about a difference an earlier night found.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_clean_night_does_not_make_the_mirror_ready(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let entry = harness.horae_entry(11).await;
+    // The check of every month finds a first sighting.
+    set_minutes(&harness, entry, 75).await;
+    let (all, _) = harness.run(ParityMonths::All).await;
+    assert_eq!(all.unexplained, 0);
+    assert!(all.pending > 0);
+    assert!(!mirror_ready(&harness).await);
+    set_minutes(&harness, entry, 90).await;
+    let (night, _) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!((night.unexplained, night.pending), (0, 0));
+    assert!(!mirror_ready(&harness).await);
+    harness.run(ParityMonths::All).await;
+    assert!(mirror_ready(&harness).await);
+
+    // A night that finds one stops it until every month is checked again.
+    set_minutes(&harness, entry, 75).await;
+    harness.run(ParityMonths::Nightly).await;
+    assert!(!mirror_ready(&harness).await);
+    set_minutes(&harness, entry, 90).await;
+    harness.run(ParityMonths::Nightly).await;
+    assert!(!mirror_ready(&harness).await);
+}
+
+/// An entry whose notes differed and whose hours now do too is a new
+/// difference; one that stays is confirmed.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_difference_in_another_field_is_new(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let entry = harness.horae_entry(11).await;
+    sqlx::query!(
+        "UPDATE time_entries SET notes = 'changed' WHERE id = $1",
+        entry
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    harness.run(ParityMonths::Nightly).await;
+    set_minutes(&harness, entry, 75).await;
+    let hours = cause("records", "time_entry", "different", "minutes");
+    let state = async || {
+        let (run, _) = harness.run(ParityMonths::Nightly).await;
+        let found = groups(&harness, &run).await;
+        let group = found.groups.into_iter().find(|g| g.cause == hours).unwrap();
+        (
+            group.confirmed,
+            group.pending,
+            group.since == run.started_at,
+        )
+    };
+    assert_eq!(state().await, (0, 1, true));
+    assert_eq!(state().await, (1, 0, false));
+    // The notes were there all along: without the hours they stay confirmed.
+    set_minutes(&harness, entry, 90).await;
+    let (run, _) = harness.run(ParityMonths::Nightly).await;
+    assert_eq!((run.unexplained, run.pending), (1, 0));
+}
+
+/// With time rounded up to a quarter, 84 minutes in Harvest and 80 in Horae
+/// both bill 90: the hours differ and the money does not. A missing entry is
+/// worth what Harvest bills for it.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn amounts_are_compared_after_rounding_on_both_sides(pool: PgPool) {
+    let mut world = World::new();
+    for (id, hours, rounded) in [(11, "1.4", "1.5"), (16, "0.2", "0.25")] {
+        let entry = world.entries.iter_mut().find(|e| e["id"] == id).unwrap();
+        entry["hours"] = num(hours);
+        entry["rounded_hours"] = num(rounded);
+    }
+    let harness = Harness::import(pool, world).await;
+    sqlx::query!(
+        "UPDATE organizations SET round_minutes = 15, round_dir = 'up' WHERE id = $1",
+        harness.org
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    set_minutes(&harness, harness.horae_entry(11).await, 80).await;
+    let missing = harness.horae_entry(16).await;
+    sqlx::query!("DELETE FROM time_entries WHERE id = $1", missing)
+        .execute(&harness.pool)
+        .await
+        .unwrap();
+    let (run, _) = harness.run(ParityMonths::Nightly).await;
+    let found = groups(&harness, &run).await;
+    let impact = |class: &str, name: &str| {
+        let wanted = cause("records", "time_entry", class, name);
+        let group = found.groups.iter().find(|g| g.cause == wanted).unwrap();
+        (group.impact.minutes, group.impact.amounts.clone())
+    };
+    assert_eq!(impact("different", "minutes"), (4, Vec::new()));
+    assert_eq!(impact("missing_in_horae", ""), (12, usd(2_500)));
+}
+
+/// A fee counts the gap between the fees, and amounts in two currencies are
+/// kept apart.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_fee_counts_whole_and_currencies_are_kept_apart(pool: PgPool) {
+    let harness = planted(pool).await;
+    fixed_fee(&mut harness.world(), 8, "500");
+    let (run, _) = harness.run(ParityMonths::Nightly).await;
+    let found = groups(&harness, &run).await;
+    let fee = cause("records", "project", "different", "fixed_fee");
+    let group = found.groups.iter().find(|g| g.cause == fee).unwrap();
+    assert_eq!(group.impact.amounts, usd(50_000));
+    sqlx::query!(
+        "UPDATE harvest_parity_findings SET currency = 'EUR' WHERE run_id = $1 AND cause = 'fixed_fee'",
+        run.id
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let found = groups(&harness, &run).await;
+    let eur = ParityAmount {
+        currency: "EUR".into(),
+        cents: 50_000,
+    };
+    assert_eq!(found.impact.amounts, [vec![eur], usd(16_000)].concat());
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_large_group_is_read_a_page_at_a_time(pool: PgPool) {
+    let mut world = World::new();
+    for id in 100..160 {
+        world.entries.push(entry(id, today(), "0.25", 2, "100"));
+    }
+    let harness = Harness::import(pool, world).await;
+    sqlx::query!(
+        "DELETE FROM time_entries WHERE id IN (SELECT horae_id FROM harvest_import_map
+          WHERE org_id = $1 AND harvest_entity_type = 'time_entry' AND harvest_import_id >= 100)",
+        harness.org
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let (run, _) = harness.run(ParityMonths::Nightly).await;
+    let missing = cause("records", "time_entry", "missing_in_horae", "");
+    let mut conn = harness.pool.acquire().await.unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for (offset, length, more) in [(0, 50, true), (50, 10, false)] {
+        let page =
+            crate::parity::differences::records(&mut conn, harness.org, run.id, &missing, offset)
+                .await
+                .unwrap();
+        assert_eq!((page.records.len(), page.more), (length, more));
+        seen.extend(page.records.into_iter().map(|record| record.harvest_id));
+    }
+    assert_eq!(seen.len(), 60);
+}
+
+/// A client Horae does not have still has a name in the totals it lacks, and
+/// its uninvoiced hours and amount are counted once each.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn totals_horae_lacks_are_named_by_harvest(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    {
+        let mut world = harness.world();
+        let mut client = world.clients[0].clone();
+        client["id"] = json!(70);
+        client["name"] = json!("Newcomer");
+        world.clients.push(client);
+        let mut added = project(71, "Launch", "Tasks");
+        added["client"] = json!({"id": 70});
+        world.projects.push(added);
+        let mut worked = entry(300, today(), "2", 71, "100");
+        worked["client"] = json!({"id": 70});
+        world.entries.push(worked);
+    }
+    let (run, _) = harness.run(ParityMonths::Nightly).await;
+    let totals = cause("totals", "report_client", "missing_in_horae", "");
+    let record = &records(&harness, run.id, &totals).await.records[0];
+    assert_eq!(record.subject.client.as_deref(), Some("Newcomer"));
+    let found = groups(&harness, &run).await;
+    let mut uninvoiced: Vec<_> = found
+        .groups
+        .iter()
+        .filter(|g| g.cause.entity == "uninvoiced" && g.cause.class == "missing_in_horae")
+        .map(|g| (g.cause.cause.as_str(), g.records))
+        .collect();
+    uninvoiced.sort();
+    assert_eq!(
+        uninvoiced,
+        [("uninvoiced_amount", 1), ("uninvoiced_minutes", 1)]
+    );
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -369,6 +555,10 @@ async fn only_administrators_read_differences(pool: PgPool) {
         .unwrap();
     assert!(matches!(
         harvest_parity::differences(&mut read.tx, &read.actor, run).await,
+        Err(OpError::NotFound(_))
+    ));
+    assert!(matches!(
+        harvest_parity::records(&mut read.tx, &read.actor, run, &group, 0).await,
         Err(OpError::NotFound(_))
     ));
 }

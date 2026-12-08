@@ -54,7 +54,7 @@ const job = status => ({
     if (pathname === '/api/import/harvest/history') return reply([]);
     if (pathname === '/api/import/harvest/parity/overview') {
       return reply({ schedule, runs, days_since_unexplained: 0, ready: true,
-        checking: runs[0].status === 'running', all_months_checked: false, mirror_ready: false });
+        checking: runs[0].status === 'running', mirror_ready: false });
     }
     if (pathname === '/api/import/harvest/parity/run') {
       starts++;

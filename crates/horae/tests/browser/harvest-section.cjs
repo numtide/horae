@@ -68,7 +68,7 @@ const user = email => ({ id: '019956ed-0000-7000-8000-0000000000a0', email, name
     if (pathname === '/api/import/harvest/history') return reply([run(commitId, 'Commit', 'queued'), run(previewId, 'DryRun')]);
     if (pathname === '/api/import/harvest/parity/overview') {
       return reply({ schedule: null, runs: [], days_since_unexplained: null, ready: false,
-        checking: false, all_months_checked: false, mirror_ready: false });
+        checking: false, mirror_ready: false });
     }
     if (pathname === '/api/import/harvest/status') {
       statusReads++;

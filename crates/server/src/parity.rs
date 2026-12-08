@@ -239,11 +239,24 @@ impl Comparison {
         if impact.minutes == 0 && impact.cents == 0 {
             impact = field_impact(&fields, &impact.currency);
         }
-        // A report's row is one difference however many of its columns differ.
-        let cause = if layer == Layer::Totals && entity != "uninvoiced" {
-            None
-        } else {
-            lead_field(&fields)
+        let cause = match (layer, entity) {
+            // A client's uninvoiced hours and its amounts are findings apart,
+            // whichever side lacks them.
+            (Layer::Totals, "uninvoiced") => Some(
+                if ids
+                    .key
+                    .as_ref()
+                    .is_some_and(|key| key["currency"].is_string())
+                {
+                    "uninvoiced_amount"
+                } else {
+                    "uninvoiced_minutes"
+                },
+            ),
+            // A report's row is one difference however many of its columns
+            // differ.
+            (Layer::Totals, _) => None,
+            _ => lead_field(&fields),
         };
         self.findings.push(Finding {
             cause: cause.unwrap_or_default().to_owned(),
@@ -335,6 +348,41 @@ impl Comparison {
             .entry(Rule::CreatedInHorae.as_str().to_owned())
             .or_default() += 1;
         *self.created_in_horae.entry((layer, entity)).or_default() += 1;
+    }
+
+    /// Harvest's names for the totals Horae lacks, whose client, project, task
+    /// or person it may lack too.
+    fn name_totals(&mut self, records: &harvest::Records) {
+        let clients: HashMap<i64, &str> =
+            records.clients.iter().map(|c| (c.id, &*c.name)).collect();
+        let projects: HashMap<i64, &str> =
+            records.projects.iter().map(|p| (p.id, &*p.name)).collect();
+        let tasks: HashMap<i64, &str> = records.tasks.iter().map(|t| (t.id, &*t.name)).collect();
+        let people: HashMap<i64, String> = records
+            .users
+            .iter()
+            .map(|u| (u.id, u.full_name()))
+            .collect();
+        for finding in &mut self.findings {
+            if finding.layer != Layer::Totals || finding.compared != Class::MissingInHorae {
+                continue;
+            }
+            let Some(key) = &finding.aggregate_key else {
+                continue;
+            };
+            let id = |kind: &str| key[kind].as_i64();
+            let name = |names: &HashMap<i64, &str>, id: Option<i64>| {
+                id.and_then(|id| names.get(&id))
+                    .map(|name| (*name).to_owned())
+            };
+            finding.subject = Some(ParitySubject {
+                client: name(&clients, id("client")),
+                project: name(&projects, id("project")),
+                task: name(&tasks, id("task")),
+                person: id("person").and_then(|id| people.get(&id).cloned()),
+                ..ParitySubject::default()
+            });
+        }
     }
 
     /// The per-field and per-entity summaries as one known finding each, so
@@ -707,7 +755,7 @@ async fn compare(
     // One uninvoiced report more than windows: the one with fixed fees.
     let total = report_requests(months.len(), weeks.len(), windows.len() + 1);
     let total = i32::try_from(total)?;
-    store::progress(pool, org_id, run_id, 0, total).await?;
+    store::progress(pool, org_id, run_id, 0, total).await;
     let (read, mut progress) = tokio::sync::watch::channel(0);
     let mut reading =
         tokio::task::spawn_blocking(move || reader.reports(&months, &weeks, &windows, &read));
@@ -716,10 +764,11 @@ async fn compare(
             reports = &mut reading => break reports??,
             Ok(()) = progress.changed() => {
                 let read = *progress.borrow_and_update();
-                store::progress(pool, org_id, run_id, read, total).await?;
+                store::progress(pool, org_id, run_id, read, total).await;
             }
         }
     };
+    store::progress(pool, org_id, run_id, total, total).await;
 
     let rounding = infer_rounding(
         &records
@@ -908,6 +957,7 @@ async fn horae_side(
     )
     .await?;
     tx.rollback().await?;
+    comparison.name_totals(records);
     comparison.summarize();
 
     Ok((

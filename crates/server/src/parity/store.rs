@@ -66,15 +66,10 @@ pub(super) async fn start(
     Ok(id)
 }
 
-/// How many of Harvest's reports a running check has read.
-pub(super) async fn progress(
-    pool: &PgPool,
-    org_id: Uuid,
-    run_id: Uuid,
-    read: i32,
-    total: i32,
-) -> sqlx::Result<()> {
-    sqlx::query!(
+/// How many of Harvest's reports a running check has read. Only shown, so a
+/// write that fails does not stop the check.
+pub(super) async fn progress(pool: &PgPool, org_id: Uuid, run_id: Uuid, read: i32, total: i32) {
+    let written = sqlx::query!(
         r#"UPDATE harvest_parity_runs SET reports_read = $3, reports_total = $4
             WHERE id = $1 AND org_id = $2 AND status = 'running'"#,
         run_id,
@@ -83,8 +78,10 @@ pub(super) async fn progress(
         total,
     )
     .execute(pool)
-    .await?;
-    Ok(())
+    .await;
+    if let Err(error) = written {
+        tracing::warn!(%error, %run_id, "could not record a parity check's progress");
+    }
 }
 
 pub(super) async fn fail(
@@ -211,7 +208,8 @@ async fn previous(
         .into_iter()
         .collect();
     let seen = sqlx::query!(
-        r#"SELECT run_id, fingerprint, first_seen_run_id, rule
+        r#"SELECT run_id, fingerprint, first_seen_run_id, rule,
+                  jsonb_path_query_array(fields, '$[*].field') AS "fields!: sqlx::types::Json<Vec<String>>"
              FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)"#,
         org_id,
         &ids,
@@ -227,7 +225,11 @@ async fn previous(
         // A not-compared row only carries a sighting from before it.
         let first_seen =
             (compared || row.first_seen_run_id != row.run_id).then_some(row.first_seen_run_id);
-        ((row.run_id, row.fingerprint), Sighting { first_seen })
+        let sighting = Sighting {
+            first_seen,
+            fields: compared.then_some(row.fields.0),
+        };
+        ((row.run_id, row.fingerprint), sighting)
     })
     .collect();
     Ok((runs, seen))
@@ -235,9 +237,24 @@ async fn previous(
 
 /// A finding's row in an earlier run: the run that first saw it compared,
 /// or `None` when that row is a not-compared one with no sighting behind it.
-#[derive(Clone, Copy)]
 struct Sighting {
     first_seen: Option<Uuid>,
+    /// The fields that differed; `None` for a not-compared row.
+    fields: Option<Vec<String>>,
+}
+
+impl Sighting {
+    /// Whether it saw the difference the finding is named after: an entry
+    /// whose notes differed and whose hours now do too is a new difference.
+    /// A row that was not compared keeps the history behind it.
+    fn same_cause(&self, finding: &Finding) -> bool {
+        finding.cause.is_empty()
+            || finding.class != Class::Different
+            || self
+                .fields
+                .as_ref()
+                .is_none_or(|fields| fields.contains(&finding.cause))
+    }
 }
 
 pub(super) async fn finish(
@@ -275,6 +292,7 @@ pub(super) async fn finish(
         let seen = runs
             .get(&covered(finding))
             .and_then(|run| earlier.get(&(*run, print.clone())))
+            .filter(|sighting| sighting.same_cause(finding))
             .and_then(|sighting| sighting.first_seen);
         stored.push((
             finding,
