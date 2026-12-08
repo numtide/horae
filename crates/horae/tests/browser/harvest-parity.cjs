@@ -1,6 +1,7 @@
-// The parity panel in the Harvest section: a check run from the page, the
-// nightly schedule, and a finished run's counts, field gaps and download.
-// Every importer request is intercepted, so nothing reaches Harvest.
+// The parity page: the verdict and its figures, differences that open to
+// their records, a check run from the page and the nightly schedule; and its
+// summary on the Harvest page. Every importer request is intercepted, so
+// nothing reaches Harvest.
 // HORAE_TEST_URL=http://127.0.0.1:8093 node crates/horae/tests/browser/harvest-parity.cjs
 const { chromium, expect } = require(process.env.PLAYWRIGHT_MODULE || 'playwright/test');
 const assert = require('node:assert/strict');
@@ -13,25 +14,36 @@ assert.ok(['127.0.0.1', 'localhost'].includes(new URL(base).hostname), 'Fixtures
 const firstRun = '019956ed-0000-7000-8000-0000000000c1';
 const secondRun = '019956ed-0000-7000-8000-0000000000c2';
 const jobId = '019956ed-0000-7000-8000-0000000000d2';
-const counts = (different = 0) => ({ equal: 120, missing_in_horae: 0, extra_in_horae: 1, different, refused: 0, skipped: 0, known: { not_imported: 3, rounding: 2, in_flight: 4, stale: 3 } });
-// The mirror's replays through Horae's own operations.
-const operations = { equal: 4, missing_in_horae: 0, extra_in_horae: 0, different: 1, refused: 2, skipped: 1, known: { approval_lock: 1 } };
+const person = '019956ed-0000-7000-8000-0000000000e1';
+const counts = { equal: 120, missing_in_horae: 0, extra_in_horae: 0, different: 0, refused: 0, skipped: 0, known: { rounding: 2, in_flight: 4 } };
 const summary = (id, status, unexplained) => ({
   id, job_id: id === secondRun ? jobId : id, started_at: id === secondRun ? '2026-12-01T09:00:00Z' : '2026-11-30T02:30:00Z',
   finished_at: status === 'running' ? null : '2026-12-01T09:02:00Z', status,
   snapshot_at: '2026-11-29T18:00:00Z', months: ['2026-12-01'], weeks: ['2026-11-30'],
-  harvest_rounding: 'up 15', horae_rounding: 'off',
-  counts: status === 'running' ? {} : { records: counts(unexplained), totals: counts(), invoices: counts(), operations },
-  not_imported: [{ entity: 'project', field: 'budget', records: 3, changes_amount: false },
-    { entity: 'project', field: 'fixed_fee', records: 1, changes_amount: true }],
+  harvest_rounding: 'up 15', horae_rounding: 'off', counts: status === 'running' ? {} : { records: counts },
+  not_imported: [{ entity: 'project', field: 'budget', records: 3, changes_amount: false }],
   expenses_excluded: [{ from: '2025-12-02', to: '2026-12-01', currency: 'USD', cents: 2500 }],
-  pending: 1, unexplained, error: null, months_mode: 'nightly', reports_read: 0, reports_total: null,
+  pending: 0, unexplained, error: null, months_mode: 'nightly',
+  reports_read: status === 'running' ? 41 : 75, reports_total: 75,
 });
-const job = status => ({
-  id: jobId, kind: 'harvest_parity_check', status, phase: null, processed_count: 0, total_count: null,
-  report: null, last_error: null, created_at: '2026-12-01T09:00:00Z', finished_at: null,
-  retry_availability: 'unavailable_state', mode: null, source: null, commit_availability: 'not_preview',
-  committed_as: null, error_kind: null, sync: null,
+const impact = { minutes: 45, amounts: [{ currency: 'EUR', cents: 1226875 }] };
+const group = (layer, entity, cause, records, minutes, cents) => ({
+  cause: { layer, entity, class: 'different', cause }, records, confirmed: 1, pending: 0, since: '2026-11-30T02:30:00Z',
+  impact: { minutes, amounts: cents ? [{ currency: 'EUR', cents }] : [] },
+});
+const differences = {
+  groups: [group('records', 'project', 'fixed_fee', 1, 0, 1200000), group('records', 'time_entry', 'minutes', 2, 45, 26875),
+    group('totals', 'report_project', '', 1, 135, 21375)],
+  explained: [{ rule: 'rounding', not_compared: false, records: 2, impact: { minutes: 0, amounts: [] } },
+    { rule: 'in_flight', not_compared: true, records: 4, impact: { minutes: 30, amounts: [] } }],
+  impact,
+};
+const record = (n, minutes) => ({
+  id: `019956ed-0000-7000-8000-00000000000${n}`, harvest_id: 2280193410 + n,
+  subject: { person: 'Ana Sanz', project: 'Website redesign', task: 'Design', date: '2026-11-18' },
+  link: { time_entry: { user_id: person, date: '2026-11-18' } },
+  fields: [{ field: 'minutes', kind: 'minutes', harvest: String(minutes + 15), horae: String(minutes), expected: null }],
+  confirmed: true, minutes: 15, amount: null,
 });
 
 (async () => {
@@ -39,8 +51,8 @@ const job = status => ({
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const failures = [];
   const errors = [];
-  let runs, schedule, starts, schedules, statusReads;
-  const reset = () => { runs = [summary(firstRun, 'succeeded', 2)]; schedule = null; starts = 0; schedules = []; statusReads = 0; };
+  let runs, schedule, starts, schedules, reads, recordReads;
+  const reset = () => { runs = [summary(firstRun, 'succeeded', 3)]; schedule = null; starts = []; schedules = []; reads = 0; recordReads = []; };
   reset();
   page.on('pageerror', error => { if (error.name !== 'AbortError') errors.push(error.message); });
   await page.route(url => url.pathname.startsWith('/api/') && url.pathname.includes('harvest'), async route => {
@@ -53,20 +65,25 @@ const job = status => ({
     }
     if (pathname === '/api/import/harvest/history') return reply([]);
     if (pathname === '/api/import/harvest/parity/overview') {
+      // The third read after a start finds the check finished.
+      if (runs[0].status === 'running' && ++reads >= 3) runs = [summary(secondRun, 'succeeded', 0), ...runs.slice(1)];
+      const ready = runs[0].id === secondRun && runs[0].status === 'succeeded';
       return reply({ schedule, runs, days_since_unexplained: 0, ready: true,
-        checking: runs[0].status === 'running', mirror_ready: false });
+        checking: runs[0].status === 'running', mirror_ready: ready });
+    }
+    if (pathname === '/api/import/harvest/parity/differences') {
+      const clean = request.postDataJSON().run_id === secondRun;
+      return reply(clean ? { ...differences, groups: [], impact: { minutes: 0, amounts: [] } } : differences);
+    }
+    if (pathname === '/api/import/harvest/parity/records') {
+      const body = request.postDataJSON();
+      recordReads.push(body);
+      return reply(body.offset === 0 ? { records: [record(1, 60)], more: true } : { records: [record(2, 90)], more: false });
     }
     if (pathname === '/api/import/harvest/parity/run') {
-      starts++;
-      assert.deepEqual(request.postDataJSON(), { months: 'nightly' });
+      starts.push(request.postDataJSON().months);
       runs = [summary(secondRun, 'running', 0), ...runs];
       return reply(jobId);
-    }
-    if (pathname === '/api/import/harvest/status') {
-      statusReads++;
-      // The second read finds the check finished.
-      if (statusReads >= 2) runs = [summary(secondRun, 'succeeded', 0), summary(firstRun, 'succeeded', 2)];
-      return reply(job(statusReads >= 2 ? 'succeeded' : 'running'));
     }
     if (pathname === '/api/import/harvest/parity/schedule') {
       const body = request.postDataJSON();
@@ -86,73 +103,91 @@ const job = status => ({
     catch (error) { failures.push(name); console.error(`FAIL: ${name}: ${error.message}`); }
   }
   const overview = `${base}/admin/importers/harvest`;
+  const parity = `${overview}/parity`;
+  const verdict = page.getByTestId('parity-verdict');
+  const row = name => page.getByTestId('parity-group').filter({ hasText: name });
   try {
     await page.goto(`${base}/auth/login`);
     await page.getByRole('button', { name: 'Sign in as Admin' }).click();
-    await page.waitForURL(`${base}/`);
+    await page.waitForURL(url => !url.pathname.startsWith('/auth'));
 
-    await check('a finished check shows its counts, field gaps and download', async () => {
+    await check('the Harvest page sums parity up and leads to it', async () => {
       await page.goto(overview);
-      const panel = page.getByTestId('parity-panel');
-      await expect(panel.getByRole('heading', { name: 'Parity with Harvest' })).toBeVisible();
-      await expect(panel.getByTestId('parity-unexplained')).toHaveText('2 unexplained differences');
-      await expect(panel.getByTestId('parity-pending')).toHaveText('1 difference seen for the first time');
-      const table = panel.getByRole('table', { name: 'Results by layer' });
-      await expect(table.getByRole('row')).toHaveCount(5);
-      // Equal, missing, only in Horae, different, refused, explained, not
-      // compared yet: in flight and stale are not explanations.
-      await expect(table.getByRole('columnheader', { name: 'Not compared yet' })).toBeVisible();
-      const records = table.getByRole('row', { name: /Records/ }).getByRole('cell');
-      await expect(records.nth(3)).toHaveText('2');
-      await expect(records.nth(4)).toHaveText('0');
-      await expect(records.nth(5)).toHaveText('5');
-      await expect(records.nth(6)).toHaveText('7');
-      const replayed = table.getByRole('row', { name: /Replayed changes/ }).getByRole('cell');
-      await expect(replayed.nth(3)).toHaveText('1');
-      await expect(replayed.nth(4)).toHaveText('2');
-      await expect(replayed.nth(5)).toHaveText('1');
-      await expect(replayed.nth(6)).toHaveText('0');
-      await expect(panel.getByText('Time rounding: Harvest up 15, Horae off.')).toBeVisible();
-      await expect(panel.getByTestId('parity-skipped')).toHaveText('1 change was skipped instead of replayed. The download says why.');
-      await expect(panel.getByTestId('parity-not-imported')).toContainText('project fixed_fee: 1 record');
-      await expect(panel.getByTestId('parity-not-imported').getByText('changes amounts')).toHaveCount(1);
-      await expect(panel.getByText('Expenses left out, 2025-12-02 to 2026-12-01', { exact: false })).toBeVisible();
-      await expect(panel.getByTestId('parity-download'))
-        .toHaveAttribute('href', `/api/import/harvest/parity/${firstRun}/findings.csv`);
-      await expect(panel.getByText('The nightly check is off.')).toBeVisible();
+      const card = page.getByTestId('parity-summary');
+      await expect(card.getByText('Not ready for the mirror')).toBeVisible();
+      await expect(card.getByText('EUR 12,268.75')).toBeVisible();
+      await card.getByTestId('open-parity').click();
+      await page.waitForURL(parity);
+      await expect(page.getByRole('heading', { level: 1, name: 'Parity' })).toBeVisible();
     });
 
-    await check('a check started from the page is followed until it finishes', async () => {
-      await page.goto(overview);
-      const panel = page.getByTestId('parity-panel');
-      await panel.getByTestId('parity-run').click();
-      await expect(panel.getByTestId('parity-unexplained')).toHaveText('0 unexplained differences');
-      await expect(panel.getByTestId('parity-run')).toBeEnabled();
-      await expect(panel.getByTestId('parity-history').getByRole('listitem')).toHaveCount(1);
-      assert.equal(starts, 1);
+    await check('differences are ranked by cause and open to their records', async () => {
+      await page.goto(parity);
+      await expect(verdict).toHaveText('Not ready for the mirror');
+      await expect(page.getByTestId('parity-metrics').getByText('12,268.75')).toBeVisible();
+      await expect(page.getByTestId('parity-group')).toHaveCount(3);
+      const toggle = row('Entry hours differ').getByRole('button');
+      await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+      await toggle.click();
+      await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+      const records = page.getByTestId('parity-records');
+      await expect(records.getByRole('row')).toHaveCount(2);
+      await expect(records.getByText('−0:15')).toBeVisible();
+      await expect(records.getByRole('link', { name: 'Ana Sanz · Website redesign' }))
+        .toHaveAttribute('href', `/timesheet/day/2026-11-18?span=week&user=${person}`);
+      await page.getByRole('button', { name: 'Load more' }).click();
+      await expect(records.getByRole('row')).toHaveCount(3);
+      await expect(page.getByRole('button', { name: 'Load more' })).toHaveCount(0);
+      assert.deepEqual(recordReads.map(read => read.offset), [0, 1]);
+      await expect(page.getByTestId('parity-download'))
+        .toHaveAttribute('href', `/api/import/harvest/parity/${firstRun}/findings.csv`);
+    });
+
+    await check('what is explained stays folded until it is opened', async () => {
+      await page.goto(parity);
+      const section = page.getByTestId('parity-explained');
+      await expect(section.getByText('2 explained')).toBeVisible();
+      await expect(section.getByRole('table')).toHaveCount(0);
+      await section.getByRole('button', { name: 'Explained' }).click();
+      await expect(section.getByRole('row', { name: /Changed in Harvest since the import/ })).toContainText('0:30');
+    });
+
+    await check('a check of every month is followed until it finishes, and an earlier one can be opened', async () => {
+      await page.goto(parity);
+      await page.locator('#parity-actions-trigger').click();
+      await page.getByRole('menuitem', { name: 'Check all months' }).click();
+      await expect(page.getByTestId('parity-progress')).toContainText('41 / 75 reports');
+      await expect(verdict).toHaveText('Ready for the mirror');
+      await expect(page.getByText('No differences')).toBeVisible();
+      assert.deepEqual(starts, ['all']);
+      await page.getByTestId('parity-checks').getByRole('button', { name: /^30 Nov/ }).click();
+      await expect(row('Entry hours differ')).toBeVisible();
+      await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
     });
 
     await check('the nightly check turns on and off', async () => {
-      await page.goto(overview);
-      const panel = page.getByTestId('parity-panel');
-      await panel.getByTestId('parity-schedule-on').click();
-      await expect(panel.getByText('Runs every night at 02:30.')).toBeVisible();
+      await page.goto(parity);
+      const actions = page.locator('#parity-actions-trigger');
+      await actions.click();
+      await page.getByRole('menuitem', { name: /Nightly check/ }).click();
       const toasts = page.getByRole('region', { name: 'Notifications', exact: true });
       await expect(toasts.getByText('Nightly check on')).toBeVisible();
-      await panel.getByTestId('parity-schedule-off').click();
-      await expect(panel.getByText('The nightly check is off.')).toBeVisible();
+      await actions.click();
+      await expect(page.getByRole('menuitem', { name: /Nightly check/ })).toContainText('On · 02:30');
+      await page.getByRole('menuitem', { name: /Nightly check/ }).click();
       await expect(toasts.getByText('Nightly check off')).toBeVisible();
       assert.deepEqual(schedules, [{ enabled: true, local_time: '02:30' }, { enabled: false, local_time: '02:30' }]);
     });
 
-    await check('the panel fits phone, tablet and desktop widths', async () => {
+    await check('the page fits phone, tablet and desktop widths', async () => {
       for (const width of [360, 768, 1440]) {
         await page.setViewportSize({ width, height: 900 });
-        await page.goto(overview);
-        await expect(page.getByTestId('parity-latest')).toBeVisible();
+        await page.goto(parity);
+        await row('Entry hours differ').getByRole('button').click();
+        await expect(page.getByTestId('parity-records').getByText('−0:15')).toBeVisible();
         assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth + 1),
           `No page-wide horizontal scrolling at ${width}px`);
-        if (shots) await page.getByTestId('parity-panel').screenshot({ path: path.join(shots, `parity-${width}.png`) });
+        if (shots) await page.screenshot({ path: path.join(shots, `parity-${width}.png`), fullPage: true });
       }
     });
     assert.deepEqual(errors, [], 'No browser runtime errors');

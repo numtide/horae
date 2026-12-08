@@ -837,7 +837,7 @@ harvest-run-collection-forbidden = { $collection ->
 }
 harvest-run-collection-forbidden-hint = Ask a Harvest administrator to connect Horae.
 harvest-run-limited-access = The Harvest user who connected Horae is not a Harvest administrator, so Harvest listed only the project assignments that user manages. Memberships and rates may be incomplete; connect as a Harvest administrator and import again to bring all of them.
-# On an import run, a mirror pass and a parity run alike.
+# On an import run and a mirror pass alike.
 harvest-invoices-off = Invoices are off in this Harvest account; skipped.
 # On an import run and a mirror pass alike.
 harvest-drafts-removed = { $count ->
@@ -953,70 +953,289 @@ harvest-mirror-save-interval = Save interval
 
 ## Importers: parity
 
-harvest-parity-title = Parity with Harvest
-harvest-parity-hint = Compares the data the last import brought in with Harvest as it is now: every record, the monthly report totals and the invoices. A difference counts as unexplained once two runs in a row find it. Changes the mirror replayed through { -brand }'s own rules count the first time.
-harvest-parity-not-ready = Run a full import first: the check compares Horae with what it imported.
-harvest-parity-run = Run parity check
+harvest-parity-title = Parity
+harvest-parity-back = Back to Harvest
+harvest-parity-open = Open parity
+harvest-parity-loading = Loading parity…
+harvest-parity-what = parity
+harvest-parity-verdict = { $verdict ->
+    [ready] Ready for the mirror
+    [not_ready] Not ready for the mirror
+    [checking] Checking
+    [failed] Check failed
+    [no_check] No check yet
+   *[unavailable] Not available
+}
+harvest-parity-all-months-unchecked = All months to check
+harvest-parity-run = Run check
+harvest-parity-run-all = Check all months
 harvest-parity-starting = Starting…
-harvest-parity-checking = Checking against Harvest…
-harvest-parity-loading = Loading parity runs…
-harvest-parity-failed = Could not load the parity runs
-harvest-parity-empty = No parity check has run yet.
-harvest-parity-nightly-on = Runs every night at { $time }.
-harvest-parity-nightly-off = The nightly check is off.
-harvest-parity-turn-on = Run every night
-harvest-parity-turn-off = Stop the nightly check
+harvest-parity-try-again = Try again
+harvest-parity-stale = Could not refresh. Trying again…
+harvest-parity-started-toast = Check started
+harvest-parity-nightly = Nightly check
+harvest-parity-nightly-on = On · { $time }
+harvest-parity-nightly-off = Off
 harvest-parity-nightly-on-toast = Nightly check on
 harvest-parity-nightly-off-toast = Nightly check off
-harvest-parity-snapshot = Compared with the import of { $date }.
-harvest-parity-status = { $status ->
-    [running] Running
+harvest-parity-download = Download CSV
+harvest-parity-csv = CSV
+harvest-parity-csv-label = Download the differences of the check of { $date } as CSV
+harvest-parity-progress = { $read } / { $total } reports
+harvest-parity-progress-label = Reports read
+harvest-parity-empty = No check yet
+harvest-parity-import-first = Import from Harvest first
+harvest-parity-go-to-import = Go to import
+harvest-parity-facts-label = About this check
+harvest-parity-checked = Checked
+harvest-parity-failed-at = Failed
+harvest-parity-snapshot = Harvest data
+harvest-parity-rounding = Rounding
+harvest-parity-rounding-value = Harvest { $harvest } · { -brand } { $horae }
+harvest-parity-last-check = Last check
+harvest-parity-summary-label = Summary
+harvest-parity-unexplained = Unexplained
+harvest-parity-new = New
+harvest-parity-hours-off = Hours off
+harvest-parity-amount-off = Amount off
+harvest-parity-amount-off-in = Amount off · { $currency }
+harvest-parity-clean-checks = Clean checks
+harvest-parity-compared = Compared
+harvest-parity-since-check = { $change } since { $date }
+harvest-parity-differences-title = Differences
+harvest-parity-differences-empty = No differences
+harvest-parity-differences-gone = Details no longer kept
+harvest-parity-differences-label = Differences by cause
+harvest-parity-differences-loading = Loading differences…
+harvest-parity-difference = Difference
+harvest-parity-hours = Hours
+harvest-parity-amount = Amount
+harvest-parity-status = Status
+harvest-parity-confirmed = Confirmed
+harvest-parity-layer = { $layer ->
+    [records] Records
+    [invoices] Invoices
+    [totals] Report totals
+   *[operations] Replayed changes
+}
+harvest-parity-group-size = { $entity ->
+    [time_entry] { $count ->
+        [one] 1 entry
+       *[other] { $count } entries
+    }
+    [person] { $count ->
+        [one] 1 person
+       *[other] { $count } people
+    }
+    [client] { $count ->
+        [one] 1 client
+       *[other] { $count } clients
+    }
+    [project] { $count ->
+        [one] 1 project
+       *[other] { $count } projects
+    }
+    [task] { $count ->
+        [one] 1 task
+       *[other] { $count } tasks
+    }
+    [invoice] { $count ->
+        [one] 1 invoice
+       *[other] { $count } invoices
+    }
+    [change] { $count ->
+        [one] 1 change
+       *[other] { $count } changes
+    }
+    [total] { $count ->
+        [one] 1 total
+       *[other] { $count } totals
+    }
+   *[record] { $count ->
+        [one] 1 record
+       *[other] { $count } records
+    }
+}
+harvest-parity-group-since = { $size } · since { $date }
+harvest-parity-cause-missing = { $entity ->
+    [time_entry] Entry missing in { -brand }
+    [person] Person missing in { -brand }
+    [client] Client missing in { -brand }
+    [project] Project missing in { -brand }
+    [task] Task missing in { -brand }
+    [task_assignment] Project task missing in { -brand }
+    [user_assignment] Project member missing in { -brand }
+    [invoice] Invoice missing in { -brand }
+    [report_client] Client total missing in { -brand }
+    [report_project] Project total missing in { -brand }
+    [report_task] Task total missing in { -brand }
+    [report_person] Person total missing in { -brand }
+    [person_week] Person week missing in { -brand }
+    [uninvoiced_minutes] Uninvoiced hours missing in { -brand }
+    [uninvoiced_amount] Uninvoiced amount missing in { -brand }
+    [uninvoiced_fee] Uninvoiced fee missing in { -brand }
+   *[record] Record missing in { -brand }
+}
+harvest-parity-cause-extra = { $entity ->
+    [time_entry] Entry deleted in Harvest
+    [person] Person deleted in Harvest
+    [client] Client deleted in Harvest
+    [project] Project deleted in Harvest
+    [task] Task deleted in Harvest
+    [task_assignment] Project task only in { -brand }
+    [user_assignment] Project member only in { -brand }
+    [invoice] Invoice deleted in Harvest
+    [report_client] Client total only in { -brand }
+    [report_project] Project total only in { -brand }
+    [report_task] Task total only in { -brand }
+    [report_person] Person total only in { -brand }
+    [person_week] Person week only in { -brand }
+    [uninvoiced_minutes] Uninvoiced hours only in { -brand }
+    [uninvoiced_amount] Uninvoiced amount only in { -brand }
+    [uninvoiced_fee] Uninvoiced fee only in { -brand }
+   *[record] Record only in { -brand }
+}
+# The key is the kind of record, and the field that differs when one names it.
+harvest-parity-cause-different = { $key ->
+    [time_entry-minutes] Entry hours differ
+    [time_entry-rate] Entry rate differs
+    [time_entry-billable] Entry billable differs
+    [time_entry-project] Entry on another project
+    [time_entry-task] Entry on another task
+    [time_entry-person] Entry of another person
+    [time_entry-date] Entry on another date
+    [time_entry-notes] Entry notes differ
+    [time_entry-invoiced] Entry invoiced on one side
+    [time_entry-invoice] Entry on another invoice
+    [project-fixed_fee] Fixed fee on one side
+    [project-fee] Fixed fee differs
+    [project-rate] Project rate differs
+    [project-rate_mode] Project billing differs
+    [project-billable] Project billable differs
+    [project-client] Project of another client
+    [project-currency] Project currency differs
+    [user_assignment-member] Project member on one side
+    [user_assignment-rate] Member rate differs
+    [user_assignment-project_manager] Project manager differs
+    [task_assignment-rate] Project task rate differs
+    [invoice-total] Invoice total differs
+    [invoice-due_amount] Invoice amount due differs
+    [invoice-linked_entries] Invoiced entries differ
+    [report_client] Client totals differ
+    [report_project] Project totals differ
+    [report_task] Task totals differ
+    [report_person] Person totals differ
+    [person_week] Person weeks differ
+    [uninvoiced-uninvoiced_amount] Uninvoiced amount differs
+    [uninvoiced-uninvoiced_minutes] Uninvoiced hours differ
+    [uninvoiced_fee] Uninvoiced fee differs
+    [rounding_setting] Time rounding differs
+   *[other] { $entity } differs: { $field }
+}
+harvest-parity-cause-replay = { $key ->
+    [create-refused] New entry refused by { -brand }
+    [update-refused] Edit refused by { -brand }
+    [delete-refused] Deletion refused by { -brand }
+    [create-different] New entry differs in { -brand }
+    [update-different] Edit differs in { -brand }
+   *[other] Change differs in { -brand }
+}
+harvest-parity-entity = { $entity ->
+    [time_entry] Time entry
+    [person] Person
+    [client] Client
+    [project] Project
+    [task] Task
+    [task_assignment] Project task
+    [user_assignment] Project member
+    [invoice] Invoice
+    [person_week] Person week
+   *[other] Total
+}
+harvest-parity-field = { $field ->
+    [minutes] Hours
+    [hours] Hours
+    [billable_hours] Billable hours
+    [uninvoiced_minutes] Uninvoiced hours
+    [billable_amount] Billable amount
+    [uninvoiced_amount] Uninvoiced amount
+    [fee_balance] Fee left to invoice
+    [rate] Rate
+    [default_rate] Default rate
+    [default_hourly_rate] Billable rate
+    [cost_rate] Cost rate
+    [rate_mode] Billing
+    [fixed_fee] Fixed fee
+    [fee] Fee
+    [member] Member
+    [project_manager] Project manager
+    [negative_hours] Negative hours
+    [is_locked] Lock
+    [approval] Approval
+    [budget_by] Budget type
+    [budget] Budget
+    [budget_amount] Budget amount
+    [budget_is_monthly] Monthly budget
+    [assignment] Unused task
+    [timezone] Time zone
+    [starts_on] Start date
+    [ends_on] End date
+    [issue_date] Issue date
+    [due_date] Due date
+    [due_amount] Amount due
+    [linked_entries] Entries
+    [outcome] Result
+   *[other] { $name }
+}
+harvest-parity-side-harvest = Harvest
+harvest-parity-side-horae = { -brand }
+harvest-parity-off = Off
+harvest-parity-from-entries = From entries
+harvest-parity-harvest-id = Harvest { $id }
+harvest-parity-week-of = Week of { $date }
+harvest-parity-records-loading = Loading records…
+harvest-parity-records-what = these records
+harvest-parity-value = { $value ->
+    [true] Yes
+    [false] No
+   *[other] –
+}
+harvest-parity-explained-title = Explained
+harvest-parity-explained-count = { $count } explained
+harvest-parity-not-compared = Not compared
+harvest-parity-not-compared-count = { $count } not compared
+harvest-parity-cause = Cause
+harvest-parity-records = Records
+harvest-parity-rule = { $rule ->
+    [rounding] Rounding
+    [unsupported] Not in { -brand }
+    [not_imported] Field not copied
+    [created_in_horae] Created in { -brand }
+    [approval_lock] Locked by an approval
+    [in_flight] Changed in Harvest since the import
+    [stale] Totals with a changed entry
+    [deletion_pending] Deletion not checked yet
+    [skipped] Change not replayed
+   *[other] Other
+}
+harvest-parity-checks-title = Checks
+harvest-parity-open-check = Open
+harvest-parity-check-name = check of { $date }
+harvest-parity-when = When
+harvest-parity-result = Result
+harvest-parity-months = Months
+harvest-parity-months-all = All
+harvest-parity-run-status = { $status ->
+    [running] Checking
     [succeeded] Finished
-    [partial] Partly finished
+    [partial] Partial
    *[failed] Failed
 }
-harvest-parity-unexplained = { $count ->
-    [one] 1 unexplained difference
-   *[other] { $count } unexplained differences
-}
-harvest-parity-pending = { $count ->
-    [one] 1 difference seen for the first time
-   *[other] { $count } differences seen for the first time
-}
-harvest-parity-days-since = { $days ->
-    [one] 1 day since the last unexplained difference
-   *[other] { $days } days since the last unexplained difference
-}
-harvest-parity-never-unexplained = No run has found an unexplained difference.
-harvest-parity-counts-label = Results by layer
-harvest-parity-layer = Layer
-harvest-parity-layer-records = Records
-harvest-parity-layer-totals = Report totals
-harvest-parity-layer-invoices = Invoices
-harvest-parity-layer-operations = Replayed changes
-harvest-parity-equal = Equal
-harvest-parity-missing = Missing in { -brand }
-harvest-parity-extra = Only in { -brand }
-harvest-parity-different = Different
-harvest-parity-refused = Refused by { -brand }
-harvest-parity-explained = Explained
-harvest-parity-not-compared = Not compared yet
-harvest-parity-rounding = Time rounding: Harvest { $harvest }, { -brand } { $horae }.
-harvest-parity-skipped = { $count ->
-    [one] 1 change was skipped instead of replayed. The download says why.
-   *[other] { $count } changes were skipped instead of replayed. The download says why for each.
-}
-harvest-parity-not-imported-title = Fields the import does not bring in yet
-harvest-parity-not-imported-row = { $entity } { $field }: { $count ->
-    [one] 1 record
-   *[other] { $count } records
-}
-harvest-parity-changes-amount = changes amounts
-harvest-parity-expenses = Expenses left out, { $from } to { $to }: { $amount }
-harvest-parity-download = Download findings
-harvest-parity-download-label = Download the findings of the check of { $date } as CSV
-harvest-parity-history = Earlier checks
-harvest-parity-run-failed = The check failed: { $error }
+harvest-parity-not-copied-title = Not copied from Harvest
+harvest-parity-field-label = Field
+harvest-parity-not-copied-field = { $entity } · { $field }
+harvest-parity-changes-amount = Changes amounts
+harvest-parity-expenses = Expenses
 
 ## People and permissions
 

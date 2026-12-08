@@ -1119,6 +1119,25 @@ tbody tr.table-state td { padding: 0; }
 .name-cell-secondary { display: block; margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-secondary); }
 /* Keep names readable inside scrolling tables; never widen the page itself. */
 .name-table :is(th, td):first-child { min-width: var(--width-name-column); }
+/* A heading row over a group of rows. */
+tbody tr.table-group:hover { background: none; }
+tbody tr.table-group th {
+  padding-block: var(--space-2-5); font-size: var(--font-size-xs); font-weight: 600;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--color-label);
+}
+/* A row that opens: its name is the button, and the rows under it sink. */
+.disclosure {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: 24px; padding: 0;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.disclosure:hover { color: var(--color-primary); }
+.disclosure > svg { flex: none; }
+.disclosure-inset { display: block; padding-left: var(--space-6); }
+tbody tr.table-detail:hover { background: none; }
+tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--color-bg); }
+/* The rows' own header sits in a tbody, whose cells would restyle it. */
+.table-detail thead th { color: var(--color-label); border-bottom: 1px solid var(--color-border); }
+.table-detail thead th.text-right { text-align: right; }
 
 /* A row's actions: the 32px «⋮» trigger of Menu { icon }. */
 .menu-kebab {
@@ -2240,6 +2259,12 @@ tbody tr.table-state td { padding: 0; }
 .himp-bar:indeterminate::-moz-progress-bar { background: transparent; }
 @keyframes himp-slide { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .himp-bar:indeterminate { animation: none; } }
+/* Parity: figures as wide as they need, and a bar of what is wrong. */
+.parity-metrics { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.parity-metrics > .metric-card { flex: 1 1 auto; }
+.parity-off { color: var(--color-danger-fg); }
+.parity-bar::-webkit-progress-value { background: var(--color-danger); }
+.parity-bar::-moz-progress-bar { background: var(--color-danger); }
 /* Import writes to Horae: pine, so it can't be mistaken for an amber preview. */
 .badge-pine { color: var(--color-on-pine); background: var(--color-pine); border-color: var(--color-pine-hover); }
 .badge-pine::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--color-pine-fg); }

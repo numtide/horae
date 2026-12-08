@@ -175,7 +175,7 @@ not an aggregate.
   - `approval_lock` (operations layer only): see Operations layer.
 
 Rules are applied in that order; the first that matches wins. `in_flight`, `stale` and
-`deletion_pending` mean the pair was not compared yet; the panel counts them apart from the rules
+`deletion_pending` mean the pair was not compared yet; the parity page counts them apart from the rules
 that explain a difference.
 
 A finding's fingerprint covers its layer, entity, ids or aggregate key and class, not its
@@ -263,8 +263,7 @@ without its sample, and the finding's class, rule and confirmation. Each skipped
 row with class `skipped`, no rule, `confirmed` false, no field columns and `aggregate_key`
 `{"action", "outcome": "skipped", "code": reason}`. Equal replays are counted only.
 
-The panel shows the skipped count as a line under the run's table ("N changes were skipped instead
-of replayed"), not as a column, so the table keeps its width on phones.
+The parity page counts the skipped replays under its explained results, among those not compared.
 
 ## Months compared
 

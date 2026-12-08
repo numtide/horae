@@ -10,8 +10,8 @@ use crate::pages::{
     clients::{ClientDetail, ClientList},
     gallery::Gallery,
     importers::{
-        ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestRun, HarvestRuns,
-        ImporterIndex, SecretFocus,
+        ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestParity, HarvestRun,
+        HarvestRuns, ImporterIndex, SecretFocus,
     },
     invoices::{
         DuplicateInvoice, EditInvoice, InvoiceDetail, InvoiceList, InvoiceSettings, NewInvoice,
@@ -133,6 +133,8 @@ pub enum Route {
     HarvestRuns {},
     #[route("/admin/importers/harvest/runs/:id")]
     HarvestRun { id: Uuid },
+    #[route("/admin/importers/harvest/parity")]
+    HarvestParity {},
     // The filters are the whole query, so a filtered view can be shared.
     #[route("/admin/audit?:..filter")]
     PermissionAudit { filter: AuditFilter },
@@ -198,6 +200,7 @@ fn matches_navigation(to: &Route, current: &Route) -> bool {
                     | Route::HarvestCsv {}
                     | Route::HarvestRuns {}
                     | Route::HarvestRun { .. }
+                    | Route::HarvestParity {}
             )
             | (Route::AdminApps {}, Route::AdminApp { .. })
     ) || std::mem::discriminant(current) == std::mem::discriminant(to)
@@ -208,6 +211,33 @@ mod tests {
     use super::*;
     use crate::pages::new_project::edit_return_route;
     use horae_core::importers::harvest::client::ConnectFailure;
+
+    #[test]
+    fn parity_links_lead_to_the_records_they_name() {
+        use crate::models::harvest_parity::ParityLink;
+        use crate::pages::importers::parity_link_path;
+        let id = Uuid::now_v7();
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 18).unwrap();
+        for (link, route) in [
+            (
+                ParityLink::TimeEntry { user_id: id, date },
+                Route::Timesheet {
+                    view: ViewMode::Day,
+                    date: Anchor(date),
+                    span: CalSpan::Week,
+                    user: id.to_string(),
+                },
+            ),
+            (ParityLink::Client(id), Route::ClientDetail { id }),
+            (ParityLink::Project(id), Route::ProjectDetail { id }),
+            (ParityLink::Task(id), Route::TaskCatalog {}),
+            (ParityLink::Person(id), Route::People {}),
+            (ParityLink::Invoice(id), Route::InvoiceDetail { id }),
+        ] {
+            let path = parity_link_path(link);
+            assert!(path.parse::<Route>().unwrap() == route, "{path}");
+        }
+    }
 
     #[test]
     fn timesheet_routes_preserve_selected_person_in_every_view() {
@@ -375,6 +405,10 @@ mod tests {
             (
                 format!("/admin/importers/harvest/runs/{id}"),
                 Route::HarvestRun { id },
+            ),
+            (
+                "/admin/importers/harvest/parity".to_owned(),
+                Route::HarvestParity {},
             ),
         ];
         for (path, route) in routes {
