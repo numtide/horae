@@ -54,7 +54,6 @@ fn overview(runs: Vec<ParityRunSummary>) -> ParityOverview {
         days_since_unexplained: None,
         ready: true,
         checking: false,
-        all_months_checked: false,
         mirror_ready: false,
     }
 }
@@ -256,13 +255,24 @@ fn a_clean_nightly_check_says_the_months_are_missing() {
 }
 
 #[test]
-fn once_every_month_is_checked_the_main_action_is_the_nightly_check() {
-    let mut checked = overview(vec![run(7, "succeeded", 12, 0)]);
-    checked.all_months_checked = true;
-    let (probe, mut ui) = open(checked, Some(differences()));
+fn once_ready_the_main_action_is_the_nightly_check() {
+    let mut ready = overview(vec![run(7, "succeeded", 0, 0)]);
+    ready.mirror_ready = true;
+    let (probe, mut ui) = open(ready, Some(nothing()));
     has(&ui.html(), &["Run check"]);
     ui.click("parity-run");
     assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::Nightly]);
+}
+
+/// Only another check of every month can make it ready.
+#[test]
+fn after_every_month_is_checked_with_differences_they_are_all_checked_again() {
+    let mut whole = run(7, "succeeded", 12, 0);
+    whole.months_mode = ParityMonths::All;
+    let (probe, mut ui) = open(overview(vec![whole]), Some(differences()));
+    has(&ui.html(), &["Not ready for the mirror"]);
+    ui.click("parity-run");
+    assert_eq!(*probe.parity_runs.borrow(), [ParityMonths::All]);
 }
 
 #[test]

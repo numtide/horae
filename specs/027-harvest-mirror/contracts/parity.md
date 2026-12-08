@@ -307,7 +307,7 @@ beside the import ones:
 
 | Operation | Server function | Path | Effect |
 | --- | --- | --- | --- |
-| `overview` | `harvest_parity_overview` | `/api/import/harvest/parity/overview` | schedule, the last ten runs, days since an unexplained difference, whether a run can start, whether one is queued or running, whether a run over every month has succeeded since the last import (`all_months_checked`), and whether the mirror can be turned on (below) |
+| `overview` | `harvest_parity_overview` | `/api/import/harvest/parity/overview` | schedule, the last ten runs, days since an unexplained difference, whether a run can start, whether one is queued or running, and whether the mirror can be turned on (below) |
 | `runs` | `list_harvest_parity_runs` | `/api/import/harvest/parity/runs` | a page of runs, newest first |
 | `run` | `run_harvest_parity` | `/api/import/harvest/parity/run` | queues a `harvest_parity_check` job (one attempt, concurrency key `harvest:<org>:parity`); refused with 409 until a run can start |
 | `set_schedule` | `set_harvest_parity_schedule` | `/api/import/harvest/parity/schedule` | the nightly schedule on at a local time in the organization's zone, on the caller's authority, or off; off by default |

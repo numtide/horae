@@ -103,10 +103,10 @@ impl Stage {
     }
 }
 
-/// The months the page's main action checks: every one until a check has
-/// covered them since the last import, which the mirror needs.
+/// The months the page's main action checks: every one until the mirror is
+/// ready, which no nightly check can make it.
 pub(super) fn months_to_run(overview: &ParityOverview) -> ParityMonths {
-    if overview.all_months_checked {
+    if overview.mirror_ready {
         ParityMonths::Nightly
     } else {
         ParityMonths::All
@@ -442,7 +442,6 @@ mod tests {
             days_since_unexplained: None,
             ready: true,
             checking: false,
-            all_months_checked: false,
             mirror_ready: false,
         }
     }
@@ -478,10 +477,13 @@ mod tests {
     }
 
     #[test]
-    fn every_month_is_checked_until_a_check_has_covered_them() {
-        let mut overview = overview(vec![run("succeeded", 0, 0)]);
+    fn every_month_is_checked_until_the_mirror_is_ready() {
+        let mut whole = run("succeeded", 12, 0);
+        whole.months_mode = ParityMonths::All;
+        let mut overview = overview(vec![whole]);
         assert_eq!(months_to_run(&overview), ParityMonths::All);
-        overview.all_months_checked = true;
+        overview.runs[0].unexplained = 0;
+        overview.mirror_ready = true;
         assert_eq!(months_to_run(&overview), ParityMonths::Nightly);
     }
 

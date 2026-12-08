@@ -120,9 +120,6 @@ pub struct ParityOverview {
     pub ready: bool,
     /// A check is queued or running.
     pub checking: bool,
-    /// A check of every month has finished since the last import, whatever it
-    /// found. The mirror needs one.
-    pub all_months_checked: bool,
     /// The mirror can be turned on: since the last import a check of every
     /// month found nothing unexplained or new, and no check after it did.
     pub mirror_ready: bool,

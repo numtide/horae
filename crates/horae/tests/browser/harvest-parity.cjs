@@ -52,8 +52,8 @@ const record = (n, minutes) => ({
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const failures = [];
   const errors = [];
-  let runs, schedule, starts, schedules, reads, recordReads, allMonths, held;
-  const reset = () => { runs = [summary(firstRun, 'succeeded', 3)]; schedule = null; starts = []; schedules = []; reads = 0; recordReads = []; allMonths = true; held = false; };
+  let runs, schedule, starts, schedules, reads, recordReads, held;
+  const reset = () => { runs = [summary(firstRun, 'succeeded', 3)]; schedule = null; starts = []; schedules = []; reads = 0; recordReads = []; held = false; };
   reset();
   page.on('pageerror', error => { if (error.name !== 'AbortError') errors.push(error.message); });
   await page.route(url => url.pathname.startsWith('/api/') && url.pathname.includes('harvest'), async route => {
@@ -70,7 +70,7 @@ const record = (n, minutes) => ({
       if (!held && runs[0].status === 'running' && ++reads >= 3) runs = [summary(secondRun, 'succeeded', 0), ...runs.slice(1)];
       const ready = runs[0].id === secondRun && runs[0].status === 'succeeded';
       return reply({ schedule, runs, days_since_unexplained: 0, ready: true,
-        checking: runs[0].status === 'running', all_months_checked: allMonths, mirror_ready: ready });
+        checking: runs[0].status === 'running', mirror_ready: ready });
     }
     if (pathname === '/api/import/harvest/parity/differences') {
       const clean = request.postDataJSON().run_id === secondRun;
@@ -155,25 +155,17 @@ const record = (n, minutes) => ({
 
     await check('a check of every month is followed until it finishes, and an earlier one can be opened', async () => {
       await page.goto(parity);
-      await page.locator('#parity-actions-trigger').click();
-      await page.getByRole('menuitem', { name: 'Check all months' }).click();
+      const main = page.getByTestId('parity-run');
+      await expect(main).toHaveText('Check all months');
+      await main.click();
       await expect(page.getByTestId('parity-progress')).toContainText('41 / 75');
       await expect(verdict).toHaveText('Ready for the mirror');
       await expect(page.getByText('No differences')).toBeVisible();
+      await expect(main).toHaveText('Run check');
       assert.deepEqual(starts, ['all']);
       await page.getByTestId('parity-checks').getByRole('button', { name: /^30 Nov/ }).click();
       await expect(row('Entry hours differ')).toBeVisible();
       await expect(page.getByRole('heading', { level: 1 })).toBeFocused();
-    });
-
-    await check('the main action checks every month until one check has', async () => {
-      allMonths = false;
-      await page.goto(parity);
-      const main = page.getByTestId('parity-run');
-      await expect(main).toHaveText('Check all months');
-      await main.click();
-      await expect(verdict).toHaveText('Ready for the mirror');
-      assert.deepEqual(starts, ['all']);
     });
 
     await check('a running check says what it does and lets no other start', async () => {
@@ -186,7 +178,6 @@ const record = (n, minutes) => ({
       ];
       for (const [name, given, text] of states) {
         runs = given;
-        allMonths = given.length > 1;
         for (const width of [360, 1440]) {
           await page.setViewportSize({ width, height: 900 });
           await page.goto(parity);
@@ -198,7 +189,7 @@ const record = (n, minutes) => ({
         }
       }
       await page.locator('#parity-actions-trigger').click();
-      await expect(page.getByRole('menuitem', { name: 'Check all months' })).toHaveAttribute('aria-disabled', 'true');
+      await expect(page.getByRole('menuitem', { name: 'Run check' })).toHaveAttribute('aria-disabled', 'true');
       assert.deepEqual(starts, []);
     });
 
