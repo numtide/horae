@@ -25,7 +25,7 @@ const summary = (id, status, unexplained) => ({
   not_imported: [{ entity: 'project', field: 'budget', records: 3, changes_amount: false },
     { entity: 'project', field: 'fixed_fee', records: 1, changes_amount: true }],
   expenses_excluded: [{ from: '2025-12-02', to: '2026-12-01', currency: 'USD', cents: 2500 }],
-  pending: 1, unexplained, error: null,
+  pending: 1, unexplained, error: null, months_mode: 'nightly', reports_read: 0, reports_total: null,
 });
 const job = status => ({
   id: jobId, kind: 'harvest_parity_check', status, phase: null, processed_count: 0, total_count: null,
@@ -53,7 +53,8 @@ const job = status => ({
     }
     if (pathname === '/api/import/harvest/history') return reply([]);
     if (pathname === '/api/import/harvest/parity/overview') {
-      return reply({ schedule, runs, days_since_unexplained: 0, ready: true });
+      return reply({ schedule, runs, days_since_unexplained: 0, ready: true,
+        checking: runs[0].status === 'running', mirror_ready: false });
     }
     if (pathname === '/api/import/harvest/parity/run') {
       starts++;

@@ -1,0 +1,89 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, harvest_id, horae_id, aggregate_key, fields, bound, confirmed,\n                      minutes_off AS minutes, cents_off AS cents, currency, subject\n                 FROM harvest_parity_findings\n                WHERE org_id = $1 AND run_id = $2 AND layer = $3 AND entity = $4 AND class = $5\n                  AND cause = $6 AND class <> 'known'\n                ORDER BY cents_off DESC, minutes_off DESC, id\n                LIMIT $7 OFFSET $8",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "harvest_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "aggregate_key",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "bound",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "confirmed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "minutes",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "cents",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "subject",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "c37e41b6889bcbfaa59bc0752be6164a72ce53691ad094661c35f098ee530f22"
+}

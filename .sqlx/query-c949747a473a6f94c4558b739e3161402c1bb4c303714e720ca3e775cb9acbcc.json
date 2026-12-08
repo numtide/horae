@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT harvest_entity_type::text AS \"kind!\", harvest_import_id, horae_id\n                 FROM harvest_import_map\n                WHERE org_id = $1 AND harvest_import_id = ANY($2)\n                  AND harvest_entity_type IN ('client', 'project', 'task', 'person')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "harvest_import_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8Array"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "c949747a473a6f94c4558b739e3161402c1bb4c303714e720ca3e775cb9acbcc"
+}

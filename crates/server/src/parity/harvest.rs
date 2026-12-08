@@ -11,6 +11,7 @@ use horae_harvest::v2::{
     ApiClient, ApiCompany, ApiInvoice, ApiProject, ApiTask, ApiTaskAssignment, ApiTimeEntry,
     ApiTimeReportRow, ApiUninvoicedRow, ApiUser, ApiUserAssignment,
 };
+use tokio::sync::watch;
 
 /// Every record layer 1 and layer 3 compare.
 #[derive(Default)]
@@ -114,11 +115,24 @@ impl Reader {
         })
     }
 
+    /// One report, counted in `read` once it is.
+    fn report<T: serde::de::DeserializeOwned>(
+        &mut self,
+        report: &str,
+        filters: &[(&str, String)],
+        read: &watch::Sender<i32>,
+    ) -> anyhow::Result<Vec<T>> {
+        let rows = self.list(report, filters)?;
+        read.send_modify(|read| *read += 1);
+        Ok(rows)
+    }
+
     pub fn reports(
         &mut self,
         months: &[NaiveDate],
         weeks: &[(NaiveDate, NaiveDate)],
         windows: &[(NaiveDate, NaiveDate)],
+        read: &watch::Sender<i32>,
     ) -> anyhow::Result<Reports> {
         let with_fees = |from: NaiveDate, to: NaiveDate, fees: bool| {
             vec![
@@ -134,25 +148,26 @@ impl Reader {
             let filters = range(month, month_end(month));
             month_reports.push(MonthReports {
                 month,
-                clients: self.list("reports/time/clients", &filters)?,
-                projects: self.list("reports/time/projects", &filters)?,
-                tasks: self.list("reports/time/tasks", &filters)?,
-                team: self.list("reports/time/team", &filters)?,
+                clients: self.report("reports/time/clients", &filters, read)?,
+                projects: self.report("reports/time/projects", &filters, read)?,
+                tasks: self.report("reports/time/tasks", &filters, read)?,
+                team: self.report("reports/time/team", &filters, read)?,
             });
         }
         let mut week_reports = Vec::with_capacity(weeks.len());
         for &(first, last) in weeks {
-            week_reports.push((first, self.list("reports/time/team", &range(first, last))?));
+            let rows = self.report("reports/time/team", &range(first, last), read)?;
+            week_reports.push((first, rows));
         }
         let mut uninvoiced = Vec::with_capacity(windows.len());
         for &(from, to) in windows {
-            uninvoiced.push((
-                (from, to),
-                self.list("reports/uninvoiced", &range(from, to))?,
-            ));
+            let rows = self.report("reports/uninvoiced", &range(from, to), read)?;
+            uninvoiced.push(((from, to), rows));
         }
         let fees = match windows.last() {
-            Some(&(from, to)) => self.list("reports/uninvoiced", &with_fees(from, to, true))?,
+            Some(&(from, to)) => {
+                self.report("reports/uninvoiced", &with_fees(from, to, true), read)?
+            }
             None => Vec::new(),
         };
         Ok(Reports {

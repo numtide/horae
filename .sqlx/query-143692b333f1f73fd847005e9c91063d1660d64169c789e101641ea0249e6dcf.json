@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id, r.job_id, r.started_at AS \"started_at: chrono::DateTime<chrono::Utc>\",\n                  r.finished_at AS \"finished_at: chrono::DateTime<chrono::Utc>\",\n                  CASE WHEN abandoned THEN 'failed' ELSE r.status END AS \"status!\",\n                  r.snapshot_at AS \"snapshot_at: chrono::DateTime<chrono::Utc>\",\n                  r.months AS \"months: Vec<NaiveDate>\", r.weeks AS \"weeks: Vec<NaiveDate>\",\n                  r.harvest_rounding, r.horae_rounding, r.counts, r.not_imported,\n                  r.expenses_excluded, r.pending, r.unexplained,\n                  CASE WHEN abandoned\n                    THEN COALESCE(job.last_error, 'the parity job ended before the run finished')\n                    ELSE r.error END AS error\n             FROM harvest_parity_runs r\n             LEFT JOIN horae_jobs job ON job.id = r.job_id\n             CROSS JOIN LATERAL (SELECT r.status = 'running'\n                  AND (job.id IS NULL OR job.status NOT IN ('queued', 'running')) AS abandoned) a\n            WHERE r.org_id = $1 AND ($2::uuid IS NULL OR r.id = $2)\n              AND ($3::uuid IS NULL OR (r.started_at, r.id) < (\n                  SELECT started_at, id FROM harvest_parity_runs WHERE id = $3 AND org_id = $1))\n            ORDER BY r.started_at DESC, r.id DESC\n            LIMIT $4",
+  "query": "SELECT r.id, r.job_id, r.started_at AS \"started_at: chrono::DateTime<chrono::Utc>\",\n                  r.finished_at AS \"finished_at: chrono::DateTime<chrono::Utc>\",\n                  CASE WHEN abandoned THEN 'failed' ELSE r.status END AS \"status!\",\n                  r.snapshot_at AS \"snapshot_at: chrono::DateTime<chrono::Utc>\",\n                  r.months AS \"months: Vec<NaiveDate>\", r.weeks AS \"weeks: Vec<NaiveDate>\",\n                  r.harvest_rounding, r.horae_rounding, r.counts, r.not_imported,\n                  r.expenses_excluded, r.pending, r.unexplained,\n                  r.months_mode = 'all' AS \"all_months!\", r.reports_read, r.reports_total,\n                  CASE WHEN abandoned\n                    THEN COALESCE(job.last_error, 'the parity job ended before the run finished')\n                    ELSE r.error END AS error\n             FROM harvest_parity_runs r\n             LEFT JOIN horae_jobs job ON job.id = r.job_id\n             CROSS JOIN LATERAL (SELECT r.status = 'running'\n                  AND (job.id IS NULL OR job.status NOT IN ('queued', 'running')) AS abandoned) a\n            WHERE r.org_id = $1 AND ($2::uuid IS NULL OR r.id = $2)\n              AND ($3::uuid IS NULL OR (r.started_at, r.id) < (\n                  SELECT started_at, id FROM harvest_parity_runs WHERE id = $3 AND org_id = $1))\n            ORDER BY r.started_at DESC, r.id DESC\n            LIMIT $4",
   "describe": {
     "columns": [
       {
@@ -80,6 +80,21 @@
       },
       {
         "ordinal": 15,
+        "name": "all_months!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 16,
+        "name": "reports_read",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 17,
+        "name": "reports_total",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 18,
         "name": "error",
         "type_info": "Text"
       }
@@ -108,8 +123,11 @@
       false,
       false,
       false,
+      null,
+      false,
+      true,
       null
     ]
   },
-  "hash": "45aa4fda2e7a8a07353c41f5e78cb70dc188f521992722bc8914e95df551965b"
+  "hash": "143692b333f1f73fd847005e9c91063d1660d64169c789e101641ea0249e6dcf"
 }

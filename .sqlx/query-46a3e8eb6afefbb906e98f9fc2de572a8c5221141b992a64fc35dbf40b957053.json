@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT run_id, fingerprint, first_seen_run_id, rule\n             FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)",
+  "query": "SELECT run_id, fingerprint, first_seen_run_id, rule,\n                  jsonb_path_query_array(fields, '$[*].field') AS \"fields!: sqlx::types::Json<Vec<String>>\"\n             FROM harvest_parity_findings WHERE org_id = $1 AND run_id = ANY($2)",
   "describe": {
     "columns": [
       {
@@ -22,6 +22,11 @@
         "ordinal": 3,
         "name": "rule",
         "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "fields!: sqlx::types::Json<Vec<String>>",
+        "type_info": "Jsonb"
       }
     ],
     "parameters": {
@@ -34,8 +39,9 @@
       false,
       false,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "cb649387aa2eb35469f6ad85c784a4e897de58c8d0838e269f76d95f5b0227de"
+  "hash": "46a3e8eb6afefbb906e98f9fc2de572a8c5221141b992a64fc35dbf40b957053"
 }

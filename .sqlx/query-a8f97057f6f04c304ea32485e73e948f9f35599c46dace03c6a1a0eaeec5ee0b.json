@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs SET reports_read = $3, reports_total = $4\n            WHERE id = $1 AND org_id = $2 AND status = 'running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8f97057f6f04c304ea32485e73e948f9f35599c46dace03c6a1a0eaeec5ee0b"
+}

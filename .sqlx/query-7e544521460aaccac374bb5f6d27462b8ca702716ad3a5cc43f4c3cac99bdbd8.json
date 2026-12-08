@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT te.id, te.user_id, te.spent_date AS \"date: NaiveDate\", u.name AS person,\n                      p.name AS project, t.name AS task\n                 FROM time_entries te\n                 JOIN users u ON u.id = te.user_id\n                 JOIN projects p ON p.id = te.project_id\n                 JOIN tasks t ON t.id = te.task_id\n                WHERE te.org_id = $1 AND te.id = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "user_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "date: NaiveDate",
+        "type_info": "Date"
+      },
+      {
+        "ordinal": 3,
+        "name": "person",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "project",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "task",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "7e544521460aaccac374bb5f6d27462b8ca702716ad3a5cc43f4c3cac99bdbd8"
+}

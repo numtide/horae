@@ -20,8 +20,8 @@ use horae_core::importers::harvest::convert::hours_to_minutes;
 use horae_core::importers::harvest::types::EntityType;
 use horae_core::money::amount_step;
 use horae_core::parity::{
-    EntrySums, Facts, FieldDiff, Layer, Outcome, REPORT_DECIMALS, amount_explained, decimals,
-    hours_explained, minutes_as_hours, month_end, week_approval,
+    EntrySums, Facts, FieldDiff, Impact, Layer, Outcome, REPORT_DECIMALS, amount_explained,
+    decimals, hours_explained, minutes_as_hours, month_end, week_approval,
 };
 use horae_harvest::v2::{ApiTimeEntry, ApiTimeReportRow};
 use serde_json::json;
@@ -424,6 +424,8 @@ fn compare_groups(
             .within(dimension, &group.0, period.first, period.last);
         let expected = period.expected.get(group).copied().unwrap_or_default();
         let mut bound = None;
+        // A group one side lacks counts whole.
+        let mut impact = Impact::default();
         let (outcome, facts) = match (harvest.get(group), horae.get(group)) {
             (Some(row), None) => {
                 if minutes(&row.total_hours) == Some(0) {
@@ -448,6 +450,11 @@ fn compare_groups(
                     bound = Some(expected.bound());
                     (Outcome::Different(fields), self::facts(&explained, stale))
                 } else {
+                    let amount = row.billable_amount.as_ref().and_then(cents);
+                    impact.minutes = super::signed_minutes(&row.total_hours)
+                        .unwrap_or_default()
+                        .abs();
+                    impact.cents = amount.unwrap_or_default().abs();
                     (Outcome::MissingInHorae, self::facts(&[], stale))
                 }
             }
@@ -455,6 +462,8 @@ fn compare_groups(
                 if row.total_minutes == 0 {
                     continue;
                 }
+                impact.minutes = row.total_minutes.abs();
+                impact.cents = row.billable_cents.unwrap_or_default().abs();
                 (Outcome::ExtraInHorae, self::facts(&[], stale))
             }
             (Some(theirs), Some(ours)) => {
@@ -475,6 +484,7 @@ fn compare_groups(
             Ids {
                 key: Some(serde_json::Value::Object(key)),
                 bound,
+                impact,
                 ..Ids::default()
             },
             outcome,
@@ -711,6 +721,11 @@ async fn fees(
             )]),
             (None, None) => continue,
         };
+        let cents = |side: Option<&(String, i64)>| side.map_or(0, |(_, cents)| *cents);
+        let impact = Impact {
+            cents: (cents(theirs) - cents(ours)).abs(),
+            ..Impact::default()
+        };
         let client = theirs.or(ours).map(|(client, _)| client.as_str());
         let stale = client.is_some_and(|client| scope.touched.ever("client", client));
         out.add(
@@ -718,6 +733,7 @@ async fn fees(
             "uninvoiced_fee",
             Ids {
                 key: Some(json!({ "project": key.0, "currency": key.1 })),
+                impact,
                 ..Ids::default()
             },
             outcome,
@@ -968,6 +984,10 @@ async fn uninvoiced(
                 Ids {
                     key: Some(json!({ "client": key_of(&id) })),
                     bound: different.then(|| sums.bound()),
+                    impact: Impact {
+                        minutes: (theirs.unwrap_or_default() - client.unbilled_minutes).abs(),
+                        ..Impact::default()
+                    },
                     ..Ids::default()
                 },
                 outcome,
@@ -979,7 +999,9 @@ async fn uninvoiced(
             paired_amounts.insert(group.clone());
             let sums = expected.get(&group).copied().unwrap_or_default();
             let lines = ours_lines.get(&group).copied().unwrap_or_default();
-            let (outcome, explained) = match amounts.get(&group).copied() {
+            let row = amounts.get(&group).copied();
+            let theirs = row.map_or(0, |(cents, _)| cents);
+            let (outcome, explained) = match row {
                 None if time.cents == 0 => continue,
                 // As for hours: no row is zero for fixed-fee-only time.
                 None => match amount(0, time.cents, lines, &sums, 0, &group.1) {
@@ -1016,6 +1038,10 @@ async fn uninvoiced(
                 Ids {
                     key: Some(json!({ "client": key_of(&id), "currency": group.1 })),
                     bound: different.then(|| sums.bound()),
+                    impact: Impact {
+                        cents: (theirs - time.cents).abs(),
+                        ..Impact::default()
+                    },
                     ..Ids::default()
                 },
                 outcome,
@@ -1030,6 +1056,10 @@ async fn uninvoiced(
                 "uninvoiced",
                 Ids {
                     key: Some(json!({ "client": key_of(client) })),
+                    impact: Impact {
+                        minutes: row_minutes(rows).abs(),
+                        ..Impact::default()
+                    },
                     ..Ids::default()
                 },
                 Outcome::MissingInHorae,
@@ -1044,6 +1074,10 @@ async fn uninvoiced(
                 "uninvoiced",
                 Ids {
                     key: Some(json!({"client": key_of(&client), "currency": currency})),
+                    impact: Impact {
+                        cents: cents.abs(),
+                        ..Impact::default()
+                    },
                     ..Ids::default()
                 },
                 Outcome::MissingInHorae,

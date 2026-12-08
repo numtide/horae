@@ -5,11 +5,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use horae_core::importers::harvest::invoice::map_state;
 use horae_core::money::amount_step;
-use horae_core::parity::{Facts, Layer, Outcome, rounding_explains};
+use horae_core::parity::{Facts, Impact, Layer, Outcome, rounding_explains};
 use uuid::Uuid;
 
 use super::harvest::Records;
 use super::{Comparison, Ids, Provenance, Scope, cents, money_text};
+use crate::models::harvest_parity::ParitySubject;
 use crate::ops::Tx;
 
 /// Amount fields, whose differences the rounding rule may explain.
@@ -85,6 +86,17 @@ pub(super) async fn compare(
             ..Ids::default()
         };
         let Some(row) = ours.get(&invoice.id) else {
+            ids.impact = Impact {
+                minutes: 0,
+                cents: cents(&invoice.amount).unwrap_or_default().abs(),
+                currency: invoice.currency.trim().to_uppercase(),
+            };
+            ids.subject = Some(ParitySubject {
+                name: Some(invoice.number.clone()),
+                client: invoice.client.name.clone(),
+                date: Some(invoice.issue_date),
+                ..ParitySubject::default()
+            });
             out.add(
                 Layer::Invoices,
                 "invoice",
@@ -99,6 +111,7 @@ pub(super) async fn compare(
         };
         paired.insert(invoice.id);
         ids.horae_id = Some(row.id);
+        ids.impact.currency = row.currency.trim().to_uppercase();
         let amount = |value: Option<&serde_json::Number>| value.and_then(cents).unwrap_or(0);
         let subtotal: i64 = invoice
             .line_items
@@ -216,6 +229,11 @@ pub(super) async fn compare(
                 Ids {
                     harvest_id: Some(*harvest_id),
                     horae_id: Some(row.id),
+                    impact: Impact {
+                        minutes: 0,
+                        cents: row.total_cents.abs(),
+                        currency: row.currency.trim().to_uppercase(),
+                    },
                     ..Ids::default()
                 },
                 Outcome::ExtraInHorae,
