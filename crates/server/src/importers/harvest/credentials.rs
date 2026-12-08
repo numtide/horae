@@ -10,7 +10,7 @@
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::{DateTime, Utc};
-use horae_core::importers::harvest::types::EntityType;
+use horae_core::importers::harvest::types::{EntityType, HarvestIdentity, HarvestRole};
 use sqlx::Acquire;
 use uuid::Uuid;
 
@@ -133,6 +133,7 @@ pub async fn store_for_attempt(
     refresh_token: &str,
     token_expires_at: Option<DateTime<Utc>>,
     scope: Option<&str>,
+    identity: Option<&HarvestIdentity>,
     expected: super::account_switch::Version,
 ) -> anyhow::Result<()> {
     let access_enc = encrypt(key_hex, access_token)?;
@@ -175,13 +176,16 @@ pub async fn store_for_attempt(
         let saved = sqlx::query!(
             r#"INSERT INTO harvest_credentials
              (id, org_id, harvest_account_id, access_token_enc, refresh_token_enc,
-              token_expires_at, scope)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+              token_expires_at, scope, harvest_user, harvest_role, harvest_company)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
            ON CONFLICT (org_id) DO UPDATE SET
              access_token_enc   = EXCLUDED.access_token_enc,
              refresh_token_enc  = EXCLUDED.refresh_token_enc,
              token_expires_at   = EXCLUDED.token_expires_at,
-             scope              = EXCLUDED.scope
+             scope              = EXCLUDED.scope,
+             harvest_user       = EXCLUDED.harvest_user,
+             harvest_role       = EXCLUDED.harvest_role,
+             harvest_company    = EXCLUDED.harvest_company
            WHERE harvest_credentials.harvest_account_id = EXCLUDED.harvest_account_id"#,
             id,
             org_id,
@@ -190,6 +194,9 @@ pub async fn store_for_attempt(
             refresh_enc,
             token_expires_at as Option<chrono::DateTime<chrono::Utc>>,
             scope,
+            identity.map(|identity| identity.user.as_str()),
+            identity.and_then(|identity| identity.role).map(HarvestRole::as_str),
+            identity.and_then(|identity| identity.company.as_deref()),
         )
         .execute(&mut *tx)
         .await?;
@@ -231,12 +238,33 @@ pub async fn store(
         refresh_token,
         token_expires_at,
         scope,
+        None,
         super::account_switch::Version {
             account_generation: status.account_generation,
             connection_revision: status.connection_revision,
         },
     )
     .await
+}
+
+/// Keep who Harvest says the connection acts as.
+pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
+    exec: E,
+    org_id: Uuid,
+    identity: &HarvestIdentity,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE harvest_credentials
+            SET harvest_user = $2, harvest_role = $3, harvest_company = $4
+          WHERE org_id = $1",
+        org_id,
+        identity.user,
+        identity.role.map(HarvestRole::as_str),
+        identity.company,
+    )
+    .execute(exec)
+    .await?;
+    Ok(())
 }
 
 /// Remove OAuth secrets, retaining account identity and all imported records.

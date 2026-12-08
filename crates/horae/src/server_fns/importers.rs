@@ -8,7 +8,9 @@
 
 use super::*;
 use horae_core::importers::harvest::client::ClientSettings;
-use horae_core::importers::harvest::types::{ConnectionStatus, ImportMode, SyncScope};
+use horae_core::importers::harvest::types::{
+    ConnectionCheck, ConnectionStatus, ImportMode, SyncScope,
+};
 
 mod csv_upload;
 pub use csv_upload::CsvUpload;
@@ -68,6 +70,17 @@ pub async fn harvest_connection_status() -> Result<ConnectionStatus, ServerFnErr
     let result =
         crate::ops::importers::connection_status(&mut read.tx, &read.actor, &state.harvest).await;
     read.finish(result).await.map_err(op_error)
+}
+
+/// Ask Harvest whether it still accepts the connection, and as whom. Admin-only.
+#[dioxus_fullstack::post("/api/import/harvest/connection/check")]
+pub async fn check_harvest_connection() -> Result<ConnectionCheck, ServerFnError> {
+    let admin = require_administrator().await?;
+    let state = crate::state::global_state().await;
+    let cfg = harvest_config(admin.org_id).await?;
+    crate::importers::harvest::check_connection(&state.db, admin.org_id, &cfg)
+        .await
+        .map_err(map_api_error)
 }
 
 /// The organization's Harvest OAuth client as administrators may see it:

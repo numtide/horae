@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_credentials\n            SET harvest_user = $2, harvest_role = $3, harvest_company = $4\n          WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7bc9becdbec13285d1d3ba8ce94da9988f270d646473840de1fdea3ca0c831e8"
+}

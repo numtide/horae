@@ -16,8 +16,8 @@ use horae_core::importers::harvest::client::{
     ClientSettings, ClientSource, DISCONNECT_UNCONFIRMED,
 };
 use horae_core::importers::harvest::types::{
-    ConnectionStatus, EntityType, ImportMode, ImportReport, PersonErrorKind, RowOutcome,
-    SourceKind, SyncScope,
+    ConnectionCheck, ConnectionStatus, EntityType, HarvestIdentity, HarvestRole, ImportMode,
+    ImportReport, PersonErrorKind, RowOutcome, SourceKind, SyncScope,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -202,6 +202,9 @@ struct Probe {
     history_kinds: Rc<RefCell<Option<Vec<String>>>>,
     /// Seconds the signed-in person's clock is ahead of UTC.
     utc_offset: Rc<std::cell::Cell<i32>>,
+    /// What checking the connection finds.
+    check_refused: Rc<std::cell::Cell<bool>>,
+    checked_identity: Rc<RefCell<Option<HarvestIdentity>>>,
 }
 
 impl Probe {
@@ -1578,6 +1581,103 @@ fn api_page(run: models::JobStatus) -> (Probe, Ui) {
     (probe, ui)
 }
 
+fn identity(role: HarvestRole) -> Option<HarvestIdentity> {
+    Some(HarvestIdentity {
+        user: "Ana Sanz".into(),
+        role: Some(role),
+        company: Some("Demo Harvest".into()),
+    })
+}
+
+/// The connected page of `role`, with no run or after `run`.
+fn page_as(role: HarvestRole, run: Option<models::JobStatus>) -> (Probe, Ui) {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("900001".into()),
+        identity: identity(role),
+        ..ConnectionStatus::default()
+    };
+    probe.history.borrow_mut().extend(run);
+    // The header waits for the mirror's answer, even a refusal.
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    (probe, ui)
+}
+
+#[tokio::test]
+async fn the_header_names_the_harvest_user_role_and_company() {
+    let (_probe, ui) = page_as(HarvestRole::Administrator, None);
+    let html = ui.html();
+    for text in ["Demo Harvest", "900001", "Ana Sanz", "Administrator"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(html.contains("Start preview"), "{html}");
+    for absent in ["harvest-limited", "Reconnect as administrator"] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn a_manager_is_asked_to_reconnect_and_may_preview_anyway() {
+    let (probe, mut ui) = page_as(HarvestRole::Manager, None);
+    let html = ui.html();
+    for text in [
+        "A full import needs a Harvest administrator.",
+        "Reconnect as administrator",
+        "Preview anyway",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    ui.click("preview-api");
+    assert_eq!(probe.api_submissions.borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn a_manager_may_import_the_preview_with_reconnecting_first() {
+    let run = api(finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun),
+    ));
+    let (probe, mut ui) = page_as(HarvestRole::Manager, Some(run));
+    let html = ui.html();
+    assert!(html.contains("Reconnect as administrator"), "{html}");
+    let _accepted = probe.action();
+    ui.click("commit-preview");
+    assert_eq!(&*probe.commits.borrow(), &[Uuid::from_u128(1)]);
+}
+
+#[tokio::test]
+async fn checking_the_connection_shows_who_it_acts_as() {
+    let (probe, mut ui) = page_as(HarvestRole::Manager, None);
+    *probe.checked_identity.borrow_mut() = identity(HarvestRole::Administrator);
+    ui.click("refresh-connection");
+    ui.settle();
+    let html = ui.html();
+    assert!(!html.contains("harvest-limited"), "{html}");
+    assert!(html.contains("Start preview"), "{html}");
+}
+
+#[tokio::test]
+async fn a_refused_check_asks_to_reconnect() {
+    let (probe, mut ui) = page_as(HarvestRole::Administrator, None);
+    probe.check_refused.set(true);
+    ui.click("refresh-connection");
+    ui.settle();
+    let html = ui.html();
+    for text in ["Access refused", "Reconnect Harvest"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(!html.contains("Start preview"), "{html}");
+    probe.check_refused.set(false);
+    *probe.checked_identity.borrow_mut() = identity(HarvestRole::Administrator);
+    ui.click("refresh-connection");
+    ui.settle();
+    let html = ui.html();
+    assert!(!html.contains("Access refused"), "{html}");
+}
+
 #[tokio::test]
 async fn the_header_imports_the_preview_and_says_why_it_could_not() {
     let (probe, mut ui) = api_page(api(finished(
@@ -2124,6 +2224,17 @@ mod server_fns {
             return response.await.unwrap();
         }
         Ok(probe.connection.borrow().clone())
+    }
+
+    /// Accepted, unless the test refuses it.
+    pub async fn check_harvest_connection() -> Result<ConnectionCheck, ServerFnError> {
+        let probe = consume_context::<Probe>();
+        if probe.check_refused.get() {
+            return Ok(ConnectionCheck::Refused);
+        }
+        let identity = probe.checked_identity.borrow().clone();
+        probe.connection.borrow_mut().identity = identity;
+        Ok(ConnectionCheck::Accepted)
     }
 
     /// The mirror panel's functions. Its status is refused, as for anyone

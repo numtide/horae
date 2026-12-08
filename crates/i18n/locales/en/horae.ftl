@@ -824,6 +824,15 @@ harvest-disconnected-toast = Harvest disconnected
 ## Importers: the Harvest page
 
 harvest-account-label = Account
+harvest-user-label = User
+harvest-role-label = Role
+harvest-role = { $role ->
+    [administrator] Administrator
+    [manager] Manager
+   *[member] Member
+}
+harvest-limited = A full import needs a Harvest administrator.
+harvest-checked-toast = Harvest accepts the connection
 harvest-connection-failed = Could not check Harvest connection
 harvest-connection-failed-hint = The connection status did not load.
 harvest-connect = Connect Harvest
@@ -833,6 +842,7 @@ harvest-reconnect-administrator = Reconnect as administrator
 harvest-set-up = Set up OAuth app
 harvest-preview = Start preview
 harvest-preview-again = Preview again
+harvest-preview-anyway = Preview anyway
 # The main button of a finished preview; $records is $count as shown.
 harvest-import-records-action = { $count ->
     [one] Import { $records } record
@@ -856,6 +866,7 @@ harvest-action-failed = { $action ->
     [sync] Could not start the sync.
     [import] Could not import this preview.
     [continue] Could not continue the run.
+    [check] Could not check the connection.
    *[cancel] Could not cancel the run.
 }
 # What failed, a whole sentence, then the server's reason.

@@ -438,6 +438,7 @@ async fn authorization_started_before_a_change_cannot_store_tokens(pool: PgPool)
         "refresh",
         None,
         None,
+        None,
         account_switch::Version {
             account_generation: started.account_generation,
             connection_revision: started.connection_revision,
