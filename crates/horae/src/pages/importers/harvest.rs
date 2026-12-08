@@ -4,6 +4,7 @@
 use dioxus::prelude::*;
 use horae_core::importers::harvest::types::{ConnectionStatus, EntityType};
 
+use crate::components::screen_state::is_refusal;
 use crate::models::harvest_mirror::MirrorState;
 use crate::server_fns;
 
@@ -139,13 +140,13 @@ pub(super) fn use_connection() -> Resource<Result<ConnectionStatus, ServerFnErro
 }
 
 /// Whether the mirror is on or paused, so the server refuses imports. `None`
-/// until known; a status that can't be read leaves it to the server.
+/// until known, or while it can't be read.
 fn use_mirrored() -> Option<bool> {
     let status = use_resource(server_fns::mirror::harvest_mirror_status);
-    let status = status.read();
-    status
-        .as_ref()
-        .map(|status| matches!(status, Ok(mirror) if mirror.state != MirrorState::Off))
+    match status.read().as_ref()? {
+        Ok(mirror) => Some(mirror.state != MirrorState::Off),
+        Err(failure) => is_refusal(failure).then_some(false),
+    }
 }
 
 fn entity_label(e: EntityType) -> &'static str {

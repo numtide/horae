@@ -3,6 +3,7 @@
 use horae_core::importers::harvest::types::{EntityCounts, EntityType, ImportMode, ImportReport};
 
 use crate::i18n::Tr;
+use crate::models::JobErrorKind;
 
 pub(super) fn source_label(kind: &str) -> &'static str {
     match kind {
@@ -109,40 +110,71 @@ pub(super) enum Stage {
     Stopped,
 }
 
-/// The phase of an API run, seen from one type of record: it downloads every
-/// type but time entries in order, goes through them, then through the time
-/// entries. `None` when the phase does not say.
-pub(super) fn stage(job: &crate::models::JobStatus, entity: EntityType) -> Option<Stage> {
-    let entries = entity == EntityType::TimeEntry;
-    let stage = match job.phase.as_deref() {
-        None => Stage::Waiting,
-        Some("catalog") if entries => Stage::Waiting,
-        Some("catalog") => Stage::Working,
-        Some("time_entries") if entries => Stage::Working,
-        Some("time_entries") => Stage::Done,
-        Some(phase) => {
-            let reading = match phase.strip_prefix("download_")? {
-                "clients" => EntityType::Client,
-                "projects" => EntityType::Project,
-                "tasks" | "task_assignments" => EntityType::Task,
-                "users" | "user_assignments" => EntityType::Person,
-                "invoices" => EntityType::Invoice,
-                "time_entries" => EntityType::TimeEntry,
-                _ => return None,
-            };
-            let place = |wanted| EntityType::ALL.iter().position(|&e| e == wanted);
-            match place(entity).cmp(&place(reading)) {
-                std::cmp::Ordering::Less => Stage::Read,
-                std::cmp::Ordering::Equal => Stage::Reading,
-                std::cmp::Ordering::Greater => Stage::Waiting,
-            }
-        }
+/// How far an API run got with one type of record. It downloads every type but
+/// time entries in order, goes through them, then through the time entries.
+///
+/// The job's phase is that of the last page saved: `importing` from the start
+/// of an attempt to its first page, and `cancelling` for good once cancelled.
+/// Where it does not say, the report's counts and the error do.
+pub(super) fn stage(
+    job: &crate::models::JobStatus,
+    report: Option<&ImportReport>,
+    entity: EntityType,
+) -> Stage {
+    let failure = job.error_kind.filter(|_| job.status == "failed");
+    // Harvest fails while being read, and once through the rest of the
+    // records only time entries are left to read.
+    let failed_on_entries = failure.is_some() && job.phase.as_deref() == Some("catalog");
+    let refused = match failure {
+        Some(JobErrorKind::CollectionForbidden(collection)) => collection_type(collection.as_str()),
+        Some(JobErrorKind::InvoicesForbidden) => Some(EntityType::Invoice),
+        _ => None,
     };
-    let under_way = matches!(stage, Stage::Reading | Stage::Working);
-    Some(if under_way && !job.is_active() {
-        Stage::Stopped
+    let reading = job
+        .phase
+        .as_deref()
+        .and_then(|phase| collection_type(phase.strip_prefix("download_")?));
+    let (current, before, at) = if refused == Some(EntityType::TimeEntry)
+        || failed_on_entries
+        || job.phase.as_deref() == Some("time_entries")
+    {
+        (EntityType::TimeEntry, Stage::Done, Stage::Working)
+    } else if let Some(reading) = refused.or(reading) {
+        (reading, Stage::Read, Stage::Reading)
+    } else if job.phase.as_deref() == Some("catalog") && job.is_active() {
+        return if entity == EntityType::TimeEntry {
+            Stage::Waiting
+        } else {
+            Stage::Working
+        };
     } else {
-        stage
+        let counted = |entity: &&EntityType| {
+            report.is_some_and(|report| report.summary.counts(**entity).processed() > 0)
+        };
+        let Some(&last) = EntityType::ALL.iter().rev().find(counted) else {
+            return Stage::Waiting;
+        };
+        (last, Stage::Done, Stage::Working)
+    };
+    let place = |wanted| EntityType::ALL.iter().position(|&e| e == wanted);
+    match place(entity).cmp(&place(current)) {
+        std::cmp::Ordering::Less => before,
+        std::cmp::Ordering::Equal if job.is_active() => at,
+        std::cmp::Ordering::Equal => Stage::Stopped,
+        std::cmp::Ordering::Greater => Stage::Waiting,
+    }
+}
+
+/// The type of record a Harvest collection is read for.
+fn collection_type(name: &str) -> Option<EntityType> {
+    Some(match name {
+        "clients" => EntityType::Client,
+        "projects" => EntityType::Project,
+        "tasks" | "task_assignments" => EntityType::Task,
+        "users" | "user_assignments" => EntityType::Person,
+        "invoices" => EntityType::Invoice,
+        "time_entries" => EntityType::TimeEntry,
+        _ => return None,
     })
 }
 
@@ -395,35 +427,95 @@ mod tests {
         assert_eq!((csv.done, csv.total), (Some(504), None));
     }
 
+    /// The stages in `EntityType::ALL`'s order.
+    fn stages(job: &crate::models::JobStatus, report: Option<&ImportReport>) -> [Stage; 6] {
+        EntityType::ALL.map(|entity| stage(job, report, entity))
+    }
+
     #[test]
     fn each_type_follows_the_runs_phase() {
-        use EntityType::{Client, Person, Project, Task, TimeEntry};
-        for (phase, entity, expected) in [
-            (None, Client, Some(Stage::Waiting)),
-            (Some("download_projects"), Client, Some(Stage::Read)),
-            (Some("download_projects"), Project, Some(Stage::Reading)),
-            (Some("download_projects"), Task, Some(Stage::Waiting)),
+        use Stage::{Done, Read, Reading, Waiting, Working};
+        for (phase, expected) in [
+            (None, [Waiting; 6]),
+            (Some("importing"), [Waiting; 6]),
+            (
+                Some("download_projects"),
+                [Read, Reading, Waiting, Waiting, Waiting, Waiting],
+            ),
             (
                 Some("download_user_assignments"),
-                Person,
-                Some(Stage::Reading),
+                [Read, Read, Read, Reading, Waiting, Waiting],
             ),
-            (Some("catalog"), Person, Some(Stage::Working)),
-            (Some("catalog"), TimeEntry, Some(Stage::Waiting)),
-            (Some("time_entries"), Client, Some(Stage::Done)),
-            (Some("time_entries"), TimeEntry, Some(Stage::Working)),
-            (Some("cancelling"), TimeEntry, None),
+            (
+                Some("catalog"),
+                [Working, Working, Working, Working, Working, Waiting],
+            ),
+            (
+                Some("time_entries"),
+                [Done, Done, Done, Done, Done, Working],
+            ),
+            (Some("cancelling"), [Waiting; 6]),
         ] {
             assert_eq!(
-                stage(&running(phase, 0, None), entity),
+                stages(&running(phase, 0, None), None),
                 expected,
-                "{phase:?} {entity:?}"
+                "{phase:?}"
             );
         }
-        let mut failed = running(Some("time_entries"), 0, None);
-        failed.status = "failed".into();
-        assert_eq!(stage(&failed, TimeEntry), Some(Stage::Stopped));
-        assert_eq!(stage(&failed, Client), Some(Stage::Done));
+    }
+
+    #[test]
+    fn a_cancelled_run_stopped_at_the_last_type_it_counted() {
+        use Stage::{Done, Stopped, Waiting, Working};
+        let mut report = ImportReport::new(SourceKind::HarvestApi, ImportMode::Commit);
+        report.summary.clients.created = 3;
+        report.summary.tasks.skipped = 2;
+        let mut job = running(Some("cancelling"), 5, None);
+        assert_eq!(
+            stages(&job, Some(&report)),
+            [Done, Done, Working, Waiting, Waiting, Waiting]
+        );
+        job.status = "cancelled".into();
+        assert_eq!(
+            stages(&job, Some(&report)),
+            [Done, Done, Stopped, Waiting, Waiting, Waiting]
+        );
+    }
+
+    #[test]
+    fn a_failed_run_stopped_at_what_harvest_would_not_give() {
+        use crate::models::HarvestCollection;
+        use Stage::{Done, Read, Stopped, Waiting};
+        for (phase, error, expected) in [
+            // Refused before any page was saved.
+            ("importing", JobErrorKind::ReconnectRequired, [Waiting; 6]),
+            // The phase is still that of the collection before.
+            (
+                "download_task_assignments",
+                JobErrorKind::CollectionForbidden(HarvestCollection::Users),
+                [Read, Read, Read, Stopped, Waiting, Waiting],
+            ),
+            (
+                "download_user_assignments",
+                JobErrorKind::InvoicesForbidden,
+                [Read, Read, Read, Read, Stopped, Waiting],
+            ),
+            (
+                "catalog",
+                JobErrorKind::Unavailable,
+                [Done, Done, Done, Done, Done, Stopped],
+            ),
+            (
+                "time_entries",
+                JobErrorKind::Unavailable,
+                [Done, Done, Done, Done, Done, Stopped],
+            ),
+        ] {
+            let mut job = running(Some(phase), 0, None);
+            job.status = "failed".into();
+            job.error_kind = Some(error);
+            assert_eq!(stages(&job, None), expected, "{phase} {error:?}");
+        }
     }
 
     #[test]

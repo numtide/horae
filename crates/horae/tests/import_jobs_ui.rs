@@ -199,6 +199,8 @@ struct Probe {
     /// The parity overview does not answer.
     parity_down: Rc<RefCell<bool>>,
     mirror: Rc<RefCell<Option<models::harvest_mirror::MirrorStatus>>>,
+    /// The mirror's status does not answer.
+    mirror_down: Rc<std::cell::Cell<bool>>,
     history_kinds: Rc<RefCell<Option<Vec<String>>>>,
     /// Seconds the signed-in person's clock is ahead of UTC.
     utc_offset: Rc<std::cell::Cell<i32>>,
@@ -1622,6 +1624,102 @@ async fn the_import_card_counts_each_type_while_it_runs() {
 }
 
 #[tokio::test]
+async fn one_failed_read_keeps_a_running_import_on_the_page() {
+    async fn tick(ui: &mut Ui) {
+        tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+        ui.settle();
+    }
+    let (probe, mut ui) = api_page(api(job(1, "running")));
+    *probe.history_error.borrow_mut() = Some("502".into());
+    tick(&mut ui).await;
+    let html = ui.html();
+    for kept in ["import-card", "cancel-import", "runs-stale"] {
+        assert!(
+            html.contains(&format!("data-testid=\"{kept}\"")),
+            "{kept}: {html}"
+        );
+    }
+    assert!(!html.contains("Could not load runs"), "{html}");
+
+    *probe.history_error.borrow_mut() = None;
+    probe.history.borrow_mut()[0].status = "succeeded".into();
+    tick(&mut ui).await;
+    let html = ui.html();
+    assert!(!html.contains("runs-stale"), "{html}");
+    assert!(!html.contains("cancel-import"), "{html}");
+}
+
+#[tokio::test]
+async fn a_cancelled_run_says_where_it_stopped() {
+    let mut run = api(job(1, "cancelled"));
+    run.phase = Some("cancelling".into());
+    let mut report = ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun);
+    report.summary.clients.created = 42;
+    run.report = Some(serde_json::to_value(report).unwrap());
+    let (_probe, ui) = api_page(run);
+    let html = ui.html();
+    let card = section(&html, "import-card");
+    let table = &card[card.find("<tbody").unwrap()..];
+    assert!(table.contains("Cancelled"), "{table}");
+    assert_eq!(table.matches("Waiting").count(), 5, "{table}");
+}
+
+#[tokio::test]
+async fn a_connection_that_cannot_be_read_hides_no_card() {
+    use models::harvest_mirror::MirrorState;
+    for mirrored in [false, true] {
+        let probe = Probe::default();
+        let (send, receive) = oneshot::channel();
+        *probe.connection_response.borrow_mut() = Some(receive);
+        send.send(Err(ServerFnError::new("500"))).ok().unwrap();
+        if mirrored {
+            *probe.mirror.borrow_mut() = Some(mirror(MirrorState::On, None, false));
+        }
+        probe.history.borrow_mut().push(api(finished(
+            1,
+            ImportMode::Commit,
+            errored_report(ImportMode::Commit, 2),
+        )));
+        let mut ui = Ui::at(&probe, "/admin/importers/harvest");
+        let html = ui.html();
+        assert!(html.contains("data-testid=\"connection-error\""), "{html}");
+        assert_eq!(
+            html.contains("data-testid=\"import-card\""),
+            !mirrored,
+            "{html}"
+        );
+        assert_eq!(
+            html.contains("data-testid=\"import-errors\""),
+            !mirrored,
+            "{html}"
+        );
+        if mirrored {
+            assert!(
+                html.find("connection-error") < html.find("data-testid=\"mirror-panel\""),
+                "{html}"
+            );
+        }
+        ui.click("recheck-connection");
+        assert!(!ui.html().contains("connection-error"));
+    }
+}
+
+#[tokio::test]
+async fn a_mirror_that_cannot_be_read_leaves_no_import_to_offer() {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        has_provenance: true,
+        ..ConnectionStatus::default()
+    };
+    probe.mirror_down.set(true);
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    assert_no_import(&ui.html());
+}
+
+#[tokio::test]
 async fn a_finished_run_lists_its_errors_by_cause() {
     let mut run = api(finished(
         1,
@@ -2142,6 +2240,9 @@ mod server_fns {
 
         pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
             let probe = dioxus::prelude::consume_context::<super::super::Probe>();
+            if probe.mirror_down.get() {
+                return Err(ServerFnError::new("the mirror does not answer"));
+            }
             let given = probe.mirror.borrow().clone();
             given.map_or_else(refused, Ok)
         }
