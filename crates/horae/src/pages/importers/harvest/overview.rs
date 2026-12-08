@@ -6,7 +6,7 @@ use super::connect_outcome::ConnectOutcome;
 use super::connection_card::ConnectionCard;
 use super::history_table::HistoryTable;
 use super::mirror::MirrorPanel;
-use super::parity::ParityPanel;
+use super::parity::ParitySummary;
 use super::run_panel::RunPanel;
 use super::{Conn, go_to_harvest, pause, presentation, use_connection};
 use crate::components::screen_state::{EmptyState, ErrorState, LOAD_FAILED, Loading};
@@ -219,6 +219,9 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     div { class: "alert alert-danger", role: "alert", "{message}" }
                 }
             }
+            if connection.as_ref().is_some_and(|status| status.connected) {
+                ParitySummary {}
+            }
             MirrorPanel {}
             section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "history-title",
                 // The flush table draws its own rule under the header; the other states need one.
@@ -239,9 +242,6 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     },
                     Some(Ok(jobs)) => rsx! { HistoryTable { jobs: jobs.clone(), flush: true } },
                 }
-            }
-            if connection.as_ref().is_some_and(|status| status.connected) {
-                ParityPanel {}
             }
         }
     }

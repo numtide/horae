@@ -61,6 +61,10 @@ pub use connect_outcome::{ConnectOutcome, SecretFocus};
 pub use csv::HarvestCsv;
 pub use oauth::HarvestOAuth;
 pub use overview::HarvestOverview;
+pub use parity::HarvestParity;
+#[cfg(test)]
+#[allow(unused_imports)]
+pub(crate) use parity::link_path as parity_link_path;
 pub use run::HarvestRun;
 pub use runs::HarvestRuns;
 

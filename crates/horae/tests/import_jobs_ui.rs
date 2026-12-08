@@ -90,11 +90,14 @@ pub mod table;
 #[allow(dead_code)]
 #[path = "../src/components/toast.rs"]
 pub mod toast;
+#[allow(dead_code)]
+#[path = "../src/components/today.rs"]
+pub mod today;
 
 mod components {
     pub use crate::{
-        back_link, badge, card, confirm_dialog, debounce, icons, menu, page_header, screen_state,
-        table, toast,
+        back_link, badge, button, card, confirm_dialog, debounce, icons, menu, page_header,
+        screen_state, table, toast, today,
     };
 }
 
@@ -105,8 +108,8 @@ mod project_filter;
 
 mod route {
     use crate::importers::{
-        ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestRun, HarvestRuns,
-        ImporterIndex, SecretFocus,
+        ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestParity, HarvestRun,
+        HarvestRuns, ImporterIndex, SecretFocus,
     };
     use dioxus::prelude::*;
     use uuid::Uuid;
@@ -142,6 +145,8 @@ mod route {
         HarvestRuns {},
         #[route("/admin/importers/harvest/runs/:id")]
         HarvestRun { id: Uuid },
+        #[route("/admin/importers/harvest/parity")]
+        HarvestParity {},
     }
 }
 
@@ -184,6 +189,11 @@ struct Probe {
     client: Rc<RefCell<ClientSettings>>,
     client_saves: Rc<RefCell<Vec<ClientSave>>>,
     client_removes: Rc<RefCell<usize>>,
+    parity: Rc<RefCell<Option<horae_types::harvest_parity::ParityOverview>>>,
+    differences: Rc<RefCell<Option<horae_types::harvest_parity::ParityDifferences>>>,
+    records: Rc<RefCell<Option<horae_types::harvest_parity::ParityRecords>>>,
+    record_reads: Rc<RefCell<Vec<horae_types::harvest_parity::ParityCause>>>,
+    parity_runs: Rc<RefCell<Vec<horae_types::harvest_parity::ParityMonths>>>,
 }
 
 impl Probe {
@@ -1594,21 +1604,46 @@ fn stale_confirmation_keeps_the_dialog_and_shows_the_error() {
 
 mod server_fns {
     use super::*;
-    use horae_types::harvest_parity::{ParityMonths, ParityOverview, ParitySchedule};
+    use horae_types::harvest_parity::{
+        ParityCause, ParityDifferences, ParityMonths, ParityOverview, ParityRecords, ParitySchedule,
+    };
 
-    /// The parity panel beside the import: no run yet, and none can start.
+    /// No run yet, and none can start, unless the test gives an overview.
     pub async fn harvest_parity_overview() -> Result<ParityOverview, ServerFnError> {
-        Ok(ParityOverview {
+        let given = consume_context::<Probe>().parity.borrow().clone();
+        Ok(given.unwrap_or(ParityOverview {
             schedule: None,
             runs: Vec::new(),
             days_since_unexplained: None,
             ready: false,
             checking: false,
             mirror_ready: false,
-        })
+        }))
     }
 
-    pub async fn run_harvest_parity(_months: ParityMonths) -> Result<Uuid, ServerFnError> {
+    pub async fn harvest_parity_differences(
+        _run_id: Uuid,
+    ) -> Result<ParityDifferences, ServerFnError> {
+        let given = consume_context::<Probe>().differences.borrow().clone();
+        given.ok_or_else(|| ServerFnError::new("no differences in this test"))
+    }
+
+    pub async fn harvest_parity_records(
+        _run_id: Uuid,
+        group: ParityCause,
+        _offset: i64,
+    ) -> Result<ParityRecords, ServerFnError> {
+        let probe = consume_context::<Probe>();
+        probe.record_reads.borrow_mut().push(group);
+        let given = probe.records.borrow().clone();
+        given.ok_or_else(|| ServerFnError::new("no records in this test"))
+    }
+
+    pub async fn run_harvest_parity(months: ParityMonths) -> Result<Uuid, ServerFnError> {
+        consume_context::<Probe>()
+            .parity_runs
+            .borrow_mut()
+            .push(months);
         Err(ServerFnError::new("parity is not started by these tests"))
     }
 
@@ -2526,3 +2561,6 @@ fn an_environment_secret_stays_locked_when_opened_for_a_new_secret() {
     assert!(html.contains("set in the environment"), "{html}");
     assert!(!html.contains("id=\"harvest-client-secret\""), "{html}");
 }
+
+#[path = "import_jobs_ui/parity.rs"]
+mod parity;
