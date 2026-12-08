@@ -880,6 +880,17 @@ harvest-menu-unavailable = Unavailable: { $reason }
 # What a card has to wait for, and the value beside it.
 harvest-needs = Needs
 harvest-needs-import = A finished import
+harvest-needs-import-end = The import to finish
+harvest-needs-connection = A connection to Harvest
+harvest-needs-check = A parity check of all months
+harvest-needs-unexplained = { $count ->
+    [one] { $count } unexplained difference to settle
+   *[other] { $count } unexplained differences to settle
+}
+harvest-needs-new = { $count ->
+    [one] { $count } new difference to check again
+   *[other] { $count } new differences to check again
+}
 harvest-import-title = Import
 harvest-import-loading = Loading the import…
 harvest-import-empty = No import yet
@@ -1003,7 +1014,11 @@ harvest-mirror-state-on = On
 harvest-mirror-state-on-not-running = On, not running
 harvest-mirror-state-paused = Paused
 harvest-mirror-state-off = Off
-harvest-mirror-off-hint = The mirror is off: Horae doesn't read from Harvest, and every record can be edited here.
+harvest-mirror-turn-on = Turn on…
+harvest-mirror-turn-on-title = Turn on the mirror?
+harvest-mirror-turn-on-confirm = Turn on
+harvest-mirror-turn-on-hint = Records from Harvest become read only in { -brand }.
+harvest-mirror-turn-on-no-way-back = You can pause it, but not turn it off yet.
 harvest-mirror-paused-administrator = An administrator paused it.
 harvest-mirror-paused-connection = Harvest refused the connection. Reconnect Harvest, then resume the mirror.
 harvest-mirror-paused-authority = The administrator it ran as lost that role. Resume it to run it as you.

@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.unexplained, r.pending\n             FROM harvest_parity_runs r\n             JOIN (SELECT started_at, id FROM harvest_parity_runs\n                    WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'\n                      AND import_job_id = $2\n                    ORDER BY started_at DESC, id DESC LIMIT 1) whole\n               ON (r.started_at, r.id) >= (whole.started_at, whole.id)\n            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')\n            ORDER BY r.started_at DESC, r.id DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "unexplained",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "pending",
+        "type_info": "Int4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "94894852ee2753b9fd6e1bc30c2d5aba65c5b4e902a349b3d29d5a3672a0f6c2"
+}

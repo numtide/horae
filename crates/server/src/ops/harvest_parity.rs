@@ -8,6 +8,7 @@ use horae_jobs::{Cadence, Enqueue, Schedule, ZoneSource};
 use uuid::Uuid;
 
 use super::{Actor, Done, OpError, Tx};
+use crate::models::harvest_mirror::MirrorNeed;
 use crate::models::harvest_parity::{
     ParityCause, ParityDifferences, ParityFinding, ParityMonths, ParityOverview, ParityRecords,
     ParityRunSummary, ParitySchedule,
@@ -88,31 +89,43 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
         days_since_unexplained: last_unexplained.map(|at| (Utc::now() - at).num_days()),
         ready: ready(tx, org_id).await?,
         checking,
-        mirror_ready: mirror_ready(tx, org_id).await?,
+        mirror_ready: mirror_need(tx, org_id).await?.is_none(),
     })
 }
 
-/// Whether the mirror can be turned on: the latest run over every month, on
-/// the last import's data, is clean, and so is every run after it. A nightly
-/// run skips months, so it can spoil that and never restore it.
-async fn mirror_ready(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
+/// What parity still needs before the mirror can be turned on. Nothing once
+/// the latest run over every month, on the last import's data, is clean, and
+/// so is every run after it. A nightly run skips months, so it can spoil that
+/// and never restore it.
+pub(super) async fn mirror_need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
     let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
-        return Ok(false);
+        return Ok(Some(MirrorNeed::ParityCheck));
     };
-    Ok(sqlx::query_scalar!(
-        r#"SELECT COALESCE(bool_and(r.unexplained = 0 AND r.pending = 0), false) AS "ready!"
+    let runs = sqlx::query!(
+        r#"SELECT r.unexplained, r.pending
              FROM harvest_parity_runs r
              JOIN (SELECT started_at, id FROM harvest_parity_runs
                     WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
                       AND import_job_id = $2
                     ORDER BY started_at DESC, id DESC LIMIT 1) whole
                ON (r.started_at, r.id) >= (whole.started_at, whole.id)
-            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')"#,
+            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')
+            ORDER BY r.started_at DESC, r.id DESC"#,
         org_id,
         snapshot.import_job_id,
     )
-    .fetch_one(&mut **tx)
-    .await?)
+    .fetch_all(&mut **tx)
+    .await?;
+    if runs.is_empty() {
+        return Ok(Some(MirrorNeed::ParityCheck));
+    }
+    Ok(runs
+        .iter()
+        .find(|run| run.unexplained > 0 || run.pending > 0)
+        .map(|run| MirrorNeed::Differences {
+            unexplained: run.unexplained,
+            new: run.pending,
+        }))
 }
 
 /// Runs, newest first, a page before `before`.

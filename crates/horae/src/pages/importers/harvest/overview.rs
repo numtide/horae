@@ -44,7 +44,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     let mut stale = use_signal(|| false);
 
     // Follow the latest runs while one is active. When it ends, read the
-    // connection again: an import changes what it allows.
+    // connection and the mirror again: an import changes what they allow.
     let _poll = use_resource(move || {
         follow();
         async move {
@@ -71,6 +71,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 if !active {
                     if was_active {
                         status.restart();
+                        mirror.restart();
                         ended += 1;
                     }
                     return;
@@ -82,6 +83,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     });
     let refresh_history = use_callback(move |_| follow += 1);
     let recheck = use_callback(move |_| status.restart());
+    let reread_mirror = use_callback(move |_: ()| mirror.restart());
     let changed = use_callback(move |_: ()| {
         check_refused.set(false);
         status.restart();
@@ -296,7 +298,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 ImportErrors { key: "{id}", id }
             }
             if has_connection {
-                ParitySummary { refresh: ended }
+                ParitySummary { refresh: ended, on_checked: reread_mirror }
             }
             if !mirrored {
                 MirrorPanel { status: mirror }

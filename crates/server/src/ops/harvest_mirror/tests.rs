@@ -62,6 +62,35 @@ async fn imported(pool: &PgPool, org: &Org) {
     .unwrap();
 }
 
+/// A finished parity check of every month, on the last import's data.
+async fn checked(pool: &PgPool, org: &Org, unexplained: i32, new: i32) {
+    sqlx::query!(
+        "INSERT INTO harvest_parity_runs (id, org_id, job_id, import_job_id, months_mode, status,
+                                          finished_at, unexplained, pending)
+         SELECT $1, $2, $3, j.id, 'all', 'succeeded', now(), $4, $5
+           FROM horae_jobs j
+          WHERE j.org_id = $2 AND j.kind = 'harvest_api_import' AND j.status = 'succeeded'
+            AND j.payload -> 'payload' -> 'value' ->> 'mode' = 'Commit'
+          ORDER BY j.finished_at DESC LIMIT 1",
+        Uuid::now_v7(),
+        org.id,
+        Uuid::now_v7(),
+        unexplained,
+        new,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+async fn needs(pool: &PgPool, org: &Org) -> Option<MirrorNeed> {
+    let mut read = crate::ops::begin_read(pool, Caller::session(org.id, org.admin))
+        .await
+        .unwrap();
+    let result = status(&mut read.tx, &read.actor).await;
+    read.finish(result).await.unwrap().needs
+}
+
 async fn as_admin<T>(
     pool: &PgPool,
     org: &Org,
@@ -77,6 +106,7 @@ async fn as_admin<T>(
 async fn enabled(pool: &PgPool) -> Org {
     let org = connected(pool).await;
     imported(pool, &org).await;
+    checked(pool, &org, 0, 0).await;
     as_admin(pool, &org, async |tx, actor| {
         enable(tx, actor, true, 300).await
     })
@@ -126,6 +156,7 @@ async fn enable_needs_the_switch_a_connection_and_a_full_import(pool: PgPool) {
     );
 
     imported(&pool, &org).await;
+    checked(&pool, &org, 0, 0).await;
     let status = as_admin(&pool, &org, async |tx, actor| {
         enable(tx, actor, true, 120).await
     })
@@ -149,6 +180,74 @@ async fn enable_needs_the_switch_a_connection_and_a_full_import(pool: PgPool) {
     })
     .await;
     assert_eq!(refused(again), ALREADY_ON);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn the_mirror_stays_off_until_parity_is_ready(pool: PgPool) {
+    let org = connected(&pool).await;
+    let refusal = async || {
+        let result = as_admin(&pool, &org, async |tx, actor| {
+            enable(tx, actor, true, 300).await
+        })
+        .await;
+        match result {
+            Err(OpError::Conflict(message)) => message,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Import));
+    imported(&pool, &org).await;
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::ParityCheck));
+    assert_eq!(refusal().await, NOT_CHECKED);
+
+    for (unexplained, new) in [(12, 3), (0, 3)] {
+        checked(&pool, &org, unexplained, new).await;
+        let differences = MirrorNeed::Differences { unexplained, new };
+        assert_eq!(needs(&pool, &org).await, Some(differences));
+        assert_eq!(refusal().await, NOT_SETTLED);
+    }
+    assert!(pass_jobs(&pool, &org).await.is_empty());
+
+    checked(&pool, &org, 0, 0).await;
+    assert_eq!(needs(&pool, &org).await, None);
+    // A later sync changes the data that check was of.
+    let sync = JobPayload::HarvestApi {
+        mode: ImportMode::Commit,
+        sync: SyncScope::Incremental,
+    };
+    let id = jobs::enqueue_api(&pool, org.id, &sync, "sync", JobPolicy::default(), 0)
+        .await
+        .unwrap();
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::ImportEnd));
+    assert_eq!(refusal().await, IMPORT_RUNNING);
+    sqlx::query!(
+        "UPDATE horae_jobs SET status = 'succeeded', finished_at = now() WHERE id = $1",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::ParityCheck));
+    assert_eq!(refusal().await, NOT_CHECKED);
+
+    checked(&pool, &org, 0, 0).await;
+    as_admin(&pool, &org, async |tx, actor| {
+        enable(tx, actor, true, 300).await
+    })
+    .await
+    .unwrap();
+    // On, it needs nothing, whatever a check finds.
+    checked(&pool, &org, 1, 0).await;
+    assert_eq!(needs(&pool, &org).await, None);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_mirror_without_a_connection_needs_one(pool: PgPool) {
+    let org = connected(&pool).await;
+    crate::importers::harvest::credentials::disconnect(&pool, org.id, org.admin)
+        .await
+        .unwrap();
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Connection));
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
@@ -390,6 +489,7 @@ async fn runs_say_when_the_mirror_keeps_them_from_being_imported(pool: PgPool) {
     use crate::models::{CommitAvailability, RetryAvailability};
     let org = connected(&pool).await;
     imported(&pool, &org).await;
+    checked(&pool, &org, 0, 0).await;
     let preview = JobPayload::HarvestApi {
         mode: ImportMode::DryRun,
         sync: SyncScope::Full,

@@ -207,6 +207,9 @@ struct Probe {
     /// What checking the connection finds.
     check_refused: Rc<std::cell::Cell<bool>>,
     checked_identity: Rc<RefCell<Option<HarvestIdentity>>>,
+    /// The seconds between passes of each request to turn the mirror on.
+    mirror_enables: Rc<RefCell<Vec<u32>>>,
+    mirror_enable_error: Rc<RefCell<Option<String>>>,
 }
 
 impl Probe {
@@ -1890,6 +1893,86 @@ async fn the_mirror_comes_first_while_it_is_on() {
 }
 
 #[tokio::test]
+async fn a_mirror_that_is_off_says_what_it_needs_first() {
+    use models::harvest_mirror::{MirrorNeed, MirrorState};
+    for (need, text) in [
+        (MirrorNeed::Connection, "A connection to Harvest"),
+        (MirrorNeed::Import, "A finished import"),
+        (MirrorNeed::ImportEnd, "The import to finish"),
+        (MirrorNeed::ParityCheck, "A parity check of all months"),
+        (
+            MirrorNeed::Differences {
+                unexplained: 12,
+                new: 3,
+            },
+            "unexplained differences to settle",
+        ),
+        (
+            MirrorNeed::Differences {
+                unexplained: 0,
+                new: 1,
+            },
+            "new difference to check again",
+        ),
+    ] {
+        let mut off = mirror(MirrorState::Off, None, false);
+        off.needs = Some(need);
+        let (_probe, ui) = mirrored_page(off);
+        let html = ui.html();
+        let panel = section(&html, "mirror-panel");
+        assert!(panel.contains(text), "{text}: {panel}");
+        let turn_on = opening_tag(&html, "data-testid=\"mirror-turn-on\"");
+        assert!(turn_on.contains("disabled"), "{turn_on}");
+    }
+}
+
+#[tokio::test]
+async fn a_ready_mirror_turns_on_after_a_confirmation() {
+    use models::harvest_mirror::MirrorState;
+    let (probe, mut ui) = mirrored_page(mirror(MirrorState::Off, None, false));
+    let html = ui.html();
+    let turn_on = opening_tag(&html, "data-testid=\"mirror-turn-on\"");
+    assert!(!turn_on.contains("disabled"), "{turn_on}");
+    ui.click("mirror-turn-on");
+    let html = ui.html();
+    for text in [
+        "Turn on the mirror?",
+        "become read only",
+        "not turn it off yet",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(probe.mirror_enables.borrow().is_empty());
+    ui.click("mirror-confirm-confirm");
+    ui.settle();
+    assert_eq!(*probe.mirror_enables.borrow(), [300]);
+    let html = ui.html();
+    assert!(!html.contains("mirror-turn-on"), "{html}");
+    assert!(
+        section(&html, "mirror-panel").contains("All passes"),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_refused_turn_on_says_why_and_reads_the_mirror_again() {
+    use models::harvest_mirror::{MirrorNeed, MirrorState};
+    let (probe, mut ui) = mirrored_page(mirror(MirrorState::Off, None, false));
+    *probe.mirror_enable_error.borrow_mut() = Some("Parity is not ready for the mirror".into());
+    probe.mirror.borrow_mut().as_mut().unwrap().needs = Some(MirrorNeed::ParityCheck);
+    ui.click("mirror-turn-on");
+    ui.click("mirror-confirm-confirm");
+    ui.settle();
+    let html = ui.html();
+    for text in [
+        "Parity is not ready for the mirror",
+        "A parity check of all months",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+}
+
+#[tokio::test]
 async fn the_passes_page_lists_passes_and_the_last_ones_counts() {
     let probe = Probe::default();
     let mut pass = job(1, "succeeded");
@@ -2385,6 +2468,25 @@ mod server_fns {
             }
             let given = probe.mirror.borrow().clone();
             given.map_or_else(refused, Ok)
+        }
+        /// Turned on, unless the test refuses it.
+        pub async fn enable_harvest_mirror(secs: u32) -> Result<MirrorStatus, ServerFnError> {
+            let probe = dioxus::prelude::consume_context::<super::super::Probe>();
+            probe.mirror_enables.borrow_mut().push(secs);
+            if let Some(reason) = probe.mirror_enable_error.borrow().clone() {
+                return Err(ServerFnError::ServerError {
+                    message: reason,
+                    code: 409,
+                    details: None,
+                });
+            }
+            let on = super::super::mirror(
+                super::super::models::harvest_mirror::MirrorState::On,
+                None,
+                false,
+            );
+            *probe.mirror.borrow_mut() = Some(on.clone());
+            Ok(on)
         }
         pub async fn pause_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
             refused()
