@@ -3,7 +3,7 @@ use dioxus::prelude::*;
 use super::super::{Fact, pause};
 use super::text::{self, Stage, Verdict};
 use crate::components::badge::Badge;
-use crate::components::screen_state::{LoadError, Skeleton, error_line};
+use crate::components::screen_state::{LoadError, Skeleton, error_line, is_refusal};
 use crate::components::today::local_time;
 use crate::i18n::use_tr;
 use crate::models::harvest_parity::{ParityImpact, ParityMonths, ParityOverview};
@@ -37,12 +37,23 @@ pub fn ParitySummary(
     let mut follow = use_signal(|| 0_u64);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let mut stale = use_signal(|| false);
     let _poll = use_resource(move || {
         follow();
         refresh();
         async move {
             loop {
                 let now = read().await;
+                // One failed read says nothing of a check under way.
+                let keep = matches!(&now, Err(failure) if !is_refusal(failure))
+                    && matches!(&*current.peek(), Some(Ok((overview, _))) if overview.checking);
+                if *stale.peek() != keep {
+                    stale.set(keep);
+                }
+                if keep {
+                    pause().await;
+                    continue;
+                }
                 let checking = matches!(&now, Ok((overview, _)) if overview.checking);
                 let same = matches!((&*current.peek(), &now), (Some(Ok(before)), Ok(now)) if before == now);
                 if !same {
@@ -102,7 +113,12 @@ pub fn ParitySummary(
             }
             if let Some(message) = error() {
                 div { class: "px-6 pb-4",
-                    div { class: "alert alert-danger", role: "alert", "{message}" }
+                    div { class: "alert alert-danger m-0", role: "alert", "{message}" }
+                }
+            }
+            if stale() {
+                div { class: "px-6 pb-4",
+                    div { class: "alert alert-warning m-0", role: "status", {tr.harvest_parity_stale()} }
                 }
             }
             match &*shown {

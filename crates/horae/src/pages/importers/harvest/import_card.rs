@@ -24,7 +24,11 @@ pub(super) fn ImportCard(job: JobStatus, busy: bool, on_cancel: EventHandler<Uui
     let at = job.finished_at.unwrap_or(job.created_at);
     // A run that ended well is done with every type.
     let progress = active || job.can_retry();
-    let total = report.as_ref().map(presentation::totals);
+    // With nothing counted yet there is no total either.
+    let total = report
+        .as_ref()
+        .map(presentation::totals)
+        .filter(|total| !progress || total.processed() > 0);
     rsx! {
         section { class: "card p-0 overflow-hidden", aria_labelledby: "import-title", "data-testid": "import-card",
             div { class: "flex items-center justify-between gap-3 flex-wrap px-6 py-4",
@@ -62,10 +66,10 @@ pub(super) fn ImportCard(job: JobStatus, busy: bool, on_cancel: EventHandler<Uui
                         for entity in EntityType::ALL {
                             {
                                 let counts = report.as_ref().map(|report| *report.summary.counts(entity));
-                                let stage = presentation::stage(&job, entity);
+                                let stage = presentation::stage(&job, report.as_ref(), entity);
                                 // Nothing counted yet is unknown until its type is done.
                                 let counts = counts.filter(|counts| {
-                                    !progress || stage == Some(Stage::Done) || counts.processed() > 0
+                                    !progress || stage == Stage::Done || counts.processed() > 0
                                 });
                                 rsx! {
                                     tr { key: "{entity.as_str()}",
@@ -114,11 +118,8 @@ pub(super) fn Figure(value: Option<u64>, #[props(default)] error: bool) -> Eleme
 
 /// How far one type got. Only time entries know their size beforehand.
 #[component]
-fn Progress(job: JobStatus, entity: EntityType, stage: Option<Stage>) -> Element {
+fn Progress(job: JobStatus, entity: EntityType, stage: Stage) -> Element {
     let tr = use_tr();
-    let Some(stage) = stage else {
-        return rsx! {};
-    };
     let total = job
         .total_count
         .and_then(|total| u64::try_from(total).ok())
@@ -158,7 +159,11 @@ fn Notices(job: JobStatus) -> Element {
     let tr = use_tr();
     let report = presentation::report(&job);
     let failed = job.status == "failed";
-    let kept = job.can_retry() && job.mode == Some(ImportMode::Commit);
+    let reconnect = failed && job.error_kind == Some(JobErrorKind::ReconnectRequired);
+    let written = report
+        .as_ref()
+        .is_some_and(|report| presentation::ready_and_skipped(report).0 > 0);
+    let kept = job.can_retry() && job.mode == Some(ImportMode::Commit) && written;
     // Only a queued job waits to be tried again; a running one is that attempt.
     let waiting = job.status == "queued" && job.last_error.is_some();
     let limited = report.as_ref().is_some_and(|report| report.limited_access);
@@ -169,13 +174,16 @@ fn Notices(job: JobStatus) -> Element {
     rsx! {
         div { class: "flex flex-col gap-3 px-6 pb-4",
             if failed {
-                div { class: "alert alert-danger", role: "alert", "data-testid": "run-error", {failure(tr, &job)} }
+                div { class: "alert alert-danger m-0", role: "alert", "data-testid": "run-error", {failure(tr, &job)} }
+            }
+            if reconnect {
+                p { class: "text-sm text-secondary m-0", {tr.harvest_import_reconnect_first()} }
             }
             if waiting {
-                div { class: "alert alert-warning", {tr.harvest_import_retrying()} }
+                div { class: "alert alert-warning m-0", {tr.harvest_import_retrying()} }
             }
             if limited {
-                div { class: "alert alert-warning", "data-testid": "limited-access", {tr.harvest_run_limited_access()} }
+                div { class: "alert alert-warning m-0", "data-testid": "limited-access", {tr.harvest_run_limited_access()} }
             }
             if kept {
                 p { class: "text-sm text-secondary m-0", {tr.harvest_import_kept()} }

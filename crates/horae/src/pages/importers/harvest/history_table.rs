@@ -81,8 +81,8 @@ pub(super) fn HistoryTable(
 pub(super) fn status(tr: Tr, job: &JobStatus) -> (String, String) {
     let (variant, text) = match job.commit_availability {
         // Its row is the way to review and import it.
-        CommitAvailability::Available => ("info", tr.harvest_history_ready()),
-        CommitAvailability::Committed => ("success", tr.harvest_history_imported()),
+        CommitAvailability::Available => ("warning", tr.harvest_history_ready()),
+        CommitAvailability::Committed => ("neutral", tr.harvest_history_imported()),
         CommitAvailability::NewerImport => ("neutral", tr.harvest_history_replaced()),
         _ => {
             let variant = match job.status.as_str() {

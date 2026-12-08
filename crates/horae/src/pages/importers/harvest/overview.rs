@@ -12,7 +12,9 @@ use super::mirror::MirrorPanel;
 use super::parity::ParitySummary;
 use super::{Conn, go_to_harvest, import_kinds, pause, presentation, use_connection};
 use crate::components::card::Card;
-use crate::components::screen_state::{EmptyState, ErrorState, LoadError, Skeleton, error_line};
+use crate::components::screen_state::{
+    EmptyState, ErrorState, LoadError, Skeleton, error_line, is_refusal,
+};
 use crate::components::toast::use_toast;
 use crate::i18n::{Tr, use_tr};
 use crate::models::harvest_mirror::MirrorState;
@@ -38,6 +40,8 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     // Checking the connection found that Harvest no longer accepts it.
     let mut check_refused = use_signal(|| false);
     let toasts = use_toast();
+    // The runs shown are from before a read that failed.
+    let mut stale = use_signal(|| false);
 
     // Follow the latest runs while one is active. When it ends, read the
     // connection again: an import changes what it allows.
@@ -48,6 +52,17 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             loop {
                 let current =
                     server_fns::list_harvest_import_jobs(None, Some(5), import_kinds()).await;
+                // One failed read says nothing of a run under way: keep it and ask again.
+                let keep = matches!(&current, Err(failure) if !is_refusal(failure))
+                    && matches!(&*history.peek(), Some(Ok(jobs)) if jobs.iter().any(JobStatus::is_active));
+                if *stale.peek() != keep {
+                    stale.set(keep);
+                }
+                if keep {
+                    was_active = true;
+                    pause().await;
+                    continue;
+                }
                 let active = matches!(&current, Ok(jobs) if jobs.iter().any(JobStatus::is_active));
                 let same = matches!((&*history.peek(), &current), (Some(Ok(before)), Ok(now)) if before == now);
                 if !same {
@@ -156,11 +171,14 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             status.reconnect_required,
         ),
     };
+    // Nothing is offered that a mirror the page couldn't read might refuse.
+    let unreadable = matches!(&*mirror.read(), Some(Err(failure)) if !is_refusal(failure));
+    let importable = mirror_known && !mirrored && !unreadable;
     let next = if mirror_known && jobs.is_some() {
         Next::of(
             &conn,
             latest.as_ref(),
-            mirrored,
+            !importable,
             mirror_refused || check_refused(),
         )
     } else {
@@ -212,7 +230,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
 
     rsx! {
         div { class: "himp-page min-w-0",
-            ConnectionCard { connection: conn.clone(), refused, importing, csv: mirror_known && !mirrored, on_check: check, on_changed: changed, actions }
+            ConnectionCard { connection: conn.clone(), refused, importing, csv: importable, on_check: check, on_changed: changed, actions }
             // Always mounted, so that a run ending is announced.
             p { class: "sr-only", role: "status", "{announcement}" }
             if let Some(failure) = outcome.0 {
@@ -221,10 +239,28 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             if let Some(message) = error() {
                 div { class: "alert alert-danger mb-6", role: "alert", "data-testid": "action-error", "{message}" }
             }
+            if stale() {
+                div { class: "alert alert-warning mb-6", role: "status", "data-testid": "runs-stale", {tr.harvest_parity_stale()} }
+            }
+            // With a card in the import's place, the connection fails up here.
+            if matches!(conn, Conn::Err(_)) && (mirrored || shown.is_some()) {
+                div { class: "alert alert-danger mb-6 flex items-center justify-between gap-3 flex-wrap", role: "alert", "data-testid": "connection-error",
+                    {tr.harvest_connection_failed()}
+                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "recheck-connection".to_owned(),
+                        onclick: move |_| status.restart(), {tr.harvest_parity_try_again()}
+                    }
+                }
+            }
             if mirrored {
                 MirrorPanel { status: mirror }
             }
             match (&conn, &*history.read(), shown.clone()) {
+                (_, _, Some(job)) => rsx! {
+                    div { class: if mirrored { "mt-6" },
+                        ImportCard { job, busy: busy_now, on_cancel: cancel }
+                    }
+                },
+                _ if mirrored => rsx! {},
                 (Conn::Err(_), ..) => rsx! {
                     Card { title: tr.harvest_import_title(), id: "import-title", focusable: true, flush: true,
                         ErrorState {
@@ -235,12 +271,6 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                         }
                     }
                 },
-                (_, _, Some(job)) => rsx! {
-                    div { class: if mirrored { "mt-6" },
-                        ImportCard { job, busy: busy_now, on_cancel: cancel }
-                    }
-                },
-                _ if mirrored => rsx! {},
                 // History shows this failure, with the way to try again.
                 (_, Some(Err(_)), _) => rsx! {},
                 (Conn::Loading, ..) | (_, None, _) => rsx! {
@@ -423,7 +453,9 @@ impl Next {
             }
         } else if retryable {
             Self::Continue(job.clone())
-        } else if job.commit_availability == CommitAvailability::Available {
+        } else if job.commit_availability == CommitAvailability::Available
+            && !(status.has_provenance && ready(job) == 0)
+        {
             Self::Import {
                 job: job.clone(),
                 limited,
@@ -483,8 +515,7 @@ impl Next {
                 (job.mode != Some(ImportMode::Commit)).then(preview_again),
             ),
             Self::Import { job, limited } => {
-                let ready = presentation::report(job)
-                    .map_or(0, |report| presentation::ready_and_skipped(&report).0);
+                let ready = ready(job);
                 let label = tr.harvest_import_records_action(
                     i64::try_from(ready).unwrap_or(i64::MAX),
                     presentation::count(ready),
@@ -509,6 +540,11 @@ impl Next {
         };
         (Some(Primary::Offer(primary)), secondary)
     }
+}
+
+/// The records a preview would write.
+fn ready(job: &JobStatus) -> u64 {
+    presentation::report(job).map_or(0, |report| presentation::ready_and_skipped(&report).0)
 }
 
 /// Which of a preview, an import and a sync a run is, for the catalog.
