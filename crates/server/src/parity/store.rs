@@ -12,8 +12,16 @@ use uuid::Uuid;
 
 use super::{Comparison, Finding, RunMeta, Snapshot, operations};
 use crate::models::harvest_parity::{
-    LayerCounts, NotImportedField, ParityFinding, ParityRunSummary,
+    LayerCounts, NotImportedField, ParityFinding, ParityMonths, ParityRunSummary,
 };
+
+/// A run's `months_mode` column.
+fn months_mode(months: ParityMonths) -> &'static str {
+    match months {
+        ParityMonths::Nightly => "nightly",
+        ParityMonths::All => "all",
+    }
+}
 
 /// Ends runs whose job is no longer active (cancelled, its lease lost, the
 /// process restarted): the run's own code never got to store an outcome.
@@ -37,22 +45,46 @@ pub(super) async fn start(
     org_id: Uuid,
     job_id: Uuid,
     snapshot: Snapshot,
+    months: ParityMonths,
 ) -> sqlx::Result<Uuid> {
     close_abandoned(pool).await?;
     let id = Uuid::now_v7();
     sqlx::query!(
-        r#"INSERT INTO harvest_parity_runs (id, org_id, job_id, snapshot_at, import_job_id, watermarks)
-           VALUES ($1, $2, $3, $4, $5,
+        r#"INSERT INTO harvest_parity_runs
+                (id, org_id, job_id, snapshot_at, import_job_id, months_mode, watermarks)
+           VALUES ($1, $2, $3, $4, $5, $6,
                    COALESCE((SELECT synced_watermark FROM harvest_credentials WHERE org_id = $2), '{}'))"#,
         id,
         org_id,
         job_id,
         snapshot.at as chrono::DateTime<chrono::Utc>,
         snapshot.import_job_id,
+        months_mode(months),
     )
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+/// How many of Harvest's reports a running check has read.
+pub(super) async fn progress(
+    pool: &PgPool,
+    org_id: Uuid,
+    run_id: Uuid,
+    read: i32,
+    total: i32,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        r#"UPDATE harvest_parity_runs SET reports_read = $3, reports_total = $4
+            WHERE id = $1 AND org_id = $2 AND status = 'running'"#,
+        run_id,
+        org_id,
+        read,
+        total,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 pub(super) async fn fail(
@@ -276,6 +308,11 @@ pub(super) async fn finish(
     let mut fingerprints = Vec::new();
     let mut confirmed = Vec::new();
     let mut first_seen = Vec::new();
+    let mut causes = Vec::new();
+    let mut minutes_off = Vec::new();
+    let mut cents_off = Vec::new();
+    let mut currencies = Vec::new();
+    let mut subjects = Vec::new();
     let (mut pending, mut unexplained) = (0, 0);
     for (finding, print, is_confirmed, seen_in) in stored {
         if finding.class != Class::Known {
@@ -298,6 +335,12 @@ pub(super) async fn finish(
         fingerprints.push(print);
         confirmed.push(is_confirmed);
         first_seen.push(seen_in);
+        causes.push(finding.cause.clone());
+        minutes_off.push(finding.impact.minutes);
+        cents_off.push(finding.impact.cents);
+        currencies.push(finding.impact.currency.clone());
+        let subject = finding.subject.as_ref().map(serde_json::to_value);
+        subjects.push(subject.transpose()?);
     }
     // In chunks, so one statement's parameters stay bounded.
     const CHUNK: usize = 5_000;
@@ -306,14 +349,18 @@ pub(super) async fn finish(
         sqlx::query!(
             r#"INSERT INTO harvest_parity_findings
                     (id, org_id, run_id, layer, entity, harvest_id, horae_id, aggregate_key,
-                     class, rule, fields, fingerprint, confirmed, first_seen_run_id, bound)
+                     class, rule, fields, fingerprint, confirmed, first_seen_run_id, bound,
+                     cause, minutes_off, cents_off, currency, subject)
                SELECT f.id, $1, $2, f.layer, f.entity, f.harvest_id, f.horae_id, f.aggregate_key,
-                      f.class, f.rule, f.fields, f.fingerprint, f.confirmed, f.first_seen, f.bound
+                      f.class, f.rule, f.fields, f.fingerprint, f.confirmed, f.first_seen, f.bound,
+                      f.cause, f.minutes_off, f.cents_off, f.currency, f.subject
                  FROM unnest($3::uuid[], $4::text[], $5::text[], $6::bigint[], $7::uuid[],
                              $8::jsonb[], $9::text[], $10::text[], $11::jsonb[], $12::bytea[],
-                             $13::bool[], $14::uuid[], $15::jsonb[])
+                             $13::bool[], $14::uuid[], $15::jsonb[], $16::text[], $17::bigint[],
+                             $18::bigint[], $19::text[], $20::jsonb[])
                    AS f(id, layer, entity, harvest_id, horae_id, aggregate_key, class, rule,
-                        fields, fingerprint, confirmed, first_seen, bound)"#,
+                        fields, fingerprint, confirmed, first_seen, bound, cause, minutes_off,
+                        cents_off, currency, subject)"#,
             org_id,
             run_id,
             &ids[start..end],
@@ -329,6 +376,11 @@ pub(super) async fn finish(
             &confirmed[start..end],
             &first_seen[start..end],
             &bounds[start..end] as &[Option<serde_json::Value>],
+            &causes[start..end],
+            &minutes_off[start..end],
+            &cents_off[start..end],
+            &currencies[start..end],
+            &subjects[start..end] as &[Option<serde_json::Value>],
         )
         .execute(&mut *tx)
         .await?;
@@ -439,6 +491,7 @@ pub async fn runs<'e>(
                   r.months AS "months: Vec<NaiveDate>", r.weeks AS "weeks: Vec<NaiveDate>",
                   r.harvest_rounding, r.horae_rounding, r.counts, r.not_imported,
                   r.expenses_excluded, r.pending, r.unexplained,
+                  r.months_mode = 'all' AS "all_months!", r.reports_read, r.reports_total,
                   CASE WHEN abandoned
                     THEN COALESCE(job.last_error, 'the parity job ended before the run finished')
                     ELSE r.error END AS error
@@ -477,6 +530,13 @@ pub async fn runs<'e>(
                 pending: row.pending,
                 unexplained: row.unexplained,
                 error: row.error,
+                months_mode: if row.all_months {
+                    ParityMonths::All
+                } else {
+                    ParityMonths::Nightly
+                },
+                reports_read: row.reports_read,
+                reports_total: row.reports_total,
             })
         })
         .collect()

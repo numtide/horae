@@ -1603,6 +1603,9 @@ mod server_fns {
             runs: Vec::new(),
             days_since_unexplained: None,
             ready: false,
+            checking: false,
+            all_months_checked: false,
+            mirror_ready: false,
         })
     }
 

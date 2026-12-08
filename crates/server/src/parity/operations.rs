@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 
 use chrono::{DateTime, Utc};
-use horae_core::parity::{Class, FieldDiff, Layer, Rule};
+use horae_core::parity::{Class, FieldDiff, Impact, Layer, Rule};
 use serde_json::json;
 use sqlx::PgConnection;
 use uuid::Uuid;
@@ -185,6 +185,9 @@ async fn pattern_finding(
             compared: class,
             fields: group.fields,
             bound: None,
+            cause: group.action,
+            impact: Impact::default(),
+            subject: None,
         },
         pattern,
         first_seen_run_id,

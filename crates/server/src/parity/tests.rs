@@ -1599,7 +1599,7 @@ async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
         at: Utc::now(),
         import_job_id: Uuid::now_v7(),
     };
-    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot)
+    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot, ParityMonths::Nightly)
         .await
         .unwrap();
     let meta = RunMeta {
@@ -1732,7 +1732,7 @@ async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
         at: Utc::now(),
         import_job_id: Uuid::now_v7(),
     };
-    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot)
+    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot, ParityMonths::Nightly)
         .await
         .unwrap();
     store::fail(&pool, org, failed, "Harvest was down")
@@ -1746,6 +1746,7 @@ async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
     assert_eq!(summary.counts["operations"].equal, 1);
 }
 
+mod differences;
 mod planted;
 mod review2;
 mod review3;

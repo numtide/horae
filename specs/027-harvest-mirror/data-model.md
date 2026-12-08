@@ -228,6 +228,8 @@ records (FR-016).
 | `pending` | integer | First sightings without a rule |
 | `status` | text | `running`, `succeeded`, `failed`, `partial` (a layer could not finish) |
 | `error` | text, null | Why a failed run failed, at most 4 KiB |
+| `months_mode` | text | `nightly` or `all`: which months the run was asked for. Added by `0033_harvest_parity_impact.sql`, with the next two |
+| `reports_read`, `reports_total` | integer; null | Progress through Harvest's reports |
 
 Kept for at least a year. Migration `0020_harvest_parity.sql`.
 
@@ -290,6 +292,9 @@ made a token, approved or acted. A replay treats them as active.
 | `fingerprint` | bytea | SHA-256 of layer, entity, ids or key and class (not the differing fields or their values); a not-compared finding uses the class it would have had; for `operations`, the replays' pattern |
 | `confirmed` | boolean | The fingerprint was in the latest earlier completed run that compared the finding's scope (its month or week for totals, else the previous run); an `operations` finding from its first run unless `known` |
 | `first_seen_run_id` | uuid | |
+| `cause` | text | What groups findings besides layer, entity and class (contracts/parity.md, Differences). Added by `0033_harvest_parity_impact.sql`, with the columns below |
+| `minutes_off`, `cents_off`, `currency` | bigint, bigint, text | The finding's impact, never negative; zero in runs from before the migration |
+| `subject` | jsonb, null | Harvest's names of a record Horae does not have |
 
 PR 11 adds the layer `operations`, the class `refused` and the rule `approval_lock`. An `operations` finding is one pattern of a run: `entity` is `time_entry`, no ids,
 and `aggregate_key` is:

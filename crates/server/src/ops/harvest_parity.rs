@@ -9,7 +9,8 @@ use uuid::Uuid;
 
 use super::{Actor, Done, OpError, Tx};
 use crate::models::harvest_parity::{
-    ParityFinding, ParityMonths, ParityOverview, ParityRunSummary, ParitySchedule,
+    ParityCause, ParityDifferences, ParityFinding, ParityMonths, ParityOverview, ParityRecords,
+    ParityRunSummary, ParitySchedule,
 };
 use crate::parity::{self, Payload};
 
@@ -71,6 +72,24 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
     )
     .fetch_one(&mut **tx)
     .await?;
+    let checking = sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM horae_jobs
+                          WHERE org_id = $1 AND kind = $2 AND status IN ('queued', 'running')) AS "checking!""#,
+        org_id,
+        parity::KIND,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    let all_months_checked = all_months_checked(tx, org_id).await?;
+    let clean = sqlx::query_scalar!(
+        r#"SELECT unexplained = 0 AND pending = 0 AS "clean!" FROM harvest_parity_runs
+            WHERE org_id = $1 AND status IN ('succeeded', 'partial')
+            ORDER BY started_at DESC, id DESC LIMIT 1"#,
+        org_id
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .unwrap_or(false);
     Ok(ParityOverview {
         schedule: schedule(tx, org_id).await?,
         runs: parity::store::runs(&mut **tx, org_id, None, None, 10)
@@ -78,7 +97,27 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
             .map_err(storage)?,
         days_since_unexplained: last_unexplained.map(|at| (Utc::now() - at).num_days()),
         ready: ready(tx, org_id).await?,
+        checking,
+        all_months_checked,
+        mirror_ready: clean && all_months_checked,
     })
+}
+
+/// Whether a run over every month has completed on the data Horae holds: the
+/// last import's.
+async fn all_months_checked(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
+    let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
+        return Ok(false);
+    };
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS(SELECT 1 FROM harvest_parity_runs
+                          WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
+                            AND import_job_id = $2) AS "checked!""#,
+        org_id,
+        snapshot.import_job_id,
+    )
+    .fetch_one(&mut **tx)
+    .await?)
 }
 
 /// Runs, newest first, a page before `before`.
@@ -169,6 +208,42 @@ pub async fn set_schedule(
         .ok_or_else(|| OpError::not_found("No nightly parity schedule"))
 }
 
+async fn summary(tx: &mut Tx, org_id: Uuid, run_id: Uuid) -> Result<ParityRunSummary, OpError> {
+    parity::store::runs(&mut **tx, org_id, Some(run_id), None, 1)
+        .await
+        .map_err(storage)?
+        .into_iter()
+        .next()
+        .ok_or_else(|| OpError::not_found(RUN_NOT_FOUND))
+}
+
+/// A run's findings grouped by cause.
+pub async fn differences(
+    tx: &mut Tx,
+    actor: &Actor,
+    run_id: Uuid,
+) -> Result<ParityDifferences, OpError> {
+    actor.require_administrator()?;
+    let run = summary(tx, actor.org_id(), run_id).await?;
+    parity::differences::by_cause(tx, actor.org_id(), &run)
+        .await
+        .map_err(storage)
+}
+
+/// A page of one group's records, from `offset`.
+pub async fn records(
+    tx: &mut Tx,
+    actor: &Actor,
+    run_id: Uuid,
+    group: &ParityCause,
+    offset: i64,
+) -> Result<ParityRecords, OpError> {
+    actor.require_administrator()?;
+    parity::differences::records(tx, actor.org_id(), run_id, group, offset)
+        .await
+        .map_err(storage)
+}
+
 /// A run's findings, for its CSV. `id` is the run's id or its job's.
 pub async fn findings(
     tx: &mut Tx,
@@ -186,12 +261,7 @@ pub async fn findings(
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| OpError::not_found(RUN_NOT_FOUND))?;
-    let summary = parity::store::runs(&mut **tx, org_id, Some(run_id), None, 1)
-        .await
-        .map_err(storage)?
-        .into_iter()
-        .next()
-        .ok_or_else(|| OpError::not_found(RUN_NOT_FOUND))?;
+    let summary = summary(tx, org_id, run_id).await?;
     let findings = parity::store::findings_per_record(tx, org_id, run_id)
         .await
         .map_err(storage)?;

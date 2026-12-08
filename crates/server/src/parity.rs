@@ -19,8 +19,9 @@ use chrono::{DateTime, NaiveDate, Utc};
 use horae_core::importers::harvest::convert::hours_to_minutes;
 use horae_core::importers::harvest::types::EntityType;
 use horae_core::parity::{
-    Class, Facts, FieldDiff, HarvestRounding, Layer, Outcome, Rule, classify,
-    describe_horae_rounding, infer_rounding, months_to_compare, weeks_to_compare,
+    Class, Facts, FieldDiff, HarvestRounding, Impact, Layer, Outcome, Rule, classify,
+    describe_horae_rounding, field_impact, infer_rounding, lead_field, months_to_compare,
+    report_requests, weeks_to_compare,
 };
 use horae_harvest::http::ApiHttp;
 use horae_harvest::v2::ApiTimeEntry;
@@ -30,10 +31,11 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::config::HarvestConfig;
-use crate::models::harvest_parity::{ExcludedExpenses, LayerCounts, ParityMonths};
+use crate::models::harvest_parity::{ExcludedExpenses, LayerCounts, ParityMonths, ParitySubject};
 use crate::ops::{self, Caller};
 use crate::state::AppState;
 
+pub(crate) mod differences;
 mod harvest;
 mod invoices;
 mod operations;
@@ -171,15 +173,23 @@ pub(crate) struct Finding {
     /// For an aggregate, the inputs of its rounding rule: what Horae should
     /// hold from Harvest's entries. Not part of the fingerprint.
     pub bound: Option<serde_json::Value>,
+    /// What groups it with others of its layer, entity and class.
+    pub cause: String,
+    pub impact: Impact,
+    /// The names of a record Horae does not have.
+    pub subject: Option<ParitySubject>,
 }
 
-/// Which record or aggregate a result is about.
+/// Which record or aggregate a result is about, and what it is worth.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Ids {
     pub harvest_id: Option<i64>,
     pub horae_id: Option<Uuid>,
     pub key: Option<serde_json::Value>,
     pub bound: Option<serde_json::Value>,
+    /// With no minutes or amount, the differing fields give them.
+    pub impact: Impact,
+    pub subject: Option<ParitySubject>,
 }
 
 /// Everything a run found, by layer.
@@ -222,7 +232,23 @@ impl Comparison {
             Outcome::MissingInHorae => (Class::MissingInHorae, Vec::new()),
             _ => (Class::ExtraInHorae, Vec::new()),
         };
+        let mut impact = ids.impact;
+        if let Some(currency) = ids.key.as_ref().and_then(|key| key["currency"].as_str()) {
+            impact.currency = currency.to_owned();
+        }
+        if impact.minutes == 0 && impact.cents == 0 {
+            impact = field_impact(&fields, &impact.currency);
+        }
+        // A report's row is one difference however many of its columns differ.
+        let cause = if layer == Layer::Totals && entity != "uninvoiced" {
+            None
+        } else {
+            lead_field(&fields)
+        };
         self.findings.push(Finding {
+            cause: cause.unwrap_or_default().to_owned(),
+            impact,
+            subject: ids.subject,
             layer,
             entity,
             harvest_id: ids.harvest_id,
@@ -325,6 +351,9 @@ impl Comparison {
             compared: Class::Known,
             fields: vec![field],
             bound: None,
+            cause: String::new(),
+            impact: Impact::default(),
+            subject: None,
         };
         for ((layer, entity, field), (records, _)) in &self.not_imported {
             self.findings.push(known(
@@ -572,8 +601,8 @@ pub async fn run(
     let snapshot = snapshot(&mut *pool.acquire().await?, org_id)
         .await?
         .context("parity needs a completed full Harvest import")?;
-    let run_id = store::start(pool, org_id, job_id, snapshot).await?;
-    match compare(pool, cfg, org_id, payload, snapshot, http).await {
+    let run_id = store::start(pool, org_id, job_id, snapshot, payload.months).await?;
+    match compare(pool, cfg, org_id, run_id, payload, snapshot, http).await {
         Ok((comparison, meta)) => {
             store::finish(pool, org_id, run_id, &comparison, &meta).await?;
             Ok(run_id)
@@ -599,6 +628,7 @@ async fn compare(
     pool: &PgPool,
     cfg: &HarvestConfig,
     org_id: Uuid,
+    run_id: Uuid,
     payload: Payload,
     snapshot: Snapshot,
     http: ApiHttp,
@@ -674,8 +704,22 @@ async fn compare(
         scope.weeks.clone(),
         scope.windows.clone(),
     );
-    let reports =
-        tokio::task::spawn_blocking(move || reader.reports(&months, &weeks, &windows)).await??;
+    // One uninvoiced report more than windows: the one with fixed fees.
+    let total = report_requests(months.len(), weeks.len(), windows.len() + 1);
+    let total = i32::try_from(total)?;
+    store::progress(pool, org_id, run_id, 0, total).await?;
+    let (read, mut progress) = tokio::sync::watch::channel(0);
+    let mut reading =
+        tokio::task::spawn_blocking(move || reader.reports(&months, &weeks, &windows, &read));
+    let reports = loop {
+        tokio::select! {
+            reports = &mut reading => break reports??,
+            Ok(()) = progress.changed() => {
+                let read = *progress.borrow_and_update();
+                store::progress(pool, org_id, run_id, read, total).await?;
+            }
+        }
+    };
 
     let rounding = infer_rounding(
         &records

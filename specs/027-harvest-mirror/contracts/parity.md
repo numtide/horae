@@ -291,7 +291,12 @@ counts: { records|totals|invoices|operations: { equal, missing_in_horae, extra_i
 not_imported: [{ entity, field, records, changes_amount }]
 expenses_excluded: [{ from, to, currency, cents }]
 pending, unexplained, error
+months_mode: nightly | all
+reports_read, reports_total
 ```
+
+`reports_read` of `reports_total` is a running check's progress: Harvest's reports take most of
+the run. The total is null until Harvest's records are read.
 
 The parity job stores the summary as its report, so `horae jobs report` prints it.
 
@@ -302,11 +307,44 @@ beside the import ones:
 
 | Operation | Server function | Path | Effect |
 | --- | --- | --- | --- |
-| `overview` | `harvest_parity_overview` | `/api/import/harvest/parity/overview` | schedule, the last ten runs, days since an unexplained difference, whether a run can start |
+| `overview` | `harvest_parity_overview` | `/api/import/harvest/parity/overview` | schedule, the last ten runs, days since an unexplained difference, whether a run can start, whether one is queued or running, and whether the mirror can be turned on (below) |
 | `runs` | `list_harvest_parity_runs` | `/api/import/harvest/parity/runs` | a page of runs, newest first |
 | `run` | `run_harvest_parity` | `/api/import/harvest/parity/run` | queues a `harvest_parity_check` job (one attempt, concurrency key `harvest:<org>:parity`); refused with 409 until a run can start |
 | `set_schedule` | `set_harvest_parity_schedule` | `/api/import/harvest/parity/schedule` | the nightly schedule on at a local time in the organization's zone, on the caller's authority, or off; off by default |
+| `differences` | `harvest_parity_differences` | `/api/import/harvest/parity/differences` | a run's findings by cause (below) |
+| `records` | `harvest_parity_records` | `/api/import/harvest/parity/records` | 50 records of one cause, from an offset |
 | `findings` | (CSV route) | | a run's findings, by run id or job id |
+
+The mirror can be turned on (`mirror_ready`) when the latest completed run has no unexplained and
+no new differences, and a run over every month has completed since the last import. Nothing
+enforces it: `mirror enable` does not look.
+
+## Differences
+
+A cause is a layer, an entity, a class and one more word: the field that names a difference (the
+one that moves hours or money most directly when several differ), a replay's action, or nothing
+for a missing or extra record and for a report's row. Each cause has its records, how many of its
+findings are confirmed and new, when the oldest was first seen, and its impact. Causes are listed by
+layer, then by amount, hours and records. Explained results are counted by rule.
+
+The impact is how far apart the sides are, as absolute minutes and hundredths per currency. It is
+computed when the run compares, because afterwards nothing holds Harvest's side of a missing
+record:
+
+- a missing or extra time entry counts whole: its minutes, and what it bills;
+- an entry that differs in minutes, rate or billable counts the gap in minutes and in what each
+  side bills;
+- a fixed fee counts the gap between the fees;
+- an invoice or an aggregate counts its widest gap in hours and in an amount, or whole when one
+  side lacks it.
+
+The run's own impact adds up the records layer only: invoices and totals repeat the same hours and
+money.
+
+A record comes with its names, where Horae shows it, and its differing fields. Report hours are
+given in minutes, references to other records by name, and an aggregate's values beside what
+Harvest's own entries add up to (`bound`), which tells which side is off. A record Horae lacks
+keeps the names Harvest gave it.
 
 ## CSV download
 
