@@ -9,7 +9,7 @@
 //! entries is stored with the finding. A project billed by person is
 //! compared apart: its share is taken out of each amount, and the rest must
 //! still agree. An aggregate is stale only when a record changed after the
-//! snapshot belongs to it. Expenses are left out: the time reports never
+//! snapshot, or while the run read Harvest, belongs to it. Expenses are left out: the time reports never
 //! include them, and the uninvoiced report's expense amount is subtracted
 //! and recorded on the run.
 

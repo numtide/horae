@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use chrono::NaiveDate;
+use chrono::{DateTime, NaiveDate, SubsecRound, Utc};
 use horae_core::importers::harvest::types::HarvestRole;
 use horae_core::parity::month_end;
 use horae_harvest::http::ApiHttp;
@@ -28,8 +28,29 @@ pub(super) struct Records {
     pub task_assignments: Vec<ApiTaskAssignment>,
     pub user_assignments: Vec<ApiUserAssignment>,
     pub entries: Vec<ApiTimeEntry>,
+    /// The entries Harvest changed or created while the run read it: each
+    /// as listed again after the reports, and as first listed when it was.
+    /// Some reports were read before the change and some after.
+    pub changed_during: Vec<ApiTimeEntry>,
     /// Empty when the account does not use Harvest's invoices.
     pub invoices: Vec<ApiInvoice>,
+}
+
+impl Records {
+    /// Takes the entries listed again after the reports: `entries` holds
+    /// each as it is now.
+    pub fn list_again(&mut self, entries: Vec<ApiTimeEntry>) {
+        for entry in entries {
+            match self.entries.iter_mut().find(|first| first.id == entry.id) {
+                Some(first) => {
+                    let first = std::mem::replace(first, entry.clone());
+                    self.changed_during.push(first);
+                }
+                None => self.entries.push(entry.clone()),
+            }
+            self.changed_during.push(entry);
+        }
+    }
 }
 
 /// The four time reports of one month, by dimension.
@@ -118,9 +139,17 @@ impl Reader {
             task_assignments: self.list("task_assignments", &[])?,
             user_assignments: self.list("user_assignments", &[])?,
             entries: self.list("time_entries", &[])?,
+            changed_during: Vec::new(),
             invoices,
             company,
         })
+    }
+
+    /// The time entries changed or created after `since`.
+    pub fn entries_since(&mut self, since: DateTime<Utc>) -> anyhow::Result<Vec<ApiTimeEntry>> {
+        // Whole seconds, as Harvest writes its own times.
+        let since = since.trunc_subsecs(0).to_rfc3339();
+        self.list("time_entries", &[("updated_since", since)])
     }
 
     /// One report, counted in `read` once it is.

@@ -741,13 +741,16 @@ async fn compare(
         connection.account_id.clone(),
         stopped,
     );
+    // The entries are listed again from here once the reports are read. The
+    // margin covers clock skew and what Harvest committed while it paged.
+    let reading_from = Utc::now() - crate::importers::harvest::mirror::MARGIN;
     let (mut reader, records) = tokio::task::spawn_blocking(move || {
         let mut reader = reader;
         let records = reader.records();
         (reader, records)
     })
     .await?;
-    let records = records?;
+    let mut records = records?;
 
     let earliest = records.entries.iter().map(|entry| entry.spent_date).min();
     let last_compared = store::last_compared(pool, org_id).await?;
@@ -766,7 +769,8 @@ async fn compare(
     let weeks = weeks_to_compare(today, week_start, PREVIOUS_WEEKS);
     let windows = harvest::windows(earliest.unwrap_or(today), today);
     let mut scope = Scope {
-        touched: touched(&records, snapshot),
+        // Filled once the entries are listed again and Horae is read.
+        touched: Touched::default(),
         fixed_fee: records
             .projects
             .iter()
@@ -791,9 +795,15 @@ async fn compare(
     let total = i32::try_from(total)?;
     store::progress(pool, org_id, run_id, 0, total).await;
     let (read, mut progress) = tokio::sync::watch::channel(0);
-    let mut reading =
-        tokio::task::spawn_blocking(move || reader.reports(&months, &weeks, &windows, &read));
-    let reports = loop {
+    // Reading the reports of every month takes long, and time is logged in
+    // Harvest meanwhile: an entry created after the listing above is in the
+    // reports read after it. Listed again, it is in flight and its totals
+    // are stale, not different.
+    let mut reading = tokio::task::spawn_blocking(move || {
+        let reports = reader.reports(&months, &weeks, &windows, &read)?;
+        anyhow::Ok((reports, reader.entries_since(reading_from)?))
+    });
+    let (reports, again) = loop {
         tokio::select! {
             reports = &mut reading => break reports??,
             Ok(()) = progress.changed() => {
@@ -803,6 +813,7 @@ async fn compare(
         }
     };
     store::progress(pool, org_id, run_id, total, total).await;
+    records.list_again(again);
 
     let rounding = infer_rounding(
         &records
@@ -834,10 +845,8 @@ async fn compare(
         );
         // A mirror pass that committed meanwhile moved the watermarks: Horae
         // is read now, under the lock, so records are in flight against them.
-        if current.at != scope.snapshot.at {
-            scope.touched = touched(&records, current);
-            scope.snapshot = current;
-        }
+        scope.snapshot = current;
+        scope.touched = touched(&records, current);
         horae_side(
             pool,
             org_id,
@@ -882,7 +891,10 @@ fn entry_groups(entry: &ApiTimeEntry, records: &harvest::Records) -> [String; 4]
 /// (moving a project to another client moves only the project, research
 /// R-2 P5). Horae's side (where an entry was before) is added by the records
 /// layer. A changed person, client or task re-rates nothing on its own: an
-/// entry Harvest re-rates moves its own `updated_at` (P3).
+/// entry Harvest re-rates moves its own `updated_at` (P3). An entry changed
+/// while the run read Harvest touches its groups whatever the snapshot:
+/// under the mirror a pass may have applied the change already, and the
+/// reports read before it still lack it.
 fn touched(records: &harvest::Records, snapshot: Snapshot) -> Touched {
     let after = |at: Option<DateTime<Utc>>| at.is_some_and(|at| at > snapshot.at);
     let projects: BTreeSet<i64> = records
@@ -892,6 +904,9 @@ fn touched(records: &harvest::Records, snapshot: Snapshot) -> Touched {
         .map(|project| project.id)
         .collect();
     let mut touched = Touched::default();
+    for entry in &records.changed_during {
+        touched.entry(entry.spent_date, &entry_groups(entry, records));
+    }
     for entry in &records.entries {
         let groups = entry_groups(entry, records);
         if entry.is_running || after(entry.updated_at) || after(entry.created_at) {
