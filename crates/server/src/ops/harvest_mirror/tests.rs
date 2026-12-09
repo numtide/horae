@@ -83,6 +83,37 @@ async fn checked(pool: &PgPool, org: &Org, unexplained: i32, new: i32) {
     .unwrap();
 }
 
+/// A finished nightly check, which skips months.
+async fn checked_at_night(pool: &PgPool, org: &Org, new: i32) {
+    checked(pool, org, 0, new).await;
+    sqlx::query!(
+        "UPDATE harvest_parity_runs SET months_mode = 'nightly'
+          WHERE id = (SELECT id FROM harvest_parity_runs WHERE org_id = $1
+                       ORDER BY started_at DESC, id DESC LIMIT 1)",
+        org.id,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+/// An import of `kind` that ended.
+async fn ended(pool: &PgPool, org: &Org, kind: &str, mode: &str, status: &str, started: bool) {
+    sqlx::query!(
+        "INSERT INTO horae_jobs (id, org_id, kind, payload, status, started_at, finished_at)
+         VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, now())",
+        Uuid::now_v7(),
+        org.id,
+        kind,
+        serde_json::json!({"version": 1, "payload": {"value": {"mode": mode, "sync": "Incremental"}}}),
+        status,
+        started,
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
 async fn needs(pool: &PgPool, org: &Org) -> Option<MirrorNeed> {
     let mut read = crate::ops::begin_read(pool, Caller::session(org.id, org.admin))
         .await
@@ -238,6 +269,99 @@ async fn the_mirror_stays_off_until_parity_is_ready(pool: PgPool) {
     .unwrap();
     // On, it needs nothing, whatever a check finds.
     checked(&pool, &org, 1, 0).await;
+    assert_eq!(needs(&pool, &org).await, None);
+}
+
+/// Any import that may have written changes the data the check was of.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_import_after_the_check_needs_another(pool: PgPool) {
+    let org = connected(&pool).await;
+    imported(&pool, &org).await;
+    let (api, csv) = ("harvest_api_import", "harvest_csv_import");
+    let check = Some(MirrorNeed::ParityCheck);
+    for (kind, mode, status, started, expected) in [
+        (csv, "Commit", "succeeded", true, check),
+        (csv, "Commit", "failed", true, check),
+        (csv, "Commit", "cancelled", true, check),
+        (api, "Commit", "failed", true, check),
+        (api, "Commit", "cancelled", true, check),
+        // Cancelled in the queue.
+        (api, "Commit", "cancelled", false, None),
+        (api, "DryRun", "succeeded", true, None),
+        (csv, "DryRun", "failed", true, None),
+    ] {
+        checked(&pool, &org, 0, 0).await;
+        assert_eq!(needs(&pool, &org).await, None);
+        ended(&pool, &org, kind, mode, status, started).await;
+        assert_eq!(needs(&pool, &org).await, expected, "{kind} {mode} {status}");
+    }
+}
+
+/// A clean night leaves nothing to settle on the page, only months to check.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_clean_night_after_differences_needs_every_month_checked(pool: PgPool) {
+    let org = connected(&pool).await;
+    imported(&pool, &org).await;
+    checked(&pool, &org, 0, 0).await;
+    checked_at_night(&pool, &org, 3).await;
+    let differences = MirrorNeed::Differences {
+        unexplained: 0,
+        new: 3,
+    };
+    assert_eq!(needs(&pool, &org).await, Some(differences));
+    checked_at_night(&pool, &org, 0).await;
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::ParityCheck));
+    checked(&pool, &org, 0, 0).await;
+    assert_eq!(needs(&pool, &org).await, None);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_connection_harvest_refuses_does_not_count(pool: PgPool) {
+    use crate::importers::harvest::credentials::mark_refused;
+    let org = connected(&pool).await;
+    imported(&pool, &org).await;
+    checked(&pool, &org, 0, 0).await;
+    assert_eq!(needs(&pool, &org).await, None);
+
+    // Refused in a check of the connection.
+    mark_refused(&pool, org.id, Utc::now()).await.unwrap();
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Connection));
+    let result = as_admin(&pool, &org, async |tx, actor| {
+        enable(tx, actor, true, 300).await
+    })
+    .await;
+    assert!(
+        matches!(result, Err(OpError::Conflict(ref m)) if m == NOT_CONNECTED),
+        "{result:?}"
+    );
+    let before = Utc::now();
+    connect(&pool, &org).await;
+    assert_eq!(needs(&pool, &org).await, None);
+    // An answer for the connection before it changes nothing.
+    mark_refused(&pool, org.id, before - chrono::Duration::minutes(1))
+        .await
+        .unwrap();
+    assert_eq!(needs(&pool, &org).await, None);
+
+    // Refused in a preview, then accepted in another.
+    ended(&pool, &org, "harvest_api_import", "DryRun", "failed", true).await;
+    sqlx::query!(
+        "UPDATE horae_jobs SET error_kind = 'reconnect_required' WHERE org_id = $1 AND status = 'failed'",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Connection));
+    ended(
+        &pool,
+        &org,
+        "harvest_api_import",
+        "DryRun",
+        "succeeded",
+        true,
+    )
+    .await;
     assert_eq!(needs(&pool, &org).await, None);
 }
 

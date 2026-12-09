@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             -- A connection Harvest refused does not count until someone connects\n             -- again, or Harvest accepts it: in a check of the connection, an\n             -- import or a parity check.\n             EXISTS(SELECT 1 FROM harvest_credentials c\n                    CROSS JOIN LATERAL (SELECT GREATEST(c.refused_at,\n                        (SELECT max(j.finished_at) FROM horae_jobs j\n                          WHERE j.org_id = $1 AND j.kind = 'harvest_api_import'\n                            AND j.status = 'failed' AND j.error_kind = 'reconnect_required')) AS at) refused\n                     WHERE c.org_id = $1\n                       AND (refused.at IS NULL\n                            OR c.connected_at > refused.at\n                            OR c.checked_at > refused.at\n                            OR EXISTS(SELECT 1 FROM horae_jobs j\n                                       WHERE j.org_id = $1 AND j.status = 'succeeded'\n                                         AND j.kind IN ('harvest_api_import', $2)\n                                         AND j.started_at > refused.at))) AS \"connected!\",\n             EXISTS(SELECT 1 FROM horae_jobs\n                     WHERE org_id = $1 AND kind = 'harvest_api_import' AND status = 'succeeded'\n                       AND account_generation = COALESCE(\n                           (SELECT account_generation FROM harvest_connection_generations\n                             WHERE org_id = $1), 0)\n                       AND payload -> 'payload' -> 'value' ->> 'sync' = 'Full'\n                       AND payload -> 'payload' -> 'value' ->> 'mode' = 'Commit') AS \"imported!\",\n             EXISTS(SELECT 1 FROM horae_jobs\n                     WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')\n                       AND status IN ('queued', 'running')) AS \"importing!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "connected!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "imported!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 2,
+        "name": "importing!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c0064ec20487f17e5098eac69c1505fd04906af9cf2568271abe5aa7a7b0e660"
+}

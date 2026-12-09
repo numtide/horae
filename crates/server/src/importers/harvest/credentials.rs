@@ -272,6 +272,23 @@ pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
     Ok(())
 }
 
+/// Harvest refused the connection, asked at `asked`: one made later stands.
+pub(crate) async fn mark_refused(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    asked: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE harvest_credentials SET refused_at = now()
+          WHERE org_id = $1 AND (connected_at IS NULL OR connected_at <= $2)",
+        org_id,
+        asked as DateTime<Utc>,
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
 /// Remove OAuth secrets, retaining account identity and all imported records.
 /// Like connecting, this must not race with import or token refresh.
 pub async fn disconnect(

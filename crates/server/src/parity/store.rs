@@ -66,6 +66,19 @@ pub(super) async fn start(
     Ok(id)
 }
 
+pub(super) async fn started_at(
+    pool: &PgPool,
+    run_id: Uuid,
+) -> sqlx::Result<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar!(
+        r#"SELECT started_at AS "at: chrono::DateTime<chrono::Utc>"
+             FROM harvest_parity_runs WHERE id = $1"#,
+        run_id,
+    )
+    .fetch_one(pool)
+    .await
+}
+
 /// How many of Harvest's reports a running check has read. Only shown, so a
 /// write that fails does not stop the check.
 pub(super) async fn progress(pool: &PgPool, org_id: Uuid, run_id: Uuid, read: i32, total: i32) {

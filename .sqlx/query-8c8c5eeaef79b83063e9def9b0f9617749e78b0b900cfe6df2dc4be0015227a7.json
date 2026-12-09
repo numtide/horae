@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO horae_jobs (id, org_id, kind, payload, status, started_at, finished_at)\n         VALUES ($1, $2, $3, $4, $5, CASE WHEN $6 THEN now() END, now())",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c8c5eeaef79b83063e9def9b0f9617749e78b0b900cfe6df2dc4be0015227a7"
+}

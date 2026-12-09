@@ -1971,6 +1971,48 @@ async fn a_ready_mirror_turns_on_after_a_confirmation() {
     );
 }
 
+/// The loop that follows a check starts again when an import ends, and its
+/// first read may fail.
+#[tokio::test]
+async fn the_mirror_learns_of_a_check_that_ended_behind_a_failed_read() {
+    use horae_types::harvest_parity::ParityOverview;
+    use models::harvest_mirror::{MirrorNeed, MirrorState};
+    let overview = |checking| ParityOverview {
+        schedule: None,
+        runs: Vec::new(),
+        days_since_unexplained: None,
+        ready: true,
+        checking,
+        mirror_ready: false,
+    };
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        has_provenance: true,
+        ..ConnectionStatus::default()
+    };
+    let mut off = mirror(MirrorState::Off, None, false);
+    off.needs = Some(MirrorNeed::ParityCheck);
+    *probe.mirror.borrow_mut() = Some(off);
+    *probe.parity.borrow_mut() = Some(overview(true));
+    probe.history.borrow_mut().push(api(job(1, "running")));
+    let mut ui = Ui::at(&probe, "/admin/importers/harvest");
+
+    *probe.parity_down.borrow_mut() = true;
+    probe.history.borrow_mut()[0].status = "cancelled".into();
+    tick(&mut ui).await;
+    assert!(ui.html().contains("A parity check of all months"));
+
+    *probe.parity_down.borrow_mut() = false;
+    *probe.parity.borrow_mut() = Some(overview(false));
+    probe.mirror.borrow_mut().as_mut().unwrap().needs = None;
+    tick(&mut ui).await;
+    let html = ui.html();
+    assert!(!html.contains("A parity check of all months"), "{html}");
+}
+
 #[tokio::test]
 async fn a_refused_turn_on_says_why_and_reads_the_mirror_again() {
     use models::harvest_mirror::{MirrorNeed, MirrorState};

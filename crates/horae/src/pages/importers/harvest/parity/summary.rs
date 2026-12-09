@@ -54,6 +54,7 @@ pub fn ParitySummary(
                     stale.set(keep);
                 }
                 if keep {
+                    was_checking = true;
                     pause().await;
                     continue;
                 }

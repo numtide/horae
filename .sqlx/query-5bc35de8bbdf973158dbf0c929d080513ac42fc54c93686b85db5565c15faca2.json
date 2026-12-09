@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(\n               SELECT 1 FROM horae_jobs\n                WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')\n                  AND payload->'payload'->'value'->>'mode' = 'Commit'\n                  AND finished_at >= $2\n                  AND (status = 'succeeded'\n                       OR (status IN ('failed', 'cancelled') AND started_at IS NOT NULL))\n           ) AS \"imported!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "imported!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5bc35de8bbdf973158dbf0c929d080513ac42fc54c93686b85db5565c15faca2"
+}

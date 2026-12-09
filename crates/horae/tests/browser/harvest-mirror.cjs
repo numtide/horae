@@ -131,6 +131,22 @@ const cleanUp = () => sql(`BEGIN;
     await page.locator('#mirror-confirm-confirm').click();
     await expect(panel.getByTestId('mirror-interval-value')).toHaveText('Every 15 minutes');
     console.log('PASS: the status panel says this server runs no passes, pauses, resumes and changes the interval');
+
+    // Turned on, the panel moves to the top of the page and takes the focus along.
+    cleanUp();
+    let state = 'off';
+    const mirror = extra => async route => {
+      const response = await route.fetch({ url: `${base}/api/import/harvest/mirror/status` });
+      await route.fulfill({ response, json: { ...await response.json(), state, server_switch: true, needs: null, ...extra } });
+    };
+    await page.route('**/api/import/harvest/mirror/status', mirror({}));
+    await page.route('**/api/import/harvest/mirror/enable', route => { state = 'on'; return mirror({})(route); });
+    await page.goto(`${base}/admin/importers/harvest`);
+    await panel.getByTestId('mirror-turn-on').click();
+    await page.locator('#mirror-confirm-confirm').click();
+    await expect(panel.getByTestId('mirror-state')).toHaveText('On');
+    await expect(page.locator('#mirror-title')).toBeFocused();
+    console.log('PASS: turning the mirror on moves the focus to its panel');
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(error);

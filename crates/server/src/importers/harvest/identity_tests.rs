@@ -327,6 +327,14 @@ async fn a_refused_check_says_so_and_keeps_what_was_known(pool: PgPool) {
     let checked = check(&pool, ids.org_id, &server).await.unwrap();
     assert_eq!(checked, ConnectionCheck::Refused);
     assert_eq!(stored(&pool, ids.org_id).await, Some(manager()));
+    let marked = sqlx::query_scalar!(
+        r#"SELECT refused_at IS NOT NULL AS "marked!" FROM harvest_credentials WHERE org_id = $1"#,
+        ids.org_id,
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(marked);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

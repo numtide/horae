@@ -94,15 +94,15 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
 }
 
 /// What parity still needs before the mirror can be turned on. Nothing once
-/// the latest run over every month, on the last import's data, is clean, and
-/// so is every run after it. A nightly run skips months, so it can spoil that
+/// the latest run over every month, on the last import's data, is clean, so
+/// is every run after it, and no import has written since. A nightly run skips months, so it can spoil that
 /// and never restore it.
 pub(super) async fn mirror_need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
     let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
         return Ok(Some(MirrorNeed::ParityCheck));
     };
     let runs = sqlx::query!(
-        r#"SELECT r.unexplained, r.pending
+        r#"SELECT r.unexplained, r.pending, whole.started_at AS "whole_at!: chrono::DateTime<Utc>"
              FROM harvest_parity_runs r
              JOIN (SELECT started_at, id FROM harvest_parity_runs
                     WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
@@ -116,16 +116,24 @@ pub(super) async fn mirror_need(tx: &mut Tx, org_id: Uuid) -> Result<Option<Mirr
     )
     .fetch_all(&mut **tx)
     .await?;
-    if runs.is_empty() {
+    let Some(newest) = runs.first() else {
+        return Ok(Some(MirrorNeed::ParityCheck));
+    };
+    if parity::imported_since(&mut **tx, org_id, newest.whole_at).await? {
         return Ok(Some(MirrorNeed::ParityCheck));
     }
+    if newest.unexplained > 0 || newest.pending > 0 {
+        return Ok(Some(MirrorNeed::Differences {
+            unexplained: newest.unexplained,
+            new: newest.pending,
+        }));
+    }
+    // What an earlier run found is not on the page any more, and only a check
+    // of every month can tell that it is gone.
     Ok(runs
         .iter()
-        .find(|run| run.unexplained > 0 || run.pending > 0)
-        .map(|run| MirrorNeed::Differences {
-            unexplained: run.unexplained,
-            new: run.pending,
-        }))
+        .any(|run| run.unexplained > 0 || run.pending > 0)
+        .then_some(MirrorNeed::ParityCheck))
 }
 
 /// Runs, newest first, a page before `before`.

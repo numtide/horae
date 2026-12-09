@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 
@@ -47,6 +50,19 @@ pub(super) fn MirrorPanel(
     let mut confirming = use_signal(|| None::<Change>);
     let mut minutes = use_signal(String::new);
     let mut invalid = use_signal(|| false);
+    // Turned on, the panel moves to the top of the page, where it is another
+    // instance: focus follows it there.
+    let turned_on = use_hook(|| Rc::new(Cell::new(false)));
+    use_drop({
+        let turned_on = turned_on.clone();
+        move || {
+            if turned_on.get() {
+                document::eval(
+                    "requestAnimationFrame(() => document.getElementById('mirror-title')?.focus())",
+                );
+            }
+        }
+    });
 
     // `None` starts an incremental pass, which needs no confirmation.
     let run = use_callback(move |change: Option<Change>| {
@@ -56,6 +72,7 @@ pub(super) fn MirrorPanel(
             return;
         }
         confirming.set(None);
+        let turned_on = turned_on.clone();
         spawn(async move {
             busy.set(true);
             error.set(None);
@@ -81,6 +98,7 @@ pub(super) fn MirrorPanel(
             busy.set(false);
             match result {
                 Ok(message) => {
+                    turned_on.set(matches!(change, Some(Change::TurnOn(_))));
                     notice.set(message);
                     status.restart();
                 }

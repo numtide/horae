@@ -57,7 +57,22 @@ async fn locked_state(
 async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
     let checks = sqlx::query!(
         r#"SELECT
-             EXISTS(SELECT 1 FROM harvest_credentials WHERE org_id = $1) AS "connected!",
+             -- A connection Harvest refused does not count until someone connects
+             -- again, or Harvest accepts it: in a check of the connection, an
+             -- import or a parity check.
+             EXISTS(SELECT 1 FROM harvest_credentials c
+                    CROSS JOIN LATERAL (SELECT GREATEST(c.refused_at,
+                        (SELECT max(j.finished_at) FROM horae_jobs j
+                          WHERE j.org_id = $1 AND j.kind = 'harvest_api_import'
+                            AND j.status = 'failed' AND j.error_kind = 'reconnect_required')) AS at) refused
+                     WHERE c.org_id = $1
+                       AND (refused.at IS NULL
+                            OR c.connected_at > refused.at
+                            OR c.checked_at > refused.at
+                            OR EXISTS(SELECT 1 FROM horae_jobs j
+                                       WHERE j.org_id = $1 AND j.status = 'succeeded'
+                                         AND j.kind IN ('harvest_api_import', $2)
+                                         AND j.started_at > refused.at))) AS "connected!",
              EXISTS(SELECT 1 FROM horae_jobs
                      WHERE org_id = $1 AND kind = 'harvest_api_import' AND status = 'succeeded'
                        AND account_generation = COALESCE(
@@ -69,6 +84,7 @@ async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> 
                      WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')
                        AND status IN ('queued', 'running')) AS "importing!""#,
         org_id,
+        crate::parity::KIND,
     )
     .fetch_one(&mut **tx)
     .await?;

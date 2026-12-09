@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::*;
-use crate::importers::harvest::credentials;
 
 const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const OLD: &str = "2026-01-01T00:00:00Z";

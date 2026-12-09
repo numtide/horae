@@ -26,7 +26,9 @@ As built in PR 4:
   requests. It creates only the pass schedule; the reconcile and parity schedules come with their
   kinds (PR 5, PR 7). It refuses until parity is ready, by the rule of the parity overview's
   `mirror_ready`: a check of every month since the last import found nothing unexplained or new, and no
-  later check did. While the mirror is off, `status` returns as `needs` the first thing `enable` would
+  later check did. Any import that can have written counts, from the API or a file, also one that
+  failed or was cancelled; previews don't. A connection Harvest refused counts as none until someone
+  reconnects or Harvest accepts it again. While the mirror is off, `status` returns as `needs` the first thing `enable` would
   refuse for.
 - `pause`, `resume`, `run_pass`, `set_interval` lock the mirror row. `resume` after
   `connection_refused` needs the credentials updated after the pause (a reconnect).
@@ -107,6 +109,7 @@ Errors use named status codes: 403 not administrator, 409 for state refusals, 42
 ```text
 state: on | paused | off
 pause_reason: Option<administrator | connection_refused | authority_lost>
+needs: Option<connection | import | import_end | parity_check | differences { unexplained, new }>   # while off
 interval_secs, reconcile_cadence, parity_local_time
 authority: { id, name }
 last_pass: Option<{ job_id, started_at, finished_at, status, per_entity: [{ entity, created, updated, skipped, unsupported, errored }] }>
