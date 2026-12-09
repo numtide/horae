@@ -50,7 +50,8 @@ let restoreSeededStates = () => {};
     await page.goto(`${base}/auth/login`);
     await page.getByRole('button', { name: 'Sign in as Admin', exact: true }).click();
     await page.waitForURL(`${base}/`);
-    await page.goto(`${base}/people`);
+    // A click before hydration never opens the dialog.
+    await page.goto(`${base}/people`, { waitUntil: 'networkidle' });
 
     // An administrator adds a person with a profile; Administrator is not offered.
     await page.locator('#people-add').click();
