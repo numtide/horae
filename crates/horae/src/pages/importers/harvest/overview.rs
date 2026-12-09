@@ -178,7 +178,10 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     let unreadable = matches!(&*mirror.read(), Some(Err(failure)) if !is_refusal(failure));
     let importable = mirror_known && !mirrored && !unreadable;
     // Harvest refused the connection in a check this page did not make.
-    let refused_before = has_connection
+    // Without an OAuth app there is no reconnecting: setting one up comes first.
+    let refused_before = conn
+        .ready()
+        .is_some_and(|status| status.configured && status.connected)
         && matches!(&*mirror.read(), Some(Ok(status)) if status.needs == Some(MirrorNeed::Reconnection));
     let next = if mirror_known && jobs.is_some() {
         Next::of(

@@ -1957,6 +1957,28 @@ async fn a_connection_refused_elsewhere_asks_to_reconnect() {
 }
 
 #[tokio::test]
+async fn a_refused_connection_without_an_oauth_app_asks_to_set_one_up() {
+    use models::harvest_mirror::{MirrorNeed, MirrorState};
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: false,
+        connected: true,
+        account_id: Some("900001".into()),
+        ..ConnectionStatus::default()
+    };
+    let mut off = mirror(MirrorState::Off, None, false);
+    off.needs = Some(MirrorNeed::Reconnection);
+    *probe.mirror.borrow_mut() = Some(off);
+    let html = Ui::at(&probe, "/admin/importers/harvest").html();
+    for text in ["Not configured", "Set up OAuth app"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    for absent in ["Access refused", "Reconnect Harvest"] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[tokio::test]
 async fn a_mirror_asks_for_a_harvest_administrators_connection() {
     use models::harvest_mirror::{MirrorNeed, MirrorState};
     let page = |need| {
