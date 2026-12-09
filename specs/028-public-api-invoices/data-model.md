@@ -1,6 +1,6 @@
 # Data Model: Invoices in the public API
 
-## Storage (migration 0033)
+## Storage (migration 0039)
 
 `invoices.updated_at timestamptz NOT NULL DEFAULT clock_timestamp()`
 

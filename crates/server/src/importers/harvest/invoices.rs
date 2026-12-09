@@ -627,7 +627,7 @@ async fn apply_one(
     let taxed2: Vec<bool> = lines.iter().map(|line| line.taxed2).collect();
     let projects: Vec<Option<Uuid>> = lines.iter().map(|line| line.project_id).collect();
     // Only the lines that changed are replaced: a line rewritten as it was
-    // would stamp the invoice as changed (migration 0033). A kept line equals
+    // would stamp the invoice as changed (migration 0039). A kept line equals
     // the new one at its position, so the insert skips the positions kept.
     sqlx::query!(
         "DELETE FROM harvest_invoice_lines h

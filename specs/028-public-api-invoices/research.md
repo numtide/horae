@@ -29,7 +29,7 @@ misstates why).
 `advance_invoice_edit_revision` trigger compares `OLD IS DISTINCT FROM NEW`, which in a BEFORE
 trigger sees the generated columns unset, so it advances on every update, including no-op saves.
 
-**Decision**: migration 0033 adds `updated_at` (default `clock_timestamp()`, existing rows take
+**Decision**: migration 0039 adds `updated_at` (default `clock_timestamp()`, existing rows take
 `created_at`) and a BEFORE UPDATE trigger running `set_updated_at()` when the stored columns differ,
 named one by one, because a WHEN clause may not read generated columns. `edit_revision` is not in
 the list. An index on `(org_id, updated_at)` serves the filter.

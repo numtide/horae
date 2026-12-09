@@ -7,7 +7,9 @@
 -- A BEFORE trigger's WHEN cannot read the generated columns (terms_days,
 -- subtotal_cents), so it compares the stored ones by name; a new column of
 -- invoices belongs in this list. edit_revision is left out: its own trigger
--- advances it on every update, changed or not.
+-- advances it on every update, changed or not. advance_invoice_edit_revision
+-- compares OLD with NEW, but in a BEFORE trigger NEW's generated columns are
+-- still unset, so the two rows always differ.
 
 ALTER TABLE invoices ADD COLUMN updated_at timestamptz NOT NULL DEFAULT clock_timestamp();
 UPDATE invoices SET updated_at = created_at;
