@@ -166,7 +166,7 @@ pub async fn page(
     let names = client_names(tx, org_id, &client_ids).await?;
     let ids: Vec<_> = rows.iter().map(|row| row.id).collect();
     let mut imported = imported(tx, org_id, &ids).await?;
-    let today = crate::timezone::today_for_org(&mut **tx, org_id).await?;
+    let today = actor.organization()?.today();
     rows.into_iter()
         .map(|row| {
             let (invoice, source, updated_at) = row.split();
