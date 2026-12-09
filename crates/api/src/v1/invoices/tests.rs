@@ -133,6 +133,78 @@ async fn an_administrator_reads_invoices_as_documented(pool: PgPool) {
     );
 }
 
+/// An invoice imported from Harvest answers with Harvest's lines: the
+/// description and the amount, and nothing of billed time.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn an_imported_invoice_reads_with_harvests_lines(pool: PgPool) {
+    let admin = seed(&pool, BuiltInProfile::Administrator).await;
+    let id = Uuid::now_v7();
+    sqlx::query!(
+        "INSERT INTO invoices (id, org_id, client_id, number, status, issued_on, due_on, currency,
+                               total_cents, tax1_cents, source)
+         VALUES ($1, $2, $3, 'HV-1', 'sent', '2026-09-07', '2026-10-07', 'EUR', 10875, 875, 'harvest')",
+        id,
+        admin.org_id,
+        admin.client_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query!(
+        "INSERT INTO harvest_invoices (invoice_id, org_id, harvest_invoice_id, due_cents, tax1_rate,
+                                       harvest_updated_at)
+         VALUES ($1, $2, 1, 4000, 8.875, now())",
+        id,
+        admin.org_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    for (position, description, amount_cents) in [(0, "Design", 6000_i64), (1, "Hosting", 4000)] {
+        sqlx::query!(
+            "INSERT INTO harvest_invoice_lines (id, org_id, invoice_id, position, harvest_line_id, kind,
+                                                description, quantity, unit_price, amount_cents, taxed, taxed2)
+             VALUES ($1, $2, $3, $4, $4 + 1, 'Service', $5, 1.05, 95.2381, $6, true, false)",
+            Uuid::now_v7(),
+            admin.org_id,
+            id,
+            position,
+            description,
+            amount_cents,
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+    }
+    let (secret, _) = token(&pool, &admin, "books").await;
+    let router = router(&pool, 100);
+
+    let (status, detail) = read(
+        &router,
+        "getInvoice",
+        &format!("/api/v1/invoices/{id}"),
+        &secret,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{detail}");
+    assert_eq!(detail["source"], "harvest");
+    assert_eq!(detail["subtotal"]["amount_minor"], 10000);
+    assert_eq!(detail["total"]["amount_minor"], 10875);
+    let line = |description: &str, amount_minor: i64| {
+        json!({
+            "description": description,
+            "time_entry_id": null,
+            "minutes": null,
+            "hourly_rate": null,
+            "amount": { "amount_minor": amount_minor, "currency": "EUR" },
+        })
+    };
+    assert_eq!(
+        detail["lines"],
+        json!([line("Design", 6000), line("Hosting", 4000)])
+    );
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn the_pdf_is_the_web_apps_and_the_same_every_time(pool: PgPool) {
     let admin = seed(&pool, BuiltInProfile::Administrator).await;

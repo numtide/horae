@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_invoice_lines (id, org_id, invoice_id, position, harvest_line_id, kind,\n                                                description, quantity, unit_price, amount_cents, taxed, taxed2)\n             VALUES ($1, $2, $3, $4, $4 + 1, 'Service', $5, 1.05, 95.2381, $6, true, false)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "90c92a2e4447bab676bfde3d0e0481af332fd6df8705bde920991aeccdc46930"
+}
