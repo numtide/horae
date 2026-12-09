@@ -10,7 +10,6 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 
 use super::*;
-use crate::importers::harvest::credentials;
 
 const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const OLD: &str = "2026-01-01T00:00:00Z";
@@ -1671,6 +1670,8 @@ async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
         weeks: Vec::new(),
         harvest_rounding: "unknown".into(),
         horae_rounding: "off".into(),
+        harvest_account_id: "900001".into(),
+        harvest_role: None,
     };
     store::finish(pool, org, run_id, &Comparison::default(), &meta)
         .await

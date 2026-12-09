@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use chrono::NaiveDate;
+use horae_core::importers::harvest::types::HarvestRole;
 use horae_core::parity::month_end;
 use horae_harvest::http::ApiHttp;
 use horae_harvest::v2::{
@@ -16,6 +17,9 @@ use tokio::sync::watch;
 /// Every record layer 1 and layer 3 compare.
 #[derive(Default)]
 pub(super) struct Records {
+    /// The account they were read from, and the role of who read them.
+    pub account: String,
+    pub role: Option<HarvestRole>,
     pub company: ApiCompany,
     pub users: Vec<ApiUser>,
     pub clients: Vec<ApiClient>,
@@ -93,6 +97,8 @@ impl Reader {
     }
 
     pub fn records(&mut self) -> anyhow::Result<Records> {
+        // Before the records: a promotion during the run must not count for it.
+        let me = self.http.me(&self.access, &self.account)?;
         let stopped = self.stopped.clone();
         let company = self.http.company(&self.access, &self.account, move || {
             stopped.load(Ordering::Relaxed)
@@ -103,6 +109,8 @@ impl Reader {
             Vec::new()
         };
         Ok(Records {
+            account: self.account.clone(),
+            role: HarvestRole::of(&me.access_roles),
             users: self.list("users", &[])?,
             clients: self.list("clients", &[])?,
             projects: self.list("projects", &[])?,

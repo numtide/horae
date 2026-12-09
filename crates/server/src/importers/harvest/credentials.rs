@@ -248,7 +248,7 @@ pub async fn store(
 
 /// Keep who Harvest says the connection acts as. With `connected_at`, only
 /// while the connection is still the one made then.
-pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
+pub(crate) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     org_id: Uuid,
     identity: &HarvestIdentity,
@@ -268,6 +268,23 @@ pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
         connected_at as Option<DateTime<Utc>>,
     )
     .execute(exec)
+    .await?;
+    Ok(())
+}
+
+/// Harvest refused the connection, asked at `asked`: one made later stands.
+pub(crate) async fn mark_refused(
+    pool: &sqlx::PgPool,
+    org_id: Uuid,
+    asked: DateTime<Utc>,
+) -> sqlx::Result<()> {
+    sqlx::query!(
+        "UPDATE harvest_credentials SET refused_at = now()
+          WHERE org_id = $1 AND (connected_at IS NULL OR connected_at <= $2)",
+        org_id,
+        asked as DateTime<Utc>,
+    )
+    .execute(pool)
     .await?;
     Ok(())
 }

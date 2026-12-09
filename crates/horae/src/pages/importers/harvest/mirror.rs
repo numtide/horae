@@ -1,3 +1,6 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 
@@ -11,8 +14,8 @@ use crate::components::table::{DataTable, NameCell};
 use crate::components::today::local_time;
 use crate::i18n::{Tr, use_tr};
 use crate::models::harvest_mirror::{
-    DifferenceKind, MirrorDifference, MirrorPassReport, MirrorState, MirrorStatus, PassScope,
-    PauseReason,
+    DifferenceKind, MirrorDifference, MirrorNeed, MirrorPassReport, MirrorState, MirrorStatus,
+    PassScope, PauseReason,
 };
 use crate::route::Route;
 use crate::server_fns::mirror as server;
@@ -23,6 +26,8 @@ const SKEW_WARNING_SECS: i64 = 120;
 /// What a confirmation is for.
 #[derive(Clone, Copy, PartialEq)]
 enum Change {
+    /// With a pass every so many seconds.
+    TurnOn(u32),
     Pause,
     Resume,
     FullPass,
@@ -36,6 +41,10 @@ enum Change {
 pub(super) fn MirrorPanel(
     /// Read by the page, which depends on it too.
     status: Resource<Result<MirrorStatus, ServerFnError>>,
+    /// The page is connecting, checking or doing anything else.
+    acting: Signal<bool>,
+    on_connect: EventHandler<()>,
+    on_check: EventHandler<()>,
 ) -> Element {
     let tr = use_tr();
     let mut status = status;
@@ -45,6 +54,19 @@ pub(super) fn MirrorPanel(
     let mut confirming = use_signal(|| None::<Change>);
     let mut minutes = use_signal(String::new);
     let mut invalid = use_signal(|| false);
+    // Turned on, the panel moves to the top of the page, where it is another
+    // instance: focus follows it there.
+    let turned_on = use_hook(|| Rc::new(Cell::new(false)));
+    use_drop({
+        let turned_on = turned_on.clone();
+        move || {
+            if turned_on.get() {
+                document::eval(
+                    "requestAnimationFrame(() => document.getElementById('mirror-title')?.focus())",
+                );
+            }
+        }
+    });
 
     // `None` starts an incremental pass, which needs no confirmation.
     let run = use_callback(move |change: Option<Change>| {
@@ -54,11 +76,15 @@ pub(super) fn MirrorPanel(
             return;
         }
         confirming.set(None);
+        let turned_on = turned_on.clone();
         spawn(async move {
             busy.set(true);
             error.set(None);
             notice.set(None);
             let result = match change {
+                Some(Change::TurnOn(secs)) => {
+                    server::enable_harvest_mirror(secs).await.map(|_| None)
+                }
                 Some(Change::Pause) => server::pause_harvest_mirror().await.map(|_| None),
                 Some(Change::Resume) => server::resume_harvest_mirror().await.map(|_| None),
                 Some(Change::Interval) => {
@@ -76,12 +102,19 @@ pub(super) fn MirrorPanel(
             busy.set(false);
             match result {
                 Ok(message) => {
+                    turned_on.set(matches!(change, Some(Change::TurnOn(_))));
                     notice.set(message);
                     status.restart();
                 }
-                Err(failure) => error.set(Some(
-                    error_line(&failure).unwrap_or_else(|| tr.harvest_mirror_change_failed()),
-                )),
+                Err(failure) => {
+                    error.set(Some(
+                        error_line(&failure).unwrap_or_else(|| tr.harvest_mirror_change_failed()),
+                    ));
+                    // Refused for something that changed since the page read it.
+                    if matches!(change, Some(Change::TurnOn(_))) {
+                        status.restart();
+                    }
+                }
             }
         });
     });
@@ -133,6 +166,10 @@ pub(super) fn MirrorPanel(
         .clock_skew_secs
         .filter(|secs| secs.abs() > SKEW_WARNING_SECS);
     let (title, confirm_label) = match confirming() {
+        Some(Change::TurnOn(_)) => (
+            tr.harvest_mirror_turn_on_title(),
+            tr.harvest_mirror_turn_on_confirm(),
+        ),
         Some(Change::Resume) => (tr.harvest_mirror_resume_title(), tr.harvest_mirror_resume()),
         Some(Change::FullPass) => (
             tr.harvest_mirror_run_full_title(),
@@ -145,6 +182,8 @@ pub(super) fn MirrorPanel(
         Some(Change::Pause) | None => (tr.harvest_mirror_pause_title(), tr.harvest_mirror_pause()),
     };
     let interval = mirror.interval_secs / 60;
+    let turn_on = Change::TurnOn(mirror.interval_secs.unsigned_abs());
+    let needs = mirror.needs;
 
     rsx! {
         section { class: if off { "card p-0 overflow-hidden mt-6" } else { "card p-0 overflow-hidden" },
@@ -154,7 +193,11 @@ pub(super) fn MirrorPanel(
                     h2 { id: "mirror-title", tabindex: "-1", class: "card-title m-0", {tr.harvest_mirror_title()} }
                     span { class: "badge {state_tone(mirror.state, running)}", "data-testid": "mirror-state", {state_label(tr, mirror.state, running)} }
                 }
-                if !off {
+                if off {
+                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-turn-on".to_owned(),
+                        disabled: busy_now || needs.is_some(),
+                        onclick: move |_| confirming.set(Some(turn_on)), {tr.harvest_mirror_turn_on()} }
+                } else {
                     div { class: "flex items-center gap-3",
                         if !on {
                             button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-resume".to_owned(),
@@ -187,9 +230,7 @@ pub(super) fn MirrorPanel(
                 }
             }
             div { class: "fact-notices flex flex-col gap-3 px-6 pb-4",
-                if off {
-                    p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_off_hint()} }
-                } else if !running {
+                if !off && !running {
                     div { class: "alert alert-warning", role: "status", {tr.harvest_mirror_switch_off()} }
                 }
                 if let Some(until) = mirror.rate_limit_wait_until {
@@ -210,7 +251,26 @@ pub(super) fn MirrorPanel(
                     div { class: "alert alert-danger", role: "alert", "{message}" }
                 }
             }
-            if !off {
+            if off {
+                dl { class: "fact-rows text-sm",
+                    if let Some(need) = needs {
+                        Fact { label: tr.harvest_needs(),
+                            span { class: "flex items-center justify-end gap-3 flex-wrap",
+                                span { "data-testid": "mirror-needs", {need_label(tr, need)} }
+                                if need == MirrorNeed::Administrator {
+                                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-reconnect".to_owned(), disabled: acting(),
+                                        onclick: move |_| on_connect.call(()), {tr.harvest_reconnect_administrator()} }
+                                } else if need == MirrorNeed::ConnectionCheck {
+                                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-check".to_owned(), disabled: acting(),
+                                        onclick: move |_| on_check.call(()), {tr.harvest_menu_check()} }
+                                }
+                            }
+                        }
+                    } else {
+                        Fact { label: tr.harvest_mirror_interval_label(), {tr.harvest_mirror_interval(interval)} }
+                    }
+                }
+            } else {
                 Facts { mirror: mirror.clone() }
             }
             ConfirmDialog {
@@ -241,6 +301,10 @@ pub(super) fn MirrorPanel(
                             }
                         }
                     },
+                    Some(Change::TurnOn(_)) => rsx! {
+                        p { {tr.harvest_mirror_turn_on_hint()} }
+                        p { class: "m-0", {tr.harvest_mirror_turn_on_no_way_back()} }
+                    },
                     Some(Change::Resume) => rsx! { p { class: "m-0", {tr.harvest_mirror_resume_hint()} } },
                     Some(Change::FullPass) => rsx! { p { class: "m-0", {tr.harvest_mirror_run_full_hint()} } },
                     Some(Change::Pause) | None => rsx! { p { class: "m-0", {tr.harvest_mirror_pause_hint()} } },
@@ -250,6 +314,21 @@ pub(super) fn MirrorPanel(
         if !mirror.differences.is_empty() {
             Differences { rows: mirror.differences.clone() }
         }
+    }
+}
+
+fn need_label(tr: Tr, need: MirrorNeed) -> String {
+    match need {
+        MirrorNeed::Connection | MirrorNeed::Reconnection => tr.harvest_needs_connection(),
+        MirrorNeed::ConnectionCheck | MirrorNeed::Administrator => tr.harvest_needs_administrator(),
+        MirrorNeed::Import => tr.harvest_needs_import(),
+        MirrorNeed::ImportEnd => tr.harvest_needs_import_end(),
+        MirrorNeed::ParityCheck => tr.harvest_needs_check(),
+        MirrorNeed::Differences {
+            unexplained: 0,
+            new,
+        } => tr.harvest_needs_new(new),
+        MirrorNeed::Differences { unexplained, .. } => tr.harvest_needs_unexplained(unexplained),
     }
 }
 

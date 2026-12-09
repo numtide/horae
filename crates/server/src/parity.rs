@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Context as _;
 use chrono::{DateTime, NaiveDate, Utc};
 use horae_core::importers::harvest::convert::hours_to_minutes;
-use horae_core::importers::harvest::types::EntityType;
+use horae_core::importers::harvest::types::{EntityType, HarvestRole};
 use horae_core::parity::{
     Class, Facts, FieldDiff, HarvestRounding, Impact, Layer, Outcome, Rule, classify,
     describe_horae_rounding, field_impact, infer_rounding, lead_field, months_to_compare,
@@ -31,6 +31,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::config::HarvestConfig;
+use crate::importers::harvest::{ApiImportError, credentials};
 use crate::models::harvest_parity::{ExcludedExpenses, LayerCounts, ParityMonths, ParitySubject};
 use crate::ops::{self, Caller};
 use crate::state::AppState;
@@ -154,6 +155,30 @@ async fn import_snapshot<'e>(
         at: row.at,
         import_job_id: row.id,
     }))
+}
+
+/// Whether an import, from the API or a file, may have changed Horae's data
+/// and ended since `at`. One that failed or was cancelled keeps what it wrote,
+/// if it started; a preview writes nothing.
+pub(crate) async fn imported_since<'e>(
+    exec: impl sqlx::PgExecutor<'e>,
+    org_id: Uuid,
+    at: DateTime<Utc>,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM horae_jobs
+                WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')
+                  AND payload->'payload'->'value'->>'mode' = 'Commit'
+                  AND finished_at >= $2
+                  AND (status = 'succeeded'
+                       OR (status IN ('failed', 'cancelled') AND started_at IS NOT NULL))
+           ) AS "imported!""#,
+        org_id,
+        at as DateTime<Utc>,
+    )
+    .fetch_one(exec)
+    .await
 }
 
 /// A non-equal result, before it is fingerprinted and stored.
@@ -634,6 +659,9 @@ pub(crate) struct RunMeta {
     pub weeks: Vec<NaiveDate>,
     pub harvest_rounding: String,
     pub horae_rounding: String,
+    /// The Harvest account the run read, and the role it read it with.
+    pub harvest_account_id: String,
+    pub harvest_role: Option<HarvestRole>,
 }
 
 /// Runs a parity check for the job and stores it; the run row exists from
@@ -646,6 +674,7 @@ pub async fn run(
     payload: Payload,
     http: ApiHttp,
 ) -> anyhow::Result<Uuid> {
+    let began = Utc::now();
     let snapshot = snapshot(&mut *pool.acquire().await?, org_id)
         .await?
         .context("parity needs a completed full Harvest import")?;
@@ -657,10 +686,15 @@ pub async fn run(
         }
         Err(error) => {
             store::fail(pool, org_id, run_id, &format!("{error:#}")).await?;
+            if ApiImportError::is_refused_connection(&error) {
+                credentials::mark_refused(pool, org_id, began).await?;
+            }
             Err(error)
         }
     }
 }
+
+const IMPORTED_DURING: &str = "a Harvest import finished during the parity run; run it again";
 
 /// Sets the flag the blocking reads watch when the run's future is dropped
 /// (the job cancelled or its lease lost).
@@ -792,7 +826,12 @@ async fn compare(
         let current = self::snapshot(&mut *pool.acquire().await?, org_id)
             .await?
             .filter(|current| current.import_job_id == snapshot.import_job_id)
-            .context("a Harvest import finished during the parity run; run it again")?;
+            .context(IMPORTED_DURING)?;
+        let started = store::started_at(pool, run_id).await?;
+        anyhow::ensure!(
+            !imported_since(pool, org_id, started).await?,
+            IMPORTED_DURING
+        );
         // A mirror pass that committed meanwhile moved the watermarks: Horae
         // is read now, under the lock, so records are in flight against them.
         if current.at != scope.snapshot.at {
@@ -968,6 +1007,8 @@ async fn horae_side(
             weeks: scope.weeks.iter().map(|(first, _)| *first).collect(),
             harvest_rounding: rounding.describe(),
             horae_rounding,
+            harvest_account_id: records.account.clone(),
+            harvest_role: records.role,
         },
     ))
 }

@@ -8,7 +8,7 @@ Each takes `(tx, actor, input)`, requires `actor.administrator()`, writes the au
 | Operation | Input | Effect | Refusals |
 | --- | --- | --- | --- |
 | `status` (read) | none | `MirrorStatus` (below) | not administrator |
-| `enable` | `interval_secs` | `state = on`, authority = actor, schedules created, a first pass enqueued | not connected; no completed full import; spec 026 delivery 2 not applied; a running import; already on |
+| `enable` | `interval_secs` | `state = on`, authority = actor, schedules created, a first pass enqueued | not connected, or not as a Harvest administrator; no completed full import; spec 026 delivery 2 not applied; a running import; parity not ready; already on |
 | `pause` | none | `state = paused`, `pause_reason = administrator`, schedules disabled | not on |
 | `resume` | none | `state = on`, authority = actor, schedules enabled, a pass enqueued | not paused; connection refused and not renewed |
 | `run_pass` | `scope: incremental \| full` | enqueues a pass (or returns the existing one) | not on |
@@ -24,7 +24,14 @@ As built in PR 4:
   account generation. Spec 026's delivery 2 is migration 0013, part of every schema this code runs
   on, so it is not checked at run time. `enable` takes the import gate, so it serializes with import
   requests. It creates only the pass schedule; the reconcile and parity schedules come with their
-  kinds (PR 5, PR 7).
+  kinds (PR 5, PR 7). It refuses until parity is ready, by the rule of the parity overview's
+  `mirror_ready`: a check of every month since the last import found nothing unexplained or new, and no
+  later check did. Any import that can have written counts, from the API or a file, also one that
+  failed or was cancelled; previews don't. A connection Harvest refused counts as none until someone
+  reconnects or Harvest accepts it again. The connection has to be a Harvest administrator's: until
+  Harvest has said whose it is, `enable` asks for a check of the connection, and for any other role to
+  reconnect. While the mirror is off, `status` returns as `needs` the first thing `enable` would refuse
+  for.
 - `pause`, `resume`, `run_pass`, `set_interval` lock the mirror row. `resume` after
   `connection_refused` needs the credentials updated after the pause (a reconnect).
 - Every change writes `audit_log` with `entity_type = 'harvest_mirror'`: `harvest_mirror.enabled`,
@@ -104,6 +111,7 @@ Errors use named status codes: 403 not administrator, 409 for state refusals, 42
 ```text
 state: on | paused | off
 pause_reason: Option<administrator | connection_refused | authority_lost>
+needs: Option<connection | reconnection | connection_check | administrator | import | import_end | parity_check | differences { unexplained, new }>   # while off
 interval_secs, reconcile_cadence, parity_local_time
 authority: { id, name }
 last_pass: Option<{ job_id, started_at, finished_at, status, per_entity: [{ entity, created, updated, skipped, unsupported, errored }] }>

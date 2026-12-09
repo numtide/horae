@@ -302,4 +302,31 @@ pub struct MirrorStatus {
     /// When a pass last left time entries unreplayed because it hit its replay cap.
     #[serde(default)]
     pub replay_cap_reached_at: Option<DateTime<Utc>>,
+    /// While the mirror is off, what has to happen before it can be turned on.
+    #[serde(default)]
+    pub needs: Option<MirrorNeed>,
+}
+
+/// What turning the mirror on waits for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MirrorNeed {
+    Connection,
+    /// Harvest refused the connection.
+    Reconnection,
+    /// A check of the connection: its user's role in Harvest is not known.
+    ConnectionCheck,
+    /// A connection of a Harvest administrator.
+    Administrator,
+    /// A finished full import of the connected account.
+    Import,
+    /// The queued and running imports to finish.
+    ImportEnd,
+    /// A parity check of every month since the last import.
+    ParityCheck,
+    /// What parity found: the differences nothing explains, and the new ones.
+    Differences {
+        unexplained: i32,
+        new: i32,
+    },
 }
