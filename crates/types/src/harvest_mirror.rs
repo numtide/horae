@@ -312,6 +312,8 @@ pub struct MirrorStatus {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum MirrorNeed {
     Connection,
+    /// Harvest refused the connection.
+    Reconnection,
     /// A check of the connection: its user's role in Harvest is not known.
     ConnectionCheck,
     /// A connection of a Harvest administrator.

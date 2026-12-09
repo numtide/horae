@@ -1670,6 +1670,8 @@ async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
         weeks: Vec::new(),
         harvest_rounding: "unknown".into(),
         horae_rounding: "off".into(),
+        harvest_account_id: "900001".into(),
+        harvest_role: None,
     };
     store::finish(pool, org, run_id, &Comparison::default(), &meta)
         .await

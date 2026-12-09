@@ -79,13 +79,17 @@ async fn imported(pool: &PgPool, org: &Org) {
     .unwrap();
 }
 
-/// A finished parity check of every month, on the last import's data.
+/// A finished parity check of every month, on the last import's data, as who
+/// is connected.
 async fn checked(pool: &PgPool, org: &Org, unexplained: i32, new: i32) {
     sqlx::query!(
         "INSERT INTO harvest_parity_runs (id, org_id, job_id, import_job_id, months_mode, status,
-                                          finished_at, unexplained, pending)
-         SELECT $1, $2, $3, j.id, 'all', 'succeeded', now(), $4, $5
+                                          finished_at, unexplained, pending,
+                                          harvest_account_id, harvest_role)
+         SELECT $1, $2, $3, j.id, 'all', 'succeeded', now(), $4, $5,
+                c.harvest_account_id, c.harvest_role
            FROM horae_jobs j
+           JOIN harvest_credentials c ON c.org_id = j.org_id
           WHERE j.org_id = $2 AND j.kind = 'harvest_api_import' AND j.status = 'succeeded'
             AND j.payload -> 'payload' -> 'value' ->> 'mode' = 'Commit'
           ORDER BY j.finished_at DESC LIMIT 1",
@@ -342,7 +346,7 @@ async fn a_connection_harvest_refuses_does_not_count(pool: PgPool) {
 
     // Refused in a check of the connection.
     mark_refused(&pool, org.id, Utc::now()).await.unwrap();
-    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Connection));
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Reconnection));
     let result = as_admin(&pool, &org, async |tx, actor| {
         enable(tx, actor, true, 300).await
     })
@@ -369,7 +373,7 @@ async fn a_connection_harvest_refuses_does_not_count(pool: PgPool) {
     .execute(&pool)
     .await
     .unwrap();
-    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Connection));
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Reconnection));
     ended(
         &pool,
         &org,
@@ -413,6 +417,64 @@ async fn only_a_harvest_administrators_connection_turns_the_mirror_on(pool: PgPo
 
     identify(&pool, &org, Some(HarvestRole::Administrator)).await;
     assert_eq!(needs(&pool, &org).await, None);
+    assert_eq!(turn_on().await.unwrap().state, MirrorState::On);
+}
+
+/// A manager sees part of the account, so a check as one can be clean over
+/// what is missing.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_check_as_a_manager_does_not_count_for_an_administrator(pool: PgPool) {
+    let org = connected(&pool).await;
+    let check = Some(MirrorNeed::ParityCheck);
+    let turn_on = async || {
+        as_admin(&pool, &org, async |tx, actor| {
+            enable(tx, actor, true, 300).await
+        })
+        .await
+    };
+    let refusal = async || match turn_on().await {
+        Err(OpError::Conflict(message)) => message,
+        other => panic!("{other:?}"),
+    };
+    imported(&pool, &org).await;
+
+    // Promoted in Harvest: the same connection, checked again.
+    identify(&pool, &org, Some(HarvestRole::Manager)).await;
+    checked(&pool, &org, 0, 0).await;
+    identify(&pool, &org, Some(HarvestRole::Administrator)).await;
+    assert_eq!(needs(&pool, &org).await, check);
+    // Someone else connected.
+    connect(&pool, &org).await;
+    assert_eq!(needs(&pool, &org).await, check);
+    assert_eq!(refusal().await, NOT_CHECKED);
+
+    // A night as an administrator skips months.
+    checked_at_night(&pool, &org, 0).await;
+    assert_eq!(needs(&pool, &org).await, check);
+    checked(&pool, &org, 0, 0).await;
+    assert_eq!(needs(&pool, &org).await, None);
+
+    // A check of another account says nothing of this one.
+    sqlx::query!(
+        "UPDATE harvest_parity_runs SET harvest_account_id = 'another' WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(needs(&pool, &org).await, check);
+    // Nor does one from before the role was kept.
+    sqlx::query!(
+        "UPDATE harvest_parity_runs SET harvest_account_id = 'mirror-account', harvest_role = NULL
+          WHERE org_id = $1",
+        org.id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(needs(&pool, &org).await, check);
+
+    checked(&pool, &org, 0, 0).await;
     assert_eq!(turn_on().await.unwrap().state, MirrorState::On);
 }
 

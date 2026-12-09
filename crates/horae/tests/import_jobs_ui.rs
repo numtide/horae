@@ -1943,6 +1943,19 @@ async fn a_mirror_that_is_off_says_what_it_needs_first() {
     }
 }
 
+/// Refused in a parity check, or before the page was loaded.
+#[tokio::test]
+async fn a_connection_refused_elsewhere_asks_to_reconnect() {
+    use models::harvest_mirror::{MirrorNeed, MirrorState};
+    let mut off = mirror(MirrorState::Off, None, false);
+    off.needs = Some(MirrorNeed::Reconnection);
+    let (_probe, ui) = mirrored_page(off);
+    let html = ui.html();
+    for text in ["Access refused", "Reconnect Harvest"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+}
+
 #[tokio::test]
 async fn a_mirror_asks_for_a_harvest_administrators_connection() {
     use models::harvest_mirror::{MirrorNeed, MirrorState};
@@ -1965,8 +1978,13 @@ async fn a_mirror_asks_for_a_harvest_administrators_connection() {
         "{html}"
     );
     assert!(!html.contains("mirror-check"), "{html}");
+    let (_answer, response) = oneshot::channel();
+    *probe.connect_response.borrow_mut() = Some(response);
     ui.click("mirror-reconnect");
     assert_eq!(*probe.connects.borrow(), 1);
+    let html = ui.html();
+    let reconnect = opening_tag(&html, "data-testid=\"mirror-reconnect\"");
+    assert!(reconnect.contains("disabled"), "{reconnect}");
 
     let (probe, mut ui) = page(MirrorNeed::ConnectionCheck);
     let html = ui.html();

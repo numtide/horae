@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs SET harvest_account_id = 'mirror-account', harvest_role = NULL\n          WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "563bf7a9c928310381c24a11673c209fc3851492be254686c7bef5ad29f3334b"
+}

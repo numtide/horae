@@ -17,7 +17,7 @@ use crate::components::screen_state::{
 };
 use crate::components::toast::use_toast;
 use crate::i18n::{Tr, use_tr};
-use crate::models::harvest_mirror::MirrorState;
+use crate::models::harvest_mirror::{MirrorNeed, MirrorState};
 use crate::models::{CommitAvailability, JobErrorKind, JobStatus, RetryAvailability};
 use crate::route::Route;
 use crate::server_fns;
@@ -177,6 +177,9 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     // Nothing is offered that a mirror the page couldn't read might refuse.
     let unreadable = matches!(&*mirror.read(), Some(Err(failure)) if !is_refusal(failure));
     let importable = mirror_known && !mirrored && !unreadable;
+    // Harvest refused the connection in a check this page did not make.
+    let refused_before = has_connection
+        && matches!(&*mirror.read(), Some(Ok(status)) if status.needs == Some(MirrorNeed::Reconnection));
     let next = if mirror_known && jobs.is_some() {
         Next::of(
             &conn,
@@ -187,8 +190,18 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     } else {
         Next::Unknown
     };
+    let next = match next {
+        // A run under way, or stopped by the refusal, says more.
+        Next::Unknown | Next::Running(_) | Next::Reconnect { .. } => next,
+        _ if refused_before => Next::Reconnect {
+            forbidden: false,
+            stopped: None,
+        },
+        next => next,
+    };
     let refused = mirror_refused
         || check_refused()
+        || refused_before
         || matches!(&next, Next::Reconnect { forbidden, .. } if !*forbidden);
     let (primary, secondary) = next.offers(tr);
     let busy_now = busy();
@@ -260,7 +273,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 }
             }
             if mirrored {
-                MirrorPanel { status: mirror, on_connect: connect, on_check: check }
+                MirrorPanel { status: mirror, acting: busy, on_connect: connect, on_check: check }
             }
             match (&conn, &*history.read(), shown.clone()) {
                 (_, _, Some(job)) => rsx! {
@@ -307,7 +320,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 ParitySummary { refresh: ended, on_checked: reread_mirror }
             }
             if !mirrored {
-                MirrorPanel { status: mirror, on_connect: connect, on_check: check }
+                MirrorPanel { status: mirror, acting: busy, on_connect: connect, on_check: check }
             }
             section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "history-title",
                 // The flush table draws its own rule under the header; the other states need one.

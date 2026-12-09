@@ -274,8 +274,8 @@ The parity page counts the skipped replays under its explained results, among th
 A nightly run compares the current month, the three before it, and the twelve older months
 compared longest ago, oldest first, so a three-year history is covered in three nights. `--all-months`
 compares every month from Harvest's first entry to the current month; Horae time outside that
-range is still compared entry by entry in the records layer. Run one before turning the mirror on (quickstart);
-nothing enforces it. Report requests per run: four per month, one per week,
+range is still compared entry by entry in the records layer. Turning the mirror on needs
+one (`mirror_ready`, below). Report requests per run: four per month, one per week,
 one per 365-day uninvoiced window (about 75 for a three-year history). The job keeps to 90 report
 pages in any 15 minutes per Harvest account, on a clock all runs in the process share, and waits
 when a run would pass that (research R-1). Harvest is read without the import's lock; the lock is
@@ -322,7 +322,10 @@ beside the import ones:
 The mirror can be turned on (`mirror_ready`) when the latest run over every month since the last
 import has no unexplained and no new differences, and no run after it has any. A nightly run skips
 months, so a clean one never makes the mirror ready; after a run finds a difference, it takes
-another clean run over every month. Nothing enforces it: `mirror enable` does not look.
+another clean run over every month. Each run asks Harvest for the role it reads with and stores it
+with the account (`harvest_role`, `harvest_account_id`): only a run over every month as an
+administrator of the connected account counts, since anyone else sees part of it. Runs from before
+the role was stored don't count. `mirror enable` refuses until then.
 
 ## Differences
 

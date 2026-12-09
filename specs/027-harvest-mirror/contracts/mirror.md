@@ -111,7 +111,7 @@ Errors use named status codes: 403 not administrator, 409 for state refusals, 42
 ```text
 state: on | paused | off
 pause_reason: Option<administrator | connection_refused | authority_lost>
-needs: Option<connection | connection_check | administrator | import | import_end | parity_check | differences { unexplained, new }>   # while off
+needs: Option<connection | reconnection | connection_check | administrator | import | import_end | parity_check | differences { unexplained, new }>   # while off
 interval_secs, reconcile_cadence, parity_local_time
 authority: { id, name }
 last_pass: Option<{ job_id, started_at, finished_at, status, per_entity: [{ entity, created, updated, skipped, unsupported, errored }] }>

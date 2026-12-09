@@ -397,6 +397,23 @@ async fn run_at(harness: &Harness, base: url::Url) -> anyhow::Result<Uuid> {
     run(&harness.pool, &config(), harness.org, job, payload, http).await
 }
 
+/// The run asks Harvest who it reads as, whatever the connection was said to be.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_run_as_a_manager_does_not_make_the_mirror_ready(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let world = harness.world.clone();
+    let manager = Server::start_as(&["manager"], move |url| world.lock().unwrap().answer(url));
+    let run_id = run_at(&harness, manager.base.clone()).await.unwrap();
+    let run = store::runs(&harness.pool, harness.org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!((run.unexplained, run.pending), (0, 0));
+    assert!(!mirror_ready(&harness).await);
+    harness.run(ParityMonths::All).await;
+    assert!(mirror_ready(&harness).await);
+}
+
 /// A nightly run skips months, so a clean one says nothing about what a check
 /// of every month found, nor about a difference an earlier night found.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

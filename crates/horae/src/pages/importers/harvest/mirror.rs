@@ -41,6 +41,8 @@ enum Change {
 pub(super) fn MirrorPanel(
     /// Read by the page, which depends on it too.
     status: Resource<Result<MirrorStatus, ServerFnError>>,
+    /// The page is connecting, checking or doing anything else.
+    acting: Signal<bool>,
     on_connect: EventHandler<()>,
     on_check: EventHandler<()>,
 ) -> Element {
@@ -256,10 +258,10 @@ pub(super) fn MirrorPanel(
                             span { class: "flex items-center justify-end gap-3 flex-wrap",
                                 span { "data-testid": "mirror-needs", {need_label(tr, need)} }
                                 if need == MirrorNeed::Administrator {
-                                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-reconnect".to_owned(),
+                                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-reconnect".to_owned(), disabled: acting(),
                                         onclick: move |_| on_connect.call(()), {tr.harvest_reconnect_administrator()} }
                                 } else if need == MirrorNeed::ConnectionCheck {
-                                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-check".to_owned(),
+                                    button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-check".to_owned(), disabled: acting(),
                                         onclick: move |_| on_check.call(()), {tr.harvest_menu_check()} }
                                 }
                             }
@@ -317,7 +319,7 @@ pub(super) fn MirrorPanel(
 
 fn need_label(tr: Tr, need: MirrorNeed) -> String {
     match need {
-        MirrorNeed::Connection => tr.harvest_needs_connection(),
+        MirrorNeed::Connection | MirrorNeed::Reconnection => tr.harvest_needs_connection(),
         MirrorNeed::ConnectionCheck | MirrorNeed::Administrator => tr.harvest_needs_administrator(),
         MirrorNeed::Import => tr.harvest_needs_import(),
         MirrorNeed::ImportEnd => tr.harvest_needs_import_end(),

@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::Context as _;
 use chrono::{DateTime, NaiveDate, Utc};
 use horae_core::importers::harvest::convert::hours_to_minutes;
-use horae_core::importers::harvest::types::EntityType;
+use horae_core::importers::harvest::types::{EntityType, HarvestRole};
 use horae_core::parity::{
     Class, Facts, FieldDiff, HarvestRounding, Impact, Layer, Outcome, Rule, classify,
     describe_horae_rounding, field_impact, infer_rounding, lead_field, months_to_compare,
@@ -659,6 +659,9 @@ pub(crate) struct RunMeta {
     pub weeks: Vec<NaiveDate>,
     pub harvest_rounding: String,
     pub horae_rounding: String,
+    /// The Harvest account the run read, and the role it read it with.
+    pub harvest_account_id: String,
+    pub harvest_role: Option<HarvestRole>,
 }
 
 /// Runs a parity check for the job and stores it; the run row exists from
@@ -1004,6 +1007,8 @@ async fn horae_side(
             weeks: scope.weeks.iter().map(|(first, _)| *first).collect(),
             harvest_rounding: rounding.describe(),
             horae_rounding,
+            harvest_account_id: records.account.clone(),
+            harvest_role: records.role,
         },
     ))
 }

@@ -94,9 +94,10 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
 }
 
 /// What parity still needs before the mirror can be turned on. Nothing once
-/// the latest run over every month, on the last import's data, is clean, so
-/// is every run after it, and no import has written since. A nightly run skips months, so it can spoil that
-/// and never restore it.
+/// the latest run over every month, on the last import's data and as an
+/// administrator of the connected account, is clean, so is every run after
+/// it, and no import has written since. A nightly run skips months, and one of
+/// anyone else part of the account, so they can spoil that and never restore it.
 pub(super) async fn mirror_need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
     let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
         return Ok(Some(MirrorNeed::ParityCheck));
@@ -107,6 +108,9 @@ pub(super) async fn mirror_need(tx: &mut Tx, org_id: Uuid) -> Result<Option<Mirr
              JOIN (SELECT started_at, id FROM harvest_parity_runs
                     WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
                       AND import_job_id = $2
+                      AND harvest_role = 'administrator'
+                      AND harvest_account_id = (SELECT harvest_account_id FROM harvest_credentials
+                                                 WHERE org_id = $1)
                     ORDER BY started_at DESC, id DESC LIMIT 1) whole
                ON (r.started_at, r.id) >= (whole.started_at, whole.id)
             WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')

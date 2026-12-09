@@ -60,6 +60,7 @@ async fn locked_state(
 async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
     let checks = sqlx::query!(
         r#"SELECT
+             EXISTS(SELECT 1 FROM harvest_credentials WHERE org_id = $1) AS "stored!",
              -- A connection Harvest refused does not count until someone connects
              -- again, or Harvest accepts it: in a check of the connection, an
              -- import or a parity check.
@@ -96,8 +97,10 @@ async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> 
     )
     .fetch_one(&mut **tx)
     .await?;
-    if !checks.connected {
+    if !checks.stored {
         Ok(Some(MirrorNeed::Connection))
+    } else if !checks.connected {
+        Ok(Some(MirrorNeed::Reconnection))
     } else if !checks.identified {
         Ok(Some(MirrorNeed::ConnectionCheck))
     } else if !checks.administrator {
@@ -134,7 +137,7 @@ pub async fn enable(
     }
     if let Some(need) = need(tx, org_id).await? {
         return Err(OpError::conflict(match need {
-            MirrorNeed::Connection => NOT_CONNECTED,
+            MirrorNeed::Connection | MirrorNeed::Reconnection => NOT_CONNECTED,
             MirrorNeed::ConnectionCheck => UNKNOWN_ROLE,
             MirrorNeed::Administrator => NOT_ADMINISTRATOR,
             MirrorNeed::Import => NO_FULL_IMPORT,
