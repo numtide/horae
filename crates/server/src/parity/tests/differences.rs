@@ -342,6 +342,22 @@ async fn the_mirror_is_ready_after_a_clean_check_of_every_month(pool: PgPool) {
     assert!(!mirror_ready(&harness).await);
 }
 
+/// Time logged in Harvest while every month is checked is not compared, so
+/// it does not hold the mirror back.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn time_logged_during_the_check_of_every_month_leaves_the_mirror_ready(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let after = json!((Utc::now() + Duration::seconds(5)).to_rfc3339());
+    let mut late = entry(50, today(), "2", 6, "100");
+    late["created_at"] = after.clone();
+    late["updated_at"] = after;
+    harness.world().during_run.push(late);
+    let (all, findings) = harness.run(ParityMonths::All).await;
+    assert!(findings.iter().any(|f| f.rule.as_deref() == Some("stale")));
+    assert_eq!((all.unexplained, all.pending), (0, 0));
+    assert!(mirror_ready(&harness).await);
+}
+
 /// A file import, even one that stopped halfway, changes Horae's side.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn a_file_import_that_ends_during_the_run_fails_it(pool: PgPool) {

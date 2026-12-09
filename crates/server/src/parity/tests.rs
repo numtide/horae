@@ -35,6 +35,10 @@ struct World {
     task_assignments: Vec<Value>,
     user_assignments: Vec<Value>,
     entries: Vec<Value>,
+    /// Entries created after the run listed the time entries: the reports
+    /// count them and a listing by `updated_since` has them, the full
+    /// listing does not.
+    during_run: Vec<Value>,
     invoices: Vec<Value>,
     /// Expense amounts in hundredths, per project, in the uninvoiced report.
     expenses: Vec<(i64, i64)>,
@@ -177,6 +181,28 @@ impl World {
             .map_or(1, |p| p["client"]["id"].as_i64().unwrap())
     }
 
+    /// The entries Harvest's reports count: one changed during the run as
+    /// it is after the change.
+    fn reported(&self) -> impl Iterator<Item = &Value> {
+        let changed = |entry: &&Value| self.during_run.iter().any(|e| e["id"] == entry["id"]);
+        self.entries
+            .iter()
+            .filter(move |entry| !changed(entry))
+            .chain(&self.during_run)
+    }
+
+    /// The entries changed after `since`, as `updated_since` lists them.
+    fn updated_since(&self, since: &str) -> Vec<Value> {
+        let since = chrono::DateTime::parse_from_rfc3339(since).unwrap();
+        self.reported()
+            .filter(|entry| {
+                let at = entry["updated_at"].as_str().unwrap();
+                chrono::DateTime::parse_from_rfc3339(at).unwrap() > since
+            })
+            .cloned()
+            .collect()
+    }
+
     fn in_range(entry: &Value, from: NaiveDate, to: NaiveDate) -> bool {
         let day: NaiveDate = entry["spent_date"].as_str().unwrap().parse().unwrap();
         day >= from && day <= to && entry["is_running"] != json!(true)
@@ -234,7 +260,7 @@ impl World {
         include_fixed_fee: bool,
     ) -> Vec<Value> {
         let mut groups: BTreeMap<i64, (i64, i64, i64)> = BTreeMap::new();
-        for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
+        for entry in self.reported().filter(|e| Self::in_range(e, from, to)) {
             let project = entry["project"]["id"].as_i64().unwrap();
             let id = match dimension {
                 "clients" => self.client_of(project),
@@ -279,7 +305,7 @@ impl World {
 
     fn uninvoiced(&self, from: NaiveDate, to: NaiveDate, include_fixed_fee: bool) -> Vec<Value> {
         let mut projects: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
-        for entry in self.entries.iter().filter(|e| Self::in_range(e, from, to)) {
+        for entry in self.reported().filter(|e| Self::in_range(e, from, to)) {
             // Without fixed fees, a fixed-fee project's time is left out,
             // hours and all.
             if entry["billable"] != json!(true)
@@ -365,7 +391,16 @@ impl World {
             "tasks" => page(path, self.tasks.clone()),
             "task_assignments" => page(path, self.task_assignments.clone()),
             "user_assignments" => page(path, self.user_assignments.clone()),
-            "time_entries" => page(path, self.entries.clone()),
+            "time_entries" => {
+                let since = url.query_pairs().find(|(key, _)| key == "updated_since");
+                page(
+                    path,
+                    match since {
+                        Some((_, since)) => self.updated_since(&since),
+                        None => self.entries.clone(),
+                    },
+                )
+            }
             "invoices" if self.company["invoice_feature"] != json!(true) => Response {
                 status: 403,
                 headers: vec![],
@@ -1811,6 +1846,7 @@ async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
 }
 
 mod differences;
+mod in_flight;
 mod planted;
 mod review2;
 mod review3;

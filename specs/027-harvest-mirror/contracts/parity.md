@@ -170,12 +170,24 @@ not an aggregate.
     emails, apart from the person's other fields: a person who also differs in one of those is
     counted there too;
   - `in_flight`: Harvest changed or created the record after the snapshot (the import's capture
-    start with the mirror off, the watermark with it on), or the entry is a running timer;
+    start with the mirror off, the watermark with it on), or the entry is a running timer. The
+    run lists the time entries once, before the reports, and reading the reports of every month
+    takes long (about 45 minutes on a large account). So after the reports it lists again the
+    entries changed or created since it began reading (`updated_since`, less the mirror's five
+    minutes of margin). Each one replaces what the first listing held of it, or joins the
+    listing if it was created meanwhile, and is compared like any other entry: with the mirror
+    off it is after the snapshot, so it is in flight;
   - `stale`: an aggregate a record in flight belongs to, before or after its change, on a day of
     the aggregate's period; and the client aggregates of a project changed after the snapshot
-    (moving a project to another client moves only the project). A changed person, client or task
+    (moving a project to another client moves only the project). This holds for every aggregate
+    alike: the reports by client, project, task and person, the person weeks and the uninvoiced
+    view. An entry listed again after the reports makes its aggregates stale whatever the
+    snapshot, both those of what the first listing held and those of what the second holds: some
+    of the reports were read before the change and some after. An entry deleted during the run
+    is not in the second listing, so it makes nothing stale, like any deletion. A changed person, client or task
     makes nothing stale: an entry Harvest re-rates moves its own `updated_at`. For the uninvoiced
-    layer, which spans the whole history, a client is stale when any of its groups was touched;
+    layer, which spans the whole history, a client is stale when any of its groups was touched.
+    An aggregate that holds no such entry is compared, and its difference stands;
   - `approval_lock` (operations layer only): see Operations layer.
 
 Rules are applied in that order; the first that matches wins. `in_flight`, `stale` and
