@@ -103,12 +103,16 @@ const cleanUp = () => sql(`BEGIN;
     await expect(panel).toContainText("Passes don't run on this server");
     await expect(panel).not.toContainText('HORAE_');
     // A billing difference names the project and no person.
-    await expect(panel).toContainText('Project billing (1)');
-    await expect(panel).toContainText(`${billedProject}: Harvest has Hourly, Horae has Fixed fee`);
+    const difference = page.getByTestId('mirror-differences').getByRole('row', { name: billedProject });
+    await expect(difference).toContainText('Project billing');
+    await expect(difference.getByRole('cell').nth(1)).toHaveText('Hourly');
+    await expect(difference.getByRole('cell').nth(2)).toHaveText('Fixed fee');
     await expect(panel.getByTestId('mirror-run')).toHaveCount(0);
     await expect(panel.getByTestId('mirror-run-full')).toHaveCount(0);
     await panel.scrollIntoViewIfNeeded();
     await shoot('status');
+    const menu = page.locator('#mirror-actions-trigger');
+    await menu.click();
     await panel.getByTestId('mirror-pause').click();
     await page.locator('#mirror-confirm-confirm').click();
     await expect(panel.getByTestId('mirror-state')).toHaveText('Paused');
@@ -121,8 +125,10 @@ const cleanUp = () => sql(`BEGIN;
       sql(`SELECT string_agg(action, ',' ORDER BY created_at, id) FROM audit_log WHERE org_id = '${org}' AND entity_type = 'harvest_mirror'`),
       'harvest_mirror.paused,harvest_mirror.resumed',
     );
-    await panel.getByTestId('mirror-interval').fill('15');
-    await panel.getByRole('button', { name: 'Save interval', exact: true }).click();
+    await menu.click();
+    await panel.getByTestId('mirror-change-interval').click();
+    await page.getByTestId('mirror-interval').fill('15');
+    await page.locator('#mirror-confirm-confirm').click();
     await expect(panel.getByTestId('mirror-interval-value')).toHaveText('Every 15 minutes');
     console.log('PASS: the status panel says this server runs no passes, pauses, resumes and changes the interval');
     assert.deepEqual(errors, []);

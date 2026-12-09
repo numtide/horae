@@ -821,6 +821,107 @@ harvest-client-saved-toast = OAuth app saved
 harvest-client-removed-toast = OAuth app removed
 harvest-disconnected-toast = Harvest disconnected
 
+## Importers: the Harvest page
+
+harvest-account-label = Account
+harvest-connection-failed = Could not check Harvest connection
+harvest-connection-failed-hint = The connection status did not load.
+harvest-connect = Connect Harvest
+harvest-connecting = Connecting…
+harvest-reconnect = Reconnect Harvest
+harvest-reconnect-administrator = Reconnect as administrator
+harvest-set-up = Set up OAuth app
+harvest-preview = Start preview
+harvest-preview-again = Preview again
+# The main button of a finished preview; $records is $count as shown.
+harvest-import-records-action = { $count ->
+    [one] Import { $records } record
+   *[other] Import { $records } records
+}
+harvest-sync = Sync changes
+harvest-continue = { $run ->
+    [import] Continue import
+    [sync] Continue sync
+   *[preview] Continue preview
+}
+# In place of the main button while a run is under way.
+harvest-running = { $run ->
+    [import] Importing…
+    [sync] Syncing…
+   *[preview] Previewing…
+}
+harvest-action-failed = { $action ->
+    [connect] Could not start Harvest connection.
+    [preview] Could not start the preview.
+    [sync] Could not start the sync.
+    [import] Could not import this preview.
+    [continue] Could not continue the run.
+   *[cancel] Could not cancel the run.
+}
+# What failed, a whole sentence, then the server's reason.
+harvest-action-failed-because = { $what } { $reason }
+harvest-menu-csv = Import a CSV…
+harvest-menu-check = Check connection
+harvest-menu-oauth = OAuth app credentials
+harvest-menu-change-account = Change account…
+harvest-menu-disconnect = Disconnect…
+harvest-menu-unavailable = Unavailable: { $reason }
+# What a card has to wait for, and the value beside it.
+harvest-needs = Needs
+harvest-needs-import = A finished import
+harvest-import-title = Import
+harvest-import-loading = Loading the import…
+harvest-import-empty = No import yet
+harvest-import-empty-set-up = Set up the Harvest OAuth app to connect.
+harvest-import-empty-connect = Connect as a Harvest administrator.
+harvest-import-empty-recent = No recent run
+harvest-import-empty-preview = No preview yet
+harvest-import-empty-preview-hint = A preview writes nothing to { -brand }.
+harvest-import-cancel = Cancel
+harvest-import-cancelling = Cancelling…
+harvest-import-open-run = Open run
+harvest-import-table-label = Records by type
+harvest-import-records = Records
+harvest-import-progress = Progress
+harvest-import-new = New
+harvest-import-updated = Updated
+harvest-import-unchanged = Unchanged
+harvest-import-errors = Errors
+harvest-import-total = Total
+harvest-import-progress-count = { $done } / { $total }
+harvest-import-stage = { $stage ->
+    [waiting] Waiting
+    [reading] Reading
+    [read] Read
+    [checking] Checking
+    [writing] Writing
+    [done] Done
+    [cancelled] Cancelled
+   *[stopped] Stopped
+}
+harvest-import-refused = Harvest no longer accepts { -brand }'s access.
+harvest-import-forbidden = The Harvest user who connected { -brand } can't read everything the import needs.
+harvest-import-unavailable = Harvest isn't responding.
+harvest-import-stopped = The run stopped.
+harvest-import-kept = What was imported is kept.
+harvest-import-reconnect-first = Reconnect first, then continue. It picks up where it stopped.
+harvest-import-retrying = The last attempt failed. { -brand } will try again in a moment and continue from where it stopped.
+# Read out when the latest run changes: what it is and its status.
+harvest-run-announcement = { $run }: { $status }
+harvest-errors-title = Errors
+harvest-errors-what = the errors
+harvest-errors-loading = Loading errors…
+harvest-errors-download = Download
+harvest-errors-error = Error
+harvest-errors-type = Type
+harvest-errors-other = Other errors
+harvest-history-title = History
+harvest-history-all = All runs
+harvest-history-loading = Loading runs…
+harvest-history-what = runs
+harvest-history-empty = No runs yet
+harvest-history-run = Run
+
 ## Importers: runs
 
 harvest-run-invoices-forbidden = The Harvest user who connected Horae can't read invoices, which the import needs.
@@ -882,9 +983,11 @@ harvest-billing-conflicts-more = { $count ->
 harvest-mirror-synced = Synced from Harvest
 # Why a mirrored record, or a new one of its kind, can't be changed in Horae.
 harvest-mirror-read-only = Synced from Harvest: keep tracking and editing in Harvest while the mirror runs.
-harvest-mirror-title = Harvest mirror
-harvest-reconnect = Reconnect Harvest
-harvest-mirror-failed = Could not load the mirror's status.
+harvest-mirror-title = Mirror
+harvest-mirror-what = the mirror
+harvest-mirror-loading = Loading the mirror…
+harvest-mirror-actions-label = Mirror actions
+harvest-mirror-change-failed = Could not change the mirror. Try again.
 harvest-mirror-state-on = On
 harvest-mirror-state-on-not-running = On, not running
 harvest-mirror-state-paused = Paused
@@ -904,13 +1007,24 @@ harvest-mirror-next-pass-label = Next pass
 harvest-mirror-next-pass-none = None scheduled
 harvest-mirror-last-pass-title = Last pass
 harvest-mirror-last-pass-none = No pass has finished yet.
-harvest-mirror-last-pass-summary = Started { $started }, took { $duration }: { $status }
-harvest-mirror-entity-label = Records
-harvest-mirror-created = Created
-harvest-mirror-updated = Updated
+harvest-mirror-changes = Changes
+# The last pass's records, already formatted but for the errors.
+harvest-mirror-changes-value = { $errors ->
+    [one] { $created } new · { $updated } updated · { $errors } error
+   *[other] { $created } new · { $updated } updated · { $errors } errors
+}
+harvest-mirror-drafts = Deleted drafts
+harvest-mirror-last-error = Last error
+harvest-mirror-to-settle = To settle
+harvest-mirror-passes-title = Passes
+harvest-mirror-passes-what = the passes
+harvest-mirror-passes-loading = Loading passes…
+harvest-mirror-all-passes = All passes
+harvest-mirror-scope = Reads
+harvest-mirror-scope-full = Everything
+harvest-mirror-scope-changes = Changes
 harvest-mirror-skipped = Skipped
 harvest-mirror-unsupported = Unsupported
-harvest-mirror-errored = Errors
 harvest-mirror-entity-person = People
 harvest-mirror-entity-client = Clients
 harvest-mirror-entity-project = Projects
@@ -923,22 +1037,14 @@ harvest-mirror-entity-expense = Expenses
 harvest-mirror-entity-estimate = Estimates
 harvest-mirror-rate-limit = Waiting for Harvest's rate limit until { $time }.
 harvest-mirror-clock-skew = Harvest's clock and this server's differ by { $seconds } seconds. Passes allow five minutes; check the server's time.
-harvest-mirror-errors-title = Errors of recent passes
-harvest-mirror-errors-none = No recent pass failed.
-harvest-mirror-differences-title = Left for you to settle in Horae
-harvest-mirror-differences-hint = The mirror never changes who can do what. These differ from Harvest; change them here if Harvest is right.
-harvest-mirror-differences-none = Nothing differs.
+harvest-mirror-differences-title = To settle in { -brand }
 harvest-mirror-difference-member = Project member
 harvest-mirror-difference-manager = Project manager
 harvest-mirror-difference-email = Email
 harvest-mirror-difference-active = Active
 harvest-mirror-difference-billing = Project billing
-# A kind of difference and how many people or projects have it.
-harvest-mirror-difference-group = { $kind } ({ $count })
 harvest-mirror-switch-off = Passes don't run on this server, so nothing is read from Harvest. What came from Harvest stays read only until you turn the mirror off. To start passes, ask whoever runs this server to turn the Harvest mirror on for it.
-harvest-mirror-difference-row ={ $person }: Harvest has { $harvest }, Horae has { $horae }
-harvest-mirror-difference-project-row = { $person } on { $project }: Harvest has { $harvest }, Horae has { $horae }
-harvest-mirror-difference-billing-row = { $project }: Harvest has { $harvest }, Horae has { $horae }
+harvest-mirror-difference-on = { $kind } · { $project }
 harvest-mirror-pause = Pause
 harvest-mirror-pause-title = Pause the mirror?
 harvest-mirror-pause-hint = No pass runs until you resume it. Records stay read only while it is paused.
@@ -950,6 +1056,8 @@ harvest-mirror-run-full = Start a full pass
 harvest-mirror-run-full-title = Start a full pass?
 harvest-mirror-run-full-hint = A full pass reads every record from Harvest again, which takes longer and uses more of Harvest's rate limit.
 harvest-mirror-pass-queued = Pass queued.
+harvest-mirror-change-interval = Change interval…
+harvest-mirror-interval-title = Change the interval
 harvest-mirror-interval-minutes-label = Minutes between passes
 harvest-mirror-interval-invalid = Enter a whole number of minutes from 1 to 60.
 harvest-mirror-save-interval = Save interval
@@ -973,6 +1081,9 @@ harvest-parity-all-months-unchecked = All months to check
 harvest-parity-run = Run check
 harvest-parity-run-all = Check all months
 harvest-parity-starting = Starting…
+harvest-parity-start-failed = Could not start the check. Try again.
+harvest-parity-error = Error
+harvest-parity-last-finished = Last finished check
 harvest-parity-checking = Checking…
 harvest-parity-try-again = Try again
 harvest-parity-stale = Could not refresh. Trying again…

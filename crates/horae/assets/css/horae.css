@@ -2209,12 +2209,15 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 .himp-page table :is(th, td) { overflow-wrap: normal; }
 .himp-page .btn { white-space: normal; max-width: 100%; }
 .himp-page .banner { flex-wrap: wrap; }
-/* The mirror's figures: label and value side by side, stacked on a phone. */
-.mirror-facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); }
-.mirror-facts dt { color: var(--color-text-secondary); }
-.mirror-facts dd { margin: 0; }
-@media (max-width: 480px) { .mirror-facts { grid-template-columns: 1fr; } }
-.mirror-errors { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); }
+/* A card's facts: one ruled row each, the label left and the value right. Its notices, if any, come before. */
+.fact-notices:empty { display: none; }
+.fact-rows { margin: 0; }
+.fact-rows > div {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  padding: var(--space-3) var(--space-6); border-top: 1px solid var(--color-border-light);
+}
+.fact-rows dt { color: var(--color-text-secondary); flex: none; }
+.fact-rows dd { margin: 0; text-align: right; min-width: 0; }
 .mirror-notice { margin: 0; }
 .himp-history[aria-pressed="true"] {
   background: var(--color-primary-bg); border-color: var(--color-primary-border);
@@ -2234,17 +2237,6 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 @keyframes himp-spin { to { transform: rotate(360deg); } }
 /* The panel spaces its own lines; paragraph margins would double the gap. */
 .himp-panel p { margin: 0; }
-/* Preview → Import: the current step is mint, a finished one pine. */
-.himp-steps { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-.himp-step { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-text-secondary); }
-.himp-step-dot {
-  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
-  font: 600 var(--font-size-xs) var(--font-family-mono); border: 1px solid var(--color-border-input);
-}
-.himp-step[data-state="current"] { color: var(--color-text); }
-.himp-step[data-state="current"] .himp-step-dot { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
-.himp-step[data-state="done"] .himp-step-dot { background: var(--color-pine); border-color: var(--color-pine); color: var(--color-on-pine); }
-.himp-step-line { width: 40px; height: 1px; background: var(--color-border-input); }
 /* A native progress bar; without a value the browser shows it indeterminate. */
 .himp-bar {
   display: block; width: 100%; height: var(--size-progress); appearance: none; border: none;
@@ -2270,11 +2262,6 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 /* Import writes to Horae: pine, so it can't be mistaken for an amber preview. */
 .badge-pine { color: var(--color-on-pine); background: var(--color-pine); border-color: var(--color-pine-hover); }
 .badge-pine::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--color-pine-fg); }
-.himp-counts {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 1px;
-  background: var(--color-border); border: 1px solid var(--color-border); border-radius: var(--radius-xl); overflow: hidden;
-}
-.himp-counts > div { background: var(--color-bg-secondary); padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
 .himp-group + .himp-group { border-top: 1px solid var(--color-border); }
 .himp-group > summary { display: flex; gap: var(--space-4); align-items: flex-start; padding: var(--space-4) var(--space-5); cursor: pointer; list-style: none; }
 .himp-group > summary::-webkit-details-marker { display: none; }

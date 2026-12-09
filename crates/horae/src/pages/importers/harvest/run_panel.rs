@@ -1,16 +1,14 @@
 use dioxus::prelude::*;
-use horae_core::importers::harvest::types::{
-    EntityType, ImportMode, ImportReport, SourceKind, SyncScope,
-};
+use horae_core::importers::harvest::types::{ImportMode, ImportReport, SourceKind, SyncScope};
 use uuid::Uuid;
 
-use super::{entity_label, go_to_harvest, presentation};
+use super::{go_to_harvest, presentation};
 use crate::models::{CommitAvailability, JobErrorKind, JobStatus, RetryAvailability};
 use crate::route::Route;
 use crate::server_fns;
 
 /// A run's state and the one thing to do next: its progress while it runs,
-/// and how it ended. The Harvest page and the run page show the same panel.
+/// and how it ended.
 ///
 /// `on_change` gets the id of a run an action started, or `None` when the
 /// action changed this run.
@@ -25,9 +23,6 @@ pub(super) fn RunPanel(
     /// mirror is on or paused.
     can_start: bool,
     on_change: EventHandler<Option<Uuid>>,
-    /// The Harvest page adds a per-entity count and a link to the run.
-    #[props(default)]
-    summary: bool,
 ) -> Element {
     let tr = crate::i18n::use_tr();
     let mut busy = use_signal(|| false);
@@ -131,11 +126,6 @@ pub(super) fn RunPanel(
                 | JobErrorKind::InvoicesForbidden
         )
     );
-    let run_link = rsx! {
-        if summary {
-            Link { to: Route::HarvestRun { id }, class: "btn btn-ghost", "data-testid": "open-run", "Open the run" }
-        }
-    };
 
     rsx! {
         section { class: "himp-panel flex flex-col gap-4", "data-testid": "run-panel", aria_busy: busy(),
@@ -171,7 +161,6 @@ pub(super) fn RunPanel(
                             }
                         }
                     }
-                    {run_link}
                 }
             } else {
                 match job.status.as_str() {
@@ -183,9 +172,6 @@ pub(super) fn RunPanel(
                                 if api { "Importing reads Harvest again, so anything changed since this preview comes across too." }
                                 else { "Importing reads the same file again." }
                             }
-                        }
-                        if summary && let Some(report) = &report {
-                            Counts { report: report.clone() }
                         }
                         div { class: "flex gap-3 flex-wrap items-center",
                             match (job.committed_as, job.commit_availability) {
@@ -211,9 +197,6 @@ pub(super) fn RunPanel(
                                 }
                             } else if can_start {
                                 Link { to: Route::HarvestCsv {}, class: "btn btn-secondary", "Choose another file" }
-                            }
-                            if summary {
-                                Link { to: Route::HarvestRun { id }, class: "btn btn-ghost", "data-testid": "open-run", "Review the preview" }
                             }
                         }
                     },
@@ -255,7 +238,6 @@ pub(super) fn RunPanel(
                                     "Sync changes"
                                 }
                             }
-                            {run_link}
                         }
                     },
                     "cancelled" => rsx! {
@@ -278,7 +260,6 @@ pub(super) fn RunPanel(
                                     "Start a new preview"
                                 }
                             }
-                            {run_link}
                         }
                     },
                     _ => rsx! {
@@ -355,7 +336,6 @@ pub(super) fn RunPanel(
                                     "Start a new preview"
                                 }
                             }
-                            {run_link}
                         }
                     },
                 }
@@ -405,33 +385,6 @@ fn RunProgress(job: JobStatus, report: Option<ImportReport>) -> Element {
                     progress { class: "himp-bar", aria_label: "{label}", max: "{total}", value: "{done.min(total)}" }
                 },
                 _ => rsx! { progress { class: "himp-bar", aria_label: "{label}" } },
-            }
-        }
-    }
-}
-
-/// Per-entity totals of a finished preview: what it would write, and what
-/// it would skip.
-#[component]
-fn Counts(report: ImportReport) -> Element {
-    rsx! {
-        div { class: "himp-counts",
-            for entity in EntityType::ALL {
-                {
-                    let counts = report.summary.counts(entity);
-                    let value = counts.created + counts.updated;
-                    rsx! {
-                        div { key: "{entity.as_str()}",
-                            span { class: "text-sm text-secondary", "{entity_label(entity)}" }
-                            span { class: "text-mono text-lg", "{presentation::count(value)}" }
-                            span { class: "text-xs text-secondary",
-                                "{presentation::count(counts.created)} new"
-                                if counts.updated > 0 { " · {presentation::count(counts.updated)} updated" }
-                                if counts.errored > 0 { " · {presentation::count(counts.errored)} skipped" }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

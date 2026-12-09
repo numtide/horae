@@ -1,16 +1,20 @@
 use chrono::{DateTime, Utc};
 use dioxus::prelude::*;
 
+use super::Fact;
 use super::presentation;
+use crate::components::badge::Badge;
 use crate::components::confirm_dialog::{ConfirmDialog, ConfirmTone};
-use crate::components::screen_state::error_line;
-use crate::components::table::DataTable;
+use crate::components::menu::{Menu, MenuDivider};
+use crate::components::screen_state::{LoadError, Skeleton, error_line, is_refusal};
+use crate::components::table::{DataTable, NameCell};
 use crate::components::today::local_time;
 use crate::i18n::{Tr, use_tr};
 use crate::models::harvest_mirror::{
-    DifferenceKind, MirrorDifference, MirrorEntity, MirrorState, MirrorStatus, PassScope,
+    DifferenceKind, MirrorDifference, MirrorPassReport, MirrorState, MirrorStatus, PassScope,
     PauseReason,
 };
+use crate::route::Route;
 use crate::server_fns::mirror as server;
 
 /// A clock skew above this is worth a warning: passes allow five minutes.
@@ -22,6 +26,7 @@ enum Change {
     Pause,
     Resume,
     FullPass,
+    Interval,
 }
 
 /// The mirror's status and controls in the Harvest section, for
@@ -39,8 +44,15 @@ pub(super) fn MirrorPanel(
     let mut notice = use_signal(|| None::<String>);
     let mut confirming = use_signal(|| None::<Change>);
     let mut minutes = use_signal(String::new);
+    let mut invalid = use_signal(|| false);
 
+    // `None` starts an incremental pass, which needs no confirmation.
     let run = use_callback(move |change: Option<Change>| {
+        let secs = interval_secs(&minutes.peek());
+        if change == Some(Change::Interval) && secs.is_none() {
+            invalid.set(true);
+            return;
+        }
         confirming.set(None);
         spawn(async move {
             busy.set(true);
@@ -49,6 +61,11 @@ pub(super) fn MirrorPanel(
             let result = match change {
                 Some(Change::Pause) => server::pause_harvest_mirror().await.map(|_| None),
                 Some(Change::Resume) => server::resume_harvest_mirror().await.map(|_| None),
+                Some(Change::Interval) => {
+                    server::set_harvest_mirror_interval(secs.unwrap_or_default())
+                        .await
+                        .map(|_| None)
+                }
                 Some(Change::FullPass) => server::run_harvest_mirror_pass(PassScope::Full)
                     .await
                     .map(|_| Some(tr.harvest_mirror_pass_queued())),
@@ -63,29 +80,7 @@ pub(super) fn MirrorPanel(
                     status.restart();
                 }
                 Err(failure) => error.set(Some(
-                    error_line(&failure).unwrap_or_else(|| tr.harvest_mirror_failed()),
-                )),
-            }
-        });
-    });
-    let save_interval = use_callback(move |_| {
-        let Some(secs) = interval_secs(&minutes.peek()) else {
-            error.set(Some(tr.harvest_mirror_interval_invalid()));
-            return;
-        };
-        spawn(async move {
-            busy.set(true);
-            error.set(None);
-            notice.set(None);
-            let result = server::set_harvest_mirror_interval(secs).await;
-            busy.set(false);
-            match result {
-                Ok(_) => {
-                    minutes.set(String::new());
-                    status.restart();
-                }
-                Err(failure) => error.set(Some(
-                    error_line(&failure).unwrap_or_else(|| tr.harvest_mirror_failed()),
+                    error_line(&failure).unwrap_or_else(|| tr.harvest_mirror_change_failed()),
                 )),
             }
         });
@@ -93,199 +88,287 @@ pub(super) fn MirrorPanel(
     let confirm = use_callback(move |_| {
         // Copied out first: `run` writes `confirming`, which a held read would block.
         let change = *confirming.peek();
-        run.call(change);
+        if change.is_some() {
+            run.call(change);
+        }
     });
     let dismiss = use_callback(move |_| confirming.set(None));
+    let retry = use_callback(move |_| status.restart());
+    let pending = !matches!(*status.state().read(), UseResourceState::Ready);
 
     let current = status.read();
     let mirror = match &*current {
-        // Until it is known to apply, and for anyone it does not (not an
-        // administrator, or the request failed), the panel stays out of the
-        // way of the import above, which is what the page is for.
-        None | Some(Err(_)) => return rsx! {},
+        None => None,
+        Some(Err(failure)) if is_refusal(failure) => return rsx! {},
         Some(Ok(mirror)) if mirror.state == MirrorState::Off && !mirror.server_switch => {
             return rsx! {};
         }
-        Some(Ok(mirror)) => mirror.clone(),
+        Some(Ok(mirror)) => Some(mirror.clone()),
+        Some(Err(failure)) => {
+            let failure = failure.clone();
+            return rsx! {
+                section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "mirror-title",
+                    h2 { id: "mirror-title", tabindex: "-1", class: "card-title m-0 px-6 py-4", {tr.harvest_mirror_title()} }
+                    LoadError { error: failure, what: tr.harvest_mirror_what(), retry, pending, inset: true,
+                        focus_on_recovery: "mirror-title", retry_id: "retry-mirror" }
+                }
+            };
+        }
     };
     drop(current);
+    let Some(mirror) = mirror else {
+        return rsx! {
+            section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "mirror-title",
+                h2 { id: "mirror-title", tabindex: "-1", class: "card-title m-0 px-6 py-4", {tr.harvest_mirror_title()} }
+                Skeleton { rows: 2, columns: 2, label: tr.harvest_mirror_loading() }
+            }
+        };
+    };
     let busy_now = busy();
+    let off = mirror.state == MirrorState::Off;
     let on = mirror.state == MirrorState::On;
     // This process's own switch: another replica may run passes it does not.
     let running = mirror.server_switch;
-    let paused = mirror.state == MirrorState::Paused;
-    let confirm_body = match confirming() {
-        Some(Change::Resume) => tr.harvest_mirror_resume_hint(),
-        Some(Change::FullPass) => tr.harvest_mirror_run_full_hint(),
-        _ => tr.harvest_mirror_pause_hint(),
+    let skew = mirror
+        .clock_skew_secs
+        .filter(|secs| secs.abs() > SKEW_WARNING_SECS);
+    let (title, confirm_label) = match confirming() {
+        Some(Change::Resume) => (tr.harvest_mirror_resume_title(), tr.harvest_mirror_resume()),
+        Some(Change::FullPass) => (
+            tr.harvest_mirror_run_full_title(),
+            tr.harvest_mirror_run_full(),
+        ),
+        Some(Change::Interval) => (
+            tr.harvest_mirror_interval_title(),
+            tr.harvest_mirror_save_interval(),
+        ),
+        Some(Change::Pause) | None => (tr.harvest_mirror_pause_title(), tr.harvest_mirror_pause()),
     };
+    let interval = mirror.interval_secs / 60;
 
     rsx! {
-        section { class: "card mt-6 flex flex-col gap-4", aria_labelledby: "mirror-title", "data-testid": "mirror-panel",
-            div { class: "flex items-center justify-between gap-3 flex-wrap",
-                h2 { id: "mirror-title", tabindex: "-1", class: "card-title m-0", {tr.harvest_mirror_title()} }
-                span { class: "badge {state_tone(mirror.state, running)}", "data-testid": "mirror-state", {state_label(tr, mirror.state, running)} }
+        section { class: if off { "card p-0 overflow-hidden mt-6" } else { "card p-0 overflow-hidden" },
+            aria_labelledby: "mirror-title", "data-testid": "mirror-panel",
+            div { class: "flex items-center justify-between gap-3 flex-wrap px-6 py-4",
+                div { class: "flex items-center gap-3 flex-wrap",
+                    h2 { id: "mirror-title", tabindex: "-1", class: "card-title m-0", {tr.harvest_mirror_title()} }
+                    span { class: "badge {state_tone(mirror.state, running)}", "data-testid": "mirror-state", {state_label(tr, mirror.state, running)} }
+                }
+                if !off {
+                    div { class: "flex items-center gap-3",
+                        if !on {
+                            button { r#type: "button", class: "btn btn-secondary btn-sm", "data-testid": "mirror-resume".to_owned(),
+                                disabled: busy_now || mirror.reconnect_required,
+                                onclick: move |_| confirming.set(Some(Change::Resume)), {tr.harvest_mirror_resume()} }
+                        }
+                        Menu { id: "mirror-actions", label: tr.action_menu(), align_right: true,
+                            aria_label: tr.harvest_mirror_actions_label(), busy: busy_now, disabled: busy_now,
+                            // A pass queued here would wait for a server that runs passes.
+                            if on && running {
+                                button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item", "data-testid": "mirror-run".to_owned(),
+                                    onclick: move |_| run.call(None), {tr.harvest_mirror_run()} }
+                                button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item", "data-testid": "mirror-run-full".to_owned(),
+                                    onclick: move |_| confirming.set(Some(Change::FullPass)), {tr.harvest_mirror_run_full()} }
+                            }
+                            button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item", "data-testid": "mirror-change-interval".to_owned(),
+                                onclick: move |_| {
+                                    minutes.set(interval.to_string());
+                                    invalid.set(false);
+                                    confirming.set(Some(Change::Interval));
+                                },
+                                {tr.harvest_mirror_change_interval()} }
+                            if on {
+                                MenuDivider {}
+                                button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item", "data-testid": "mirror-pause".to_owned(),
+                                    onclick: move |_| confirming.set(Some(Change::Pause)), {tr.harvest_mirror_pause()} }
+                            }
+                        }
+                    }
+                }
             }
-            if let Some(reason) = mirror.pause_reason {
-                p { class: "text-sm text-secondary m-0", {pause_label(tr, reason)} }
+            div { class: "fact-notices flex flex-col gap-3 px-6 pb-4",
+                if off {
+                    p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_off_hint()} }
+                } else if !running {
+                    div { class: "alert alert-warning", role: "status", {tr.harvest_mirror_switch_off()} }
+                }
+                if let Some(until) = mirror.rate_limit_wait_until {
+                    div { class: "alert alert-info", role: "status", {tr.harvest_mirror_rate_limit(when(until))} }
+                }
+                if let Some(secs) = skew {
+                    div { class: "alert alert-warning", role: "status", "data-testid": "mirror-clock-skew",
+                        {tr.harvest_mirror_clock_skew(secs.abs())}
+                    }
+                }
+                if mirror.limited_access {
+                    div { class: "alert alert-warning", role: "status", "data-testid": "mirror-limited-access", {tr.harvest_run_limited_access()} }
+                }
+                if let Some(message) = notice() {
+                    div { class: "alert alert-success", role: "status", "{message}" }
+                }
+                if let Some(message) = error() {
+                    div { class: "alert alert-danger", role: "alert", "{message}" }
+                }
             }
-            if mirror.state == MirrorState::Off {
-                p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_off_hint()} }
-            } else if !running {
-                div { class: "alert alert-warning", role: "status", {tr.harvest_mirror_switch_off()} }
-            }
-            if mirror.state != MirrorState::Off {
+            if !off {
                 Facts { mirror: mirror.clone() }
-                div { class: "flex gap-3 items-center flex-wrap",
-                    // A pass queued here would wait for a server that runs passes.
-                    if on && running {
-                        button { r#type: "button", class: "btn btn-primary", "data-testid": "mirror-run", disabled: busy_now,
-                            onclick: move |_| run.call(None), {tr.harvest_mirror_run()} }
-                        button { r#type: "button", class: "btn btn-secondary", "data-testid": "mirror-run-full", disabled: busy_now,
-                            onclick: move |_| confirming.set(Some(Change::FullPass)), {tr.harvest_mirror_run_full()} }
-                    }
-                    if on {
-                        button { r#type: "button", class: "btn btn-secondary", "data-testid": "mirror-pause", disabled: busy_now,
-                            onclick: move |_| confirming.set(Some(Change::Pause)), {tr.harvest_mirror_pause()} }
-                    }
-                    if paused {
-                        button { r#type: "button", class: "btn btn-secondary", "data-testid": "mirror-resume",
-                            disabled: busy_now || mirror.reconnect_required,
-                            onclick: move |_| confirming.set(Some(Change::Resume)), {tr.harvest_mirror_resume()} }
-                    }
-                }
-                form { class: "flex gap-3 items-end flex-wrap", "data-testid": "mirror-interval-form",
-                    onsubmit: move |event| {
-                        event.prevent_default();
-                        save_interval.call(());
-                    },
-                    label { class: "form-group m-0",
-                        span { class: "form-label", {tr.harvest_mirror_interval_minutes_label()} }
-                        input { class: "form-input", r#type: "number", min: 1, max: 60, step: 1, inputmode: "numeric",
-                            "data-testid": "mirror-interval",
-                            placeholder: "{mirror.interval_secs / 60}",
-                            value: "{minutes}", oninput: move |event| minutes.set(event.value()) }
-                    }
-                    button { r#type: "submit", class: "btn btn-secondary", disabled: busy_now || minutes.read().trim().is_empty(),
-                        {tr.harvest_mirror_save_interval()} }
-                }
-            }
-            if let Some(message) = notice() {
-                div { class: "alert alert-success", role: "status", "{message}" }
-            }
-            if let Some(message) = error() {
-                div { class: "alert alert-danger", role: "alert", "{message}" }
             }
             ConfirmDialog {
                 id: "mirror-confirm",
                 labelledby: "mirror-confirm-title",
                 open: confirming().is_some(),
-                title: match confirming() {
-                    Some(Change::Resume) => tr.harvest_mirror_resume_title(),
-                    Some(Change::FullPass) => tr.harvest_mirror_run_full_title(),
-                    _ => tr.harvest_mirror_pause_title(),
-                },
-                confirm_label: match confirming() {
-                    Some(Change::Resume) => tr.harvest_mirror_resume(),
-                    Some(Change::FullPass) => tr.harvest_mirror_run_full(),
-                    _ => tr.harvest_mirror_pause(),
-                },
+                title,
+                confirm_label,
                 tone: ConfirmTone::Neutral,
                 busy: busy_now,
                 on_confirm: confirm,
                 on_dismiss: dismiss,
-                p { class: "m-0", "{confirm_body}" }
+                match confirming() {
+                    Some(Change::Interval) => rsx! {
+                        form {
+                            onsubmit: move |event| {
+                                event.prevent_default();
+                                confirm.call(());
+                            },
+                            label { class: "form-group m-0",
+                                span { class: "form-label", {tr.harvest_mirror_interval_minutes_label()} }
+                                input { class: "form-input", r#type: "number", min: 1, max: 60, step: 1, inputmode: "numeric",
+                                    "data-testid": "mirror-interval".to_owned(),
+                                    value: "{minutes}", oninput: move |event| minutes.set(event.value()) }
+                            }
+                            if invalid() {
+                                p { class: "text-sm text-danger", role: "alert", {tr.harvest_mirror_interval_invalid()} }
+                            }
+                        }
+                    },
+                    Some(Change::Resume) => rsx! { p { class: "m-0", {tr.harvest_mirror_resume_hint()} } },
+                    Some(Change::FullPass) => rsx! { p { class: "m-0", {tr.harvest_mirror_run_full_hint()} } },
+                    Some(Change::Pause) | None => rsx! { p { class: "m-0", {tr.harvest_mirror_pause_hint()} } },
+                }
+            }
+        }
+        if !mirror.differences.is_empty() {
+            Differences { rows: mirror.differences.clone() }
+        }
+    }
+}
+
+/// The figures of FR-024. A pass's counts by type are on the passes page.
+#[component]
+fn Facts(mirror: MirrorStatus) -> Element {
+    let tr = use_tr();
+    let last = mirror.last_pass.as_ref();
+    let report = last.and_then(|pass| pass.report.as_ref());
+    let last_at = last.and_then(|pass| {
+        let started = pass.started_at?;
+        Some(match pass.finished_at {
+            Some(end) => format!(
+                "{} · {}",
+                when(started),
+                clock((end - started).num_seconds())
+            ),
+            None => when(started),
+        })
+    });
+    rsx! {
+        dl { class: "fact-rows text-sm",
+            if let Some(reason) = mirror.pause_reason {
+                Fact { label: tr.harvest_mirror_state_paused(),
+                    span { class: if mirror.reconnect_required { "text-danger" }, {pause_label(tr, reason)} }
+                }
+            }
+            Fact { label: tr.harvest_mirror_last_pass_title(),
+                span { class: "flex items-center justify-end gap-2 flex-wrap", "data-testid": "mirror-last-pass",
+                    if let Some(pass) = last {
+                        span { class: "text-mono", {last_at.unwrap_or_default()} }
+                        Badge { variant: pass_tone(&pass.status), "{presentation::state_label(&pass.status)}" }
+                    } else {
+                        {tr.harvest_mirror_last_pass_none()}
+                    }
+                }
+            }
+            if let Some(report) = report {
+                Fact { label: tr.harvest_mirror_changes(), span { class: "text-mono", {changes(tr, report)} } }
+                if report.invoices_off {
+                    Fact { label: tr.harvest_mirror_entity_invoice(),
+                        span { "data-testid": "mirror-invoices-off", {tr.harvest_invoices_off()} }
+                    }
+                }
+                if !report.drafts_removed.is_empty() || report.drafts_unchecked {
+                    Fact { label: tr.harvest_mirror_drafts(),
+                        if report.drafts_unchecked {
+                            {tr.harvest_drafts_unchecked()}
+                        } else {
+                            {tr.harvest_drafts_removed(report.drafts_removed.len() as i64, report.drafts_removed.join(", "))}
+                        }
+                    }
+                }
+            }
+            if let Some(failure) = mirror.recent_errors.first() {
+                Fact { label: tr.harvest_mirror_last_error(),
+                    span { "data-testid": "mirror-errors",
+                        span { class: "text-mono text-faint", {when(failure.at)} }
+                        " {failure.message}"
+                    }
+                }
+            }
+            if let Some(lag) = mirror.lag_secs {
+                Fact { label: tr.harvest_mirror_lag_label(), span { class: "text-mono", "{clock(lag)}" } }
+            }
+            Fact { label: tr.harvest_mirror_next_pass_label(),
+                if let Some(next) = mirror.next_pass_at {
+                    span { class: "text-mono", {when(next)} }
+                } else {
+                    {tr.harvest_mirror_next_pass_none()}
+                }
+            }
+            Fact { label: tr.harvest_mirror_interval_label(),
+                span { "data-testid": "mirror-interval-value", {tr.harvest_mirror_interval(i64::from(mirror.interval_secs / 60))} }
+            }
+            if let Some(authority) = &mirror.authority {
+                Fact { label: tr.harvest_mirror_authority_label(), "{authority.name}" }
+            }
+            Fact { label: tr.harvest_mirror_to_settle(), span { class: "text-mono", "{mirror.differences.len()}" } }
+            Fact { label: tr.harvest_mirror_passes_title(),
+                Link { to: Route::HarvestMirrorPasses {}, "data-testid": "all-passes", {tr.harvest_mirror_all_passes()} }
             }
         }
     }
 }
 
-/// The figures of FR-024: interval, authority, lag, next pass, the last
-/// pass with its counts, waits, recent errors and what is left to settle.
+/// What differs from Harvest that the mirror leaves to a person, because it
+/// changes who can do what.
 #[component]
-fn Facts(mirror: MirrorStatus) -> Element {
+fn Differences(rows: Vec<MirrorDifference>) -> Element {
     let tr = use_tr();
-    let interval = tr.harvest_mirror_interval(i64::from(mirror.interval_secs / 60));
-    let next = mirror
-        .next_pass_at
-        .map_or_else(|| tr.harvest_mirror_next_pass_none(), when);
-    let skew = mirror
-        .clock_skew_secs
-        .filter(|secs| secs.abs() > SKEW_WARNING_SECS);
-    let last = mirror.last_pass.clone();
     rsx! {
-        dl { class: "mirror-facts text-sm",
-            dt { {tr.harvest_mirror_interval_label()} }
-            dd { "data-testid": "mirror-interval-value", "{interval}" }
-            if let Some(authority) = &mirror.authority {
-                dt { {tr.harvest_mirror_authority_label()} }
-                dd { "{authority.name}" }
-            }
-            if let Some(lag) = mirror.lag_secs {
-                dt { {tr.harvest_mirror_lag_label()} }
-                dd { class: "text-mono", "{clock(lag)}" }
-            }
-            dt { {tr.harvest_mirror_next_pass_label()} }
-            dd { "{next}" }
-        }
-        if let Some(until) = mirror.rate_limit_wait_until {
-            div { class: "alert alert-info", role: "status", {tr.harvest_mirror_rate_limit(when(until))} }
-        }
-        if let Some(secs) = skew {
-            div { class: "alert alert-warning", role: "status", "data-testid": "mirror-clock-skew",
-                {tr.harvest_mirror_clock_skew(secs.abs())}
-            }
-        }
-        h3 { class: "text-sm font-semibold m-0", {tr.harvest_mirror_last_pass_title()} }
-        match last {
-            None => rsx! { p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_last_pass_none()} } },
-            Some(pass) => {
-                let started = pass.started_at.map(when).unwrap_or_default();
-                let took = match (pass.started_at, pass.finished_at) {
-                    (Some(start), Some(end)) => clock((end - start).num_seconds()),
-                    _ => String::new(),
-                };
-                let outcome = presentation::state_label(&pass.status);
-                rsx! {
-                    p { class: "text-sm m-0", "data-testid": "mirror-last-pass",
-                        {tr.harvest_mirror_last_pass_summary(took, started, outcome)}
-                    }
-                    if pass.report.as_ref().is_some_and(|report| report.invoices_off) {
-                        p { class: "text-sm text-secondary m-0", "data-testid": "mirror-invoices-off",
-                            {tr.harvest_invoices_off()}
+        section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "mirror-differences-title", "data-testid": "mirror-differences",
+            h2 { id: "mirror-differences-title", class: "card-title m-0 px-6 py-4", {tr.harvest_mirror_differences_title()} }
+            DataTable { flush: true, compact: true,
+                table {
+                    thead {
+                        tr {
+                            th { scope: "col", {tr.harvest_parity_difference()} }
+                            th { scope: "col", {tr.harvest_parity_side_harvest()} }
+                            th { scope: "col", {tr.harvest_parity_side_horae()} }
                         }
                     }
-                    if let Some(report) = pass.report.as_ref().filter(|report| !report.drafts_removed.is_empty()) {
-                        p { class: "text-sm text-secondary m-0",
-                            {tr.harvest_drafts_removed(report.drafts_removed.len() as i64, report.drafts_removed.join(", "))}
-                        }
-                    }
-                    if pass.report.as_ref().is_some_and(|report| report.drafts_unchecked) {
-                        p { class: "text-sm text-secondary m-0", {tr.harvest_drafts_unchecked()} }
-                    }
-                    if let Some(report) = pass.report {
-                        DataTable { label: tr.harvest_mirror_last_pass_title(), compact: true,
-                            table {
-                                thead {
-                                    tr {
-                                        th { scope: "col", {tr.harvest_mirror_entity_label()} }
-                                        th { scope: "col", class: "text-right", {tr.harvest_mirror_created()} }
-                                        th { scope: "col", class: "text-right", {tr.harvest_mirror_updated()} }
-                                        th { scope: "col", class: "text-right", {tr.harvest_mirror_skipped()} }
-                                        th { scope: "col", class: "text-right", {tr.harvest_mirror_unsupported()} }
-                                        th { scope: "col", class: "text-right", {tr.harvest_mirror_errored()} }
-                                    }
-                                }
-                                tbody {
-                                    for counts in report.entities {
-                                        tr { key: "{counts.entity.as_str()}",
-                                            th { scope: "row", {entity_label(tr, counts.entity)} }
-                                            td { class: "text-right text-mono", "{counts.created}" }
-                                            td { class: "text-right text-mono", "{counts.updated}" }
-                                            td { class: "text-right text-mono", "{counts.skipped}" }
-                                            td { class: "text-right text-mono", "{counts.unsupported}" }
-                                            td { class: "text-right text-mono", "{counts.errored}" }
-                                        }
+                    tbody {
+                        for row in rows {
+                            {
+                                let key = format!("{:?}-{:?}-{:?}", row.kind, row.person_id, row.project_id);
+                                let kind = difference_label(tr, row.kind);
+                                // A billing difference names no person.
+                                let (name, detail) = match (row.person_name, row.project_name) {
+                                    (Some(person), Some(project)) => (person, tr.harvest_mirror_difference_on(kind, project)),
+                                    (Some(name), None) | (None, Some(name)) => (name, kind),
+                                    (None, None) => (kind, String::new()),
+                                };
+                                rsx! {
+                                    tr { key: "{key}",
+                                        NameCell { secondary: rsx! { "{detail}" }, "{name}" }
+                                        td { "{row.harvest_value}" }
+                                        td { "{row.horae_value}" }
                                     }
                                 }
                             }
@@ -294,77 +377,48 @@ fn Facts(mirror: MirrorStatus) -> Element {
                 }
             }
         }
-        h3 { class: "text-sm font-semibold m-0", {tr.harvest_mirror_errors_title()} }
-        if mirror.recent_errors.is_empty() {
-            p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_errors_none()} }
-        } else {
-            ul { class: "mirror-errors text-sm", "data-testid": "mirror-errors",
-                for failure in mirror.recent_errors {
-                    li { key: "{failure.job_id}", class: "flex gap-2",
-                        span { class: "text-mono text-faint", "{when(failure.at)}" }
-                        span { "{failure.message}" }
-                    }
-                }
-            }
-        }
-        h3 { class: "text-sm font-semibold m-0", {tr.harvest_mirror_differences_title()} }
-        p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_differences_hint()} }
-        if mirror.differences.is_empty() {
-            p { class: "text-sm text-secondary m-0", {tr.harvest_mirror_differences_none()} }
-        } else {
-            for kind in [DifferenceKind::Member, DifferenceKind::Manager, DifferenceKind::Email, DifferenceKind::Active, DifferenceKind::Billing] {
-                Differences { key: "{kind:?}", kind, rows: mirror.differences.iter().filter(|row| row.kind == kind).cloned().collect::<Vec<_>>() }
-            }
-        }
     }
 }
 
-/// One kind of difference, with its count.
-#[component]
-fn Differences(kind: DifferenceKind, rows: Vec<MirrorDifference>) -> Element {
-    let tr = use_tr();
-    if rows.is_empty() {
-        return rsx! {};
-    }
-    let kind_label = match kind {
+fn difference_label(tr: Tr, kind: DifferenceKind) -> String {
+    match kind {
         DifferenceKind::Member => tr.harvest_mirror_difference_member(),
         DifferenceKind::Manager => tr.harvest_mirror_difference_manager(),
         DifferenceKind::Email => tr.harvest_mirror_difference_email(),
         DifferenceKind::Active => tr.harvest_mirror_difference_active(),
         DifferenceKind::Billing => tr.harvest_mirror_difference_billing(),
-    };
-    let title = tr.harvest_mirror_difference_group(rows.len() as i64, kind_label);
-    let lines: Vec<(String, String)> = rows
-        .into_iter()
-        .map(|row| {
-            let key = format!("{:?}-{:?}", row.person_id, row.project_id);
-            let line = match (row.person_name, row.project_name) {
-                // A billing difference names no person.
-                (None, Some(project)) => tr.harvest_mirror_difference_billing_row(
-                    row.harvest_value,
-                    row.horae_value,
-                    project,
-                ),
-                (person, Some(project)) => tr.harvest_mirror_difference_project_row(
-                    row.harvest_value,
-                    row.horae_value,
-                    person,
-                    project,
-                ),
-                (person, None) => {
-                    tr.harvest_mirror_difference_row(row.harvest_value, row.horae_value, person)
-                }
-            };
-            (key, line)
+    }
+}
+
+/// A pass's new, updated and errored records over every type.
+pub(super) fn pass_totals(report: &MirrorPassReport) -> (u64, u64, u64) {
+    report
+        .entities
+        .iter()
+        .fold((0, 0, 0), |(created, updated, errored), counts| {
+            (
+                created + counts.created,
+                updated + counts.updated,
+                errored + counts.errored,
+            )
         })
-        .collect();
-    rsx! {
-        h4 { class: "text-sm m-0", "{title}" }
-        ul { class: "text-sm",
-            for (key, line) in lines {
-                li { key: "{key}", "{line}" }
-            }
-        }
+}
+
+fn changes(tr: Tr, report: &MirrorPassReport) -> String {
+    let (created, updated, errored) = pass_totals(report);
+    tr.harvest_mirror_changes_value(
+        presentation::count(created),
+        i64::try_from(errored).unwrap_or(i64::MAX),
+        presentation::count(updated),
+    )
+}
+
+pub(super) fn pass_tone(status: &str) -> &'static str {
+    match status {
+        "succeeded" => "success",
+        "failed" => "danger",
+        "running" => "info",
+        _ => "neutral",
     }
 }
 
@@ -384,7 +438,7 @@ fn clock(secs: i64) -> String {
     format!("{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
-fn when(at: DateTime<Utc>) -> String {
+pub(super) fn when(at: DateTime<Utc>) -> String {
     local_time(at).format("%d %b %Y, %H:%M").to_string()
 }
 
@@ -411,21 +465,6 @@ fn pause_label(tr: Tr, reason: PauseReason) -> String {
         PauseReason::Administrator => tr.harvest_mirror_paused_administrator(),
         PauseReason::ConnectionRefused => tr.harvest_mirror_paused_connection(),
         PauseReason::AuthorityLost => tr.harvest_mirror_paused_authority(),
-    }
-}
-
-fn entity_label(tr: Tr, entity: MirrorEntity) -> String {
-    match entity {
-        MirrorEntity::Person => tr.harvest_mirror_entity_person(),
-        MirrorEntity::Client => tr.harvest_mirror_entity_client(),
-        MirrorEntity::Project => tr.harvest_mirror_entity_project(),
-        MirrorEntity::Task => tr.harvest_mirror_entity_task(),
-        MirrorEntity::TaskAssignment => tr.harvest_mirror_entity_task_assignment(),
-        MirrorEntity::UserAssignment => tr.harvest_mirror_entity_user_assignment(),
-        MirrorEntity::Invoice => tr.harvest_mirror_entity_invoice(),
-        MirrorEntity::TimeEntry => tr.harvest_mirror_entity_time_entry(),
-        MirrorEntity::Expense => tr.harvest_mirror_entity_expense(),
-        MirrorEntity::Estimate => tr.harvest_mirror_entity_estimate(),
     }
 }
 

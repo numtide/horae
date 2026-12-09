@@ -10,8 +10,8 @@ use crate::pages::{
     clients::{ClientDetail, ClientList},
     gallery::Gallery,
     importers::{
-        ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestParity, HarvestRun,
-        HarvestRuns, ImporterIndex, SecretFocus,
+        ConnectOutcome, HarvestCsv, HarvestMirrorPasses, HarvestOAuth, HarvestOverview,
+        HarvestParity, HarvestRun, HarvestRuns, ImporterIndex, SecretFocus,
     },
     invoices::{
         DuplicateInvoice, EditInvoice, InvoiceDetail, InvoiceList, InvoiceSettings, NewInvoice,
@@ -135,6 +135,8 @@ pub enum Route {
     HarvestRun { id: Uuid },
     #[route("/admin/importers/harvest/parity")]
     HarvestParity {},
+    #[route("/admin/importers/harvest/mirror/passes")]
+    HarvestMirrorPasses {},
     // The filters are the whole query, so a filtered view can be shared.
     #[route("/admin/audit?:..filter")]
     PermissionAudit { filter: AuditFilter },
@@ -201,6 +203,7 @@ fn matches_navigation(to: &Route, current: &Route) -> bool {
                     | Route::HarvestRuns {}
                     | Route::HarvestRun { .. }
                     | Route::HarvestParity {}
+                    | Route::HarvestMirrorPasses {}
             )
             | (Route::AdminApps {}, Route::AdminApp { .. })
     ) || std::mem::discriminant(current) == std::mem::discriminant(to)
@@ -409,6 +412,10 @@ mod tests {
             (
                 "/admin/importers/harvest/parity".to_owned(),
                 Route::HarvestParity {},
+            ),
+            (
+                "/admin/importers/harvest/mirror/passes".to_owned(),
+                Route::HarvestMirrorPasses {},
             ),
         ];
         for (path, route) in routes {
