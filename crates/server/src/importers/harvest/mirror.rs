@@ -297,9 +297,9 @@ async fn in_session(
     );
     let (http, facts) = tokio::task::spawn_blocking(move || {
         let mut http = http;
-        let facts = http.access_roles(&access, &account).and_then(|roles| {
+        let facts = http.me(&access, &account).and_then(|me| {
             let company = http.company(&access, &account, || false)?;
-            Ok((super::limited(&roles), !company.invoice_feature))
+            Ok((super::limited(&me.access_roles), !company.invoice_feature))
         });
         (http, facts)
     })

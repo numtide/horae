@@ -1,6 +1,6 @@
 //! Organization-scoped identity boundaries for Harvest connections and work.
 
-use horae_core::importers::harvest::types::ConnectionStatus;
+use horae_core::importers::harvest::types::{ConnectionStatus, HarvestIdentity, HarvestRole};
 use sqlx::{Acquire, PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
@@ -71,6 +71,8 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
     let row = sqlx::query!(
         r#"SELECT b.harvest_account_id AS "harvest_account_id?", c.org_id IS NOT NULL AS "connected!",
                   COALESCE(c.token_expires_at <= now(), false) AS "expired!",
+                  c.harvest_user AS "harvest_user?", c.harvest_role AS "harvest_role?",
+                  c.harvest_company AS "harvest_company?",
                   COALESCE(g.account_generation, 0) AS "generation!",
                   COALESCE(g.connection_revision, 0) AS "revision!",
                   EXISTS(SELECT 1 FROM harvest_import_map WHERE org_id = o.id) AS "provenance!",
@@ -95,6 +97,11 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
         connection_revision: row.revision,
         has_provenance: row.provenance,
         active_imports: row.active,
+        identity: row.harvest_user.map(|user| HarvestIdentity {
+            user,
+            role: row.harvest_role.as_deref().and_then(HarvestRole::from_name),
+            company: row.harvest_company,
+        }),
     })
 }
 
@@ -227,6 +234,7 @@ mod tests {
             version,
         )
         .await
+        .map(drop)
     }
 
     fn payload() -> JobPayload {

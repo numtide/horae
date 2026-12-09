@@ -174,6 +174,7 @@ impl Api {
             let explicit = match name {
                 "start_harvest_api_import" => Some("/api/import/harvest/start"),
                 "harvest_connection_status" => Some("/api/import/harvest/connection"),
+                "check_harvest_connection" => Some("/api/import/harvest/connection/check"),
                 "get_harvest_import_job" => Some("/api/import/harvest/status"),
                 "list_harvest_import_jobs" => Some("/api/import/harvest/history"),
                 "cancel_harvest_import_job" => Some("/api/import/harvest/cancel"),
@@ -520,6 +521,7 @@ async fn job_endpoints_enforce_session_role_and_organization(pool: PgPool) {
         assert_eq!(api.errors(target, cookie).await.status(), expected);
         for (name, body) in [
             ("harvest_connection_status", json!({})),
+            ("check_harvest_connection", json!({})),
             ("harvest_connect_start", json!({})),
             ("harvest_disconnect", json!({})),
             (

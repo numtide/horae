@@ -26,6 +26,7 @@ pub(super) fn ConnectionCard(
     csv: bool,
     /// What there is to do next, before the menu.
     actions: Element,
+    on_check: EventHandler<()>,
     on_changed: EventHandler<()>,
 ) -> Element {
     let tr = crate::i18n::use_tr();
@@ -43,6 +44,10 @@ pub(super) fn ConnectionCard(
     });
     let account = loaded.as_ref().and_then(|s| s.account_id.clone());
     let connected = loaded.as_ref().is_some_and(|s| s.connected);
+    let identity = loaded.as_ref().and_then(|s| s.identity.clone());
+    let limited = loaded
+        .as_ref()
+        .is_some_and(ConnectionStatus::limited_access);
     let refused = refused && connected;
     let label = if refused {
         "Access refused"
@@ -101,7 +106,7 @@ pub(super) fn ConnectionCard(
                         if csv { MenuDivider {} }
                         button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
                             "data-testid": "refresh-connection".to_owned(),
-                            onclick: move |_| on_changed.call(()),
+                            onclick: move |_| on_check.call(()),
                             {tr.harvest_menu_check()}
                         }
                         button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
@@ -165,9 +170,37 @@ pub(super) fn ConnectionCard(
             },
         }
         if let Some(account) = &account {
-            p { class: "text-sm text-secondary flex items-center gap-2 flex-wrap mb-6",
-                {tr.harvest_account_label()}
-                span { class: "text-mono", "{account}" }
+            dl { class: "text-sm flex items-center gap-4 flex-wrap m-0 mb-6", "data-testid": "harvest-identity",
+                div { class: "flex items-center gap-2",
+                    dt { class: "text-secondary", {tr.harvest_account_label()} }
+                    dd { class: "flex items-center gap-2 m-0",
+                        if let Some(company) = identity.as_ref().and_then(|identity| identity.company.as_ref()) { span { "{company}" } }
+                        span { class: "text-mono text-secondary", "{account}" }
+                    }
+                }
+                if let Some(identity) = &identity {
+                    if !identity.user.is_empty() {
+                        div { class: "flex items-center gap-2",
+                            dt { class: "text-secondary", {tr.harvest_user_label()} }
+                            dd { class: "m-0", "{identity.user}" }
+                        }
+                    }
+                    if let Some(role) = identity.role {
+                        div { class: "flex items-center gap-2",
+                            dt { class: "text-secondary", {tr.harvest_role_label()} }
+                            dd { class: "m-0",
+                                if limited {
+                                    span { class: "badge badge-warning badge-sm", {tr.harvest_role(role.as_str())} }
+                                } else {
+                                    {tr.harvest_role(role.as_str())}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if limited {
+                div { class: "alert alert-warning mb-6", role: "status", "data-testid": "harvest-limited", {tr.harvest_limited()} }
             }
         }
         if let Some(message) = error() {

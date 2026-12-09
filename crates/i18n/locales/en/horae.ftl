@@ -824,6 +824,15 @@ harvest-disconnected-toast = Harvest disconnected
 ## Importers: the Harvest page
 
 harvest-account-label = Account
+harvest-user-label = User
+harvest-role-label = Role
+harvest-role = { $role ->
+    [administrator] Administrator
+    [manager] Manager
+   *[member] Member
+}
+harvest-limited = A full import needs a Harvest administrator.
+harvest-checked-toast = Harvest accepts the connection
 harvest-connection-failed = Could not check Harvest connection
 harvest-connection-failed-hint = The connection status did not load.
 harvest-connect = Connect Harvest
@@ -833,6 +842,7 @@ harvest-reconnect-administrator = Reconnect as administrator
 harvest-set-up = Set up OAuth app
 harvest-preview = Start preview
 harvest-preview-again = Preview again
+harvest-preview-anyway = Preview anyway
 # The main button of a finished preview; $records is $count as shown.
 harvest-import-records-action = { $count ->
     [one] Import { $records } record
@@ -856,6 +866,7 @@ harvest-action-failed = { $action ->
     [sync] Could not start the sync.
     [import] Could not import this preview.
     [continue] Could not continue the run.
+    [check] Could not check the connection.
    *[cancel] Could not cancel the run.
 }
 # What failed, a whole sentence, then the server's reason.
@@ -904,7 +915,7 @@ harvest-import-forbidden = The Harvest user who connected { -brand } can't read 
 harvest-import-unavailable = Harvest isn't responding.
 harvest-import-stopped = The run stopped.
 harvest-import-kept = What was imported is kept.
-harvest-import-reconnect-first = Reconnect first, then continue. It picks up where it stopped.
+harvest-import-refusal-over = Harvest refused access during this run, and the connection has been renewed or checked since. Continue from where it stopped.
 harvest-import-retrying = The last attempt failed. { -brand } will try again in a moment and continue from where it stopped.
 # Read out when the latest run changes: what it is and its status.
 harvest-run-announcement = { $run }: { $status }

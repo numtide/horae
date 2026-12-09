@@ -1,5 +1,5 @@
 use dioxus::prelude::*;
-use horae_core::importers::harvest::types::{ImportMode, SourceKind, SyncScope};
+use horae_core::importers::harvest::types::{ConnectionCheck, ImportMode, SourceKind, SyncScope};
 use uuid::Uuid;
 
 use super::connect_banner::ConnectBanner;
@@ -15,6 +15,7 @@ use crate::components::card::Card;
 use crate::components::screen_state::{
     EmptyState, ErrorState, LoadError, PageFailed, Skeleton, error_line, is_refusal, is_signed_out,
 };
+use crate::components::toast::use_toast;
 use crate::i18n::{Tr, use_tr};
 use crate::models::harvest_mirror::MirrorState;
 use crate::models::{CommitAvailability, JobErrorKind, JobStatus, RetryAvailability};
@@ -36,6 +37,9 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     let mut ended = use_signal(|| 0_u64);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    // Checking the connection found that Harvest no longer accepts it.
+    let mut check_refused = use_signal(|| false);
+    let toasts = use_toast();
     // The runs shown are from before a read that failed.
     let mut stale = use_signal(|| false);
 
@@ -79,6 +83,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     let refresh_history = use_callback(move |_| follow += 1);
     let recheck = use_callback(move |_| status.restart());
     let changed = use_callback(move |_: ()| {
+        check_refused.set(false);
         status.restart();
         mirror.restart();
         follow += 1;
@@ -107,6 +112,15 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     .map(|_| ()),
                 Action::Continue(id) => server_fns::retry_harvest_import_job(id).await.map(|_| ()),
                 Action::Cancel(id) => server_fns::cancel_harvest_import_job(id).await.map(|_| ()),
+                Action::Check => server_fns::check_harvest_connection().await.map(|check| {
+                    let accepted = check == ConnectionCheck::Accepted;
+                    check_refused.set(!accepted);
+                    if accepted {
+                        toasts.success(tr.harvest_checked_toast());
+                    }
+                    status.restart();
+                    mirror.restart();
+                }),
             };
             if let Err(failure) = result {
                 let what = tr.harvest_action_failed(action.key());
@@ -124,6 +138,15 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     });
     let connect = use_callback(move |_: ()| act.call(Action::Connect));
     let cancel = use_callback(move |id: Uuid| act.call(Action::Cancel(id)));
+    let has_connection = conn.ready().is_some_and(|status| status.connected);
+    let check = use_callback(move |_: ()| {
+        // With no connection to ask Harvest about, its status is read again.
+        if has_connection {
+            act.call(Action::Check);
+        } else {
+            changed.call(());
+        }
+    });
 
     let jobs = match &*history.read() {
         Some(Ok(jobs)) => Some(jobs.clone()),
@@ -153,12 +176,18 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     let unreadable = matches!(&*mirror.read(), Some(Err(failure)) if !is_refusal(failure));
     let importable = mirror_known && !mirrored && !unreadable;
     let next = if mirror_known && jobs.is_some() {
-        Next::of(&conn, latest.as_ref(), !importable, mirror_refused)
+        Next::of(
+            &conn,
+            latest.as_ref(),
+            !importable,
+            mirror_refused || check_refused(),
+        )
     } else {
         Next::Unknown
     };
-    let refused =
-        mirror_refused || matches!(&next, Next::Reconnect { forbidden, .. } if !*forbidden);
+    let refused = mirror_refused
+        || check_refused()
+        || matches!(&next, Next::Reconnect { forbidden, .. } if !*forbidden);
     let (primary, secondary) = next.offers(tr);
     let busy_now = busy();
     let actions = rsx! {
@@ -185,7 +214,6 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             None => rsx! {},
         }
     };
-    let connected = conn.ready().is_some_and(|status| status.connected);
     // While mirrored there is a run to show only if one started before.
     let shown = latest.clone().filter(|job| !mirrored || job.is_active());
     let failed_run = shown.as_ref().filter(|job| !job.is_active()).filter(|job| {
@@ -208,7 +236,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     }
     rsx! {
         div { class: "himp-page min-w-0",
-            ConnectionCard { connection: conn.clone(), refused, importing, csv: importable, on_changed: changed, actions }
+            ConnectionCard { connection: conn.clone(), refused, importing, csv: importable, on_check: check, on_changed: changed, actions }
             // Always mounted, so that a run ending is announced.
             p { class: "sr-only", role: "status", "{announcement}" }
             if let Some(failure) = outcome.0 {
@@ -273,7 +301,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             for id in failed_run.map(|job| job.id) {
                 ImportErrors { key: "{id}", id }
             }
-            if connected {
+            if has_connection {
                 ParitySummary { refresh: ended }
             }
             if !mirrored {
@@ -315,6 +343,7 @@ enum Action {
     Import(Uuid),
     Continue(Uuid),
     Cancel(Uuid),
+    Check,
 }
 
 impl Action {
@@ -326,6 +355,7 @@ impl Action {
             Self::Import(_) => "import",
             Self::Continue(_) => "continue",
             Self::Cancel(_) => "cancel",
+            Self::Check => "check",
         }
     }
 }
@@ -367,9 +397,16 @@ enum Next {
     },
     Running(JobStatus),
     Continue(JobStatus),
-    Import(JobStatus),
+    /// `limited`: the Harvest user isn't an administrator, so reconnecting as
+    /// one comes first. The same goes for `Preview`.
+    Import {
+        job: JobStatus,
+        limited: bool,
+    },
     Sync,
-    Preview,
+    Preview {
+        limited: bool,
+    },
 }
 
 impl Next {
@@ -397,15 +434,17 @@ impl Next {
         if mirrored {
             return Self::Unknown;
         }
+        let limited = status.limited_access();
         let Some(job) = latest else {
             return if status.has_provenance {
                 Self::Sync
             } else {
-                Self::Preview
+                Self::Preview { limited }
             };
         };
         let retryable = job.can_retry() && job.retry_availability == RetryAvailability::Available;
-        let refusal = match job.error_kind.filter(|_| job.status == "failed") {
+        let refused = job.status == "failed" && !job.refusal_over;
+        let refusal = match job.error_kind.filter(|_| refused) {
             Some(JobErrorKind::ReconnectRequired) => Some(false),
             Some(
                 JobErrorKind::Forbidden
@@ -424,13 +463,16 @@ impl Next {
         } else if job.commit_availability == CommitAvailability::Available
             && !(status.has_provenance && ready(job) == 0)
         {
-            Self::Import(job.clone())
+            Self::Import {
+                job: job.clone(),
+                limited,
+            }
         } else if status.has_provenance
             || (job.mode == Some(ImportMode::Commit) && job.status == "succeeded")
         {
             Self::Sync
         } else {
-            Self::Preview
+            Self::Preview { limited }
         }
     }
 
@@ -445,6 +487,13 @@ impl Next {
         };
         let preview_again =
             || Offer::new("new-preview", tr.harvest_preview_again(), Action::Preview);
+        let as_administrator = || {
+            Offer::new(
+                "reconnect",
+                tr.harvest_reconnect_administrator(),
+                Action::Connect,
+            )
+        };
         let (primary, secondary) = match self {
             Self::Unknown => return (None, None),
             Self::Setup => return (Some(Primary::Setup), None),
@@ -461,36 +510,40 @@ impl Next {
                 (Offer::new("connect-harvest", label, Action::Connect), None)
             }
             Self::Reconnect { forbidden, stopped } => {
-                let label = if *forbidden {
-                    tr.harvest_reconnect_administrator()
+                let reconnect = if *forbidden {
+                    as_administrator()
                 } else {
-                    tr.harvest_reconnect()
+                    Offer::new("reconnect", tr.harvest_reconnect(), Action::Connect)
                 };
-                (
-                    Offer::new("reconnect", label, Action::Connect),
-                    stopped.as_ref().map(continue_run),
-                )
+                (reconnect, stopped.as_ref().map(continue_run))
             }
             Self::Continue(job) => (
                 continue_run(job),
                 (job.mode != Some(ImportMode::Commit)).then(preview_again),
             ),
-            Self::Import(job) => {
+            Self::Import { job, limited } => {
                 let ready = ready(job);
                 let label = tr.harvest_import_records_action(
                     i64::try_from(ready).unwrap_or(i64::MAX),
                     presentation::count(ready),
                 );
-                (
-                    Offer::new("commit-preview", label, Action::Import(job.id)),
-                    Some(preview_again()),
-                )
+                let import = Offer::new("commit-preview", label, Action::Import(job.id));
+                if *limited {
+                    (as_administrator(), Some(import))
+                } else {
+                    (import, Some(preview_again()))
+                }
             }
             Self::Sync => (Offer::new("resync", tr.harvest_sync(), Action::Sync), None),
-            Self::Preview => (
+            Self::Preview { limited: false } => (
                 Offer::new("preview-api", tr.harvest_preview(), Action::Preview),
                 None,
             ),
+            Self::Preview { limited: true } => {
+                let anyway =
+                    Offer::new("preview-api", tr.harvest_preview_anyway(), Action::Preview);
+                (as_administrator(), Some(anyway))
+            }
         };
         (Some(Primary::Offer(primary)), secondary)
     }

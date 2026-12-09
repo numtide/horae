@@ -35,7 +35,9 @@ mod sync_tests;
 use chrono::Utc;
 #[cfg(any(test, feature = "test-support"))]
 use horae_core::importers::harvest::types::SourceKind;
-use horae_core::importers::harvest::types::{EntityType, ImportMode, SourceRow, SyncScope};
+use horae_core::importers::harvest::types::{
+    ConnectionCheck, EntityType, HarvestIdentity, HarvestRole, ImportMode, SourceRow, SyncScope,
+};
 use sqlx::{Connection, PgPool};
 use uuid::Uuid;
 
@@ -554,9 +556,9 @@ async fn run_api_import_with_http(
     let (access, account) = (conn.access_token.clone(), conn.account_id.clone());
     let (connection, (http, facts)) = blocking_import_call(connection, move || {
         let mut http = http;
-        let facts = http.access_roles(&access, &account).and_then(|roles| {
+        let facts = http.me(&access, &account).and_then(|me| {
             let company = http.company(&access, &account, || false)?;
-            Ok((limited(&roles), !company.invoice_feature))
+            Ok((limited(&me.access_roles), !company.invoice_feature))
         });
         (http, facts)
     })
@@ -779,9 +781,26 @@ pub async fn complete_connect(
         anyhow::Ok((tokens, account_id))
     })
     .await??;
+    let http = api_source::http::ApiHttp::at(&cfg.api_base)?;
+    keep_connection(&state.db, &cfg, attempt, tokens, account_id, http).await
+}
 
-    credentials::store_for_attempt(
-        &state.db,
+/// How long connecting waits for Harvest to say who connected.
+const IDENTITY_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Stores the connection, then asks Harvest who it acts as. The connection
+/// works without that, and Check connection asks again.
+async fn keep_connection(
+    pool: &PgPool,
+    cfg: &HarvestConfig,
+    attempt: &OAuthAttempt,
+    tokens: oauth::Tokens,
+    account_id: String,
+    mut http: api_source::http::ApiHttp,
+) -> anyhow::Result<()> {
+    let org_id = attempt.org_id;
+    let connected_at = credentials::store_for_attempt(
+        pool,
         org_id,
         attempt.user_id,
         &cfg.encryption_key_hex,
@@ -793,8 +812,85 @@ pub async fn complete_connect(
         attempt.version,
     )
     .await?;
+    let pool = pool.clone();
+    // A task of its own: an answer too late for this request is still kept.
+    let identity = tokio::spawn(async move {
+        let saved = async {
+            let identity = tokio::task::spawn_blocking(move || {
+                read_identity(&mut http, &tokens.access_token, &account_id)
+            })
+            .await??;
+            credentials::save_identity(&pool, org_id, &identity, Some(connected_at)).await?;
+            anyhow::Ok(())
+        };
+        if let Err(error) = saved.await {
+            tracing::warn!("Harvest did not say who connected: {error:#}");
+        }
+    });
+    let _ = tokio::time::timeout(IDENTITY_WAIT, identity).await;
     Ok(())
 }
+
+/// Who the connection acts as in Harvest.
+fn read_identity(
+    http: &mut api_source::http::ApiHttp,
+    access: &str,
+    account: &str,
+) -> anyhow::Result<HarvestIdentity> {
+    let me = http.me(access, account)?;
+    let company = http.company(access, account, || false)?;
+    Ok(HarvestIdentity {
+        user: format!("{} {}", me.first_name, me.last_name)
+            .trim()
+            .to_owned(),
+        role: HarvestRole::of(&me.access_roles),
+        company: company.name,
+    })
+}
+
+/// Ask Harvest whether it still accepts the connection, and keep who it says
+/// the connection acts as. Refused as busy while an import runs.
+pub async fn check_connection(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+) -> Result<ConnectionCheck, ApiImportError> {
+    let http = api_source::http::ApiHttp::at(&cfg.api_base)?;
+    check_connection_with(pool, org_id, cfg, http).await
+}
+
+async fn check_connection_with(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+    mut http: api_source::http::ApiHttp,
+) -> Result<ConnectionCheck, ApiImportError> {
+    let (connection, conn) = match open_session(pool, org_id, cfg).await {
+        Ok(session) => session,
+        Err(ApiImportError::ReconnectRequired) => return Ok(ConnectionCheck::Refused),
+        Err(error) => return Err(error),
+    };
+    let (mut connection, read) = blocking_import_call(connection, move || {
+        read_identity(&mut http, &conn.access_token, &conn.account_id)
+    })
+    .await?;
+    let result = match read {
+        Ok(identity) => credentials::save_identity(&mut *connection, org_id, &identity, None)
+            .await
+            .map(|()| ConnectionCheck::Accepted)
+            .map_err(|error| anyhow::Error::from(error).into()),
+        Err(error) => match ApiImportError::from(error) {
+            ApiImportError::ReconnectRequired => Ok(ConnectionCheck::Refused),
+            error => Err(error),
+        },
+    };
+    release_import(connection).await?;
+    result
+}
+
+#[cfg(test)]
+#[path = "harvest/identity_tests.rs"]
+mod identity_tests;
 
 #[cfg(test)]
 mod error_tests {

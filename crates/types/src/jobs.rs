@@ -68,6 +68,10 @@ pub struct JobStatus {
     /// the administrator can act on. `None` for any other failure.
     #[serde(default)]
     pub error_kind: Option<JobErrorKind>,
+    /// Harvest refused the run, and someone reconnected, or Harvest accepted
+    /// the connection, since: there is nothing left to reconnect for.
+    #[serde(default)]
+    pub refusal_over: bool,
     /// An API run's scope; an incremental commit is a "Sync changes".
     #[serde(default)]
     pub sync: Option<SyncScope>,

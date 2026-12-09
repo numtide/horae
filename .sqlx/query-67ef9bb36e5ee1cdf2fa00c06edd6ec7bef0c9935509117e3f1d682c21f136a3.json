@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT connected_at AS \"connected_at!: DateTime<Utc>\"\n             FROM harvest_credentials WHERE org_id = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "connected_at!: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "67ef9bb36e5ee1cdf2fa00c06edd6ec7bef0c9935509117e3f1d682c21f136a3"
+}

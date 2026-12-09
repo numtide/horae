@@ -386,6 +386,7 @@ mod tests {
             commit_availability: Default::default(),
             committed_as: None,
             error_kind: None,
+            refusal_over: false,
             sync: Some(horae_core::importers::harvest::types::SyncScope::Full),
         }
     }

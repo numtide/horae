@@ -109,8 +109,10 @@ pub(super) fn RunPanel(
         "Finish the import"
     };
     let can_retry = job.retry_availability == RetryAvailability::Available;
+    // What there still is to do about the error, unlike what it was.
+    let unsolved = job.error_kind.filter(|_| !job.refusal_over);
     let access_error = matches!(
-        job.error_kind,
+        unsolved,
         Some(
             JobErrorKind::ReconnectRequired
                 | JobErrorKind::Forbidden
@@ -119,7 +121,7 @@ pub(super) fn RunPanel(
         )
     );
     let forbidden = matches!(
-        job.error_kind,
+        unsolved,
         Some(
             JobErrorKind::Forbidden
                 | JobErrorKind::CollectionForbidden(_)
@@ -293,7 +295,7 @@ pub(super) fn RunPanel(
                             }
                         }
                         div { class: "flex gap-3 flex-wrap items-center",
-                            match job.error_kind {
+                            match unsolved {
                                 Some(JobErrorKind::ReconnectRequired) => rsx! {
                                     button { r#type: "button", class: "btn btn-primary", "data-testid": "reconnect".to_owned(),
                                         disabled: busy(), onclick: move |_| act(Action::Reconnect), "Reconnect Harvest"
@@ -310,9 +312,7 @@ pub(super) fn RunPanel(
                                 },
                                 _ => rsx! {},
                             }
-                            // After an access error, reconnecting comes first; continuing
-                            // is still offered, since a reconnect to the same account
-                            // leaves this run as it was.
+                            // After an access error, reconnecting comes first.
                             if can_retry {
                                 button { r#type: "button",
                                     class: if access_error { "btn btn-secondary" } else { "btn btn-primary" },
@@ -322,7 +322,7 @@ pub(super) fn RunPanel(
                                 if entries > 0 && !access_error {
                                     span { class: "text-sm text-secondary", "Picks up from {presentation::count(entries)} time entries." }
                                 }
-                                if job.error_kind == Some(JobErrorKind::ReconnectRequired) {
+                                if unsolved == Some(JobErrorKind::ReconnectRequired) {
                                     span { class: "text-sm text-secondary",
                                         "Reconnect first, then continue; it picks up where it stopped."
                                     }

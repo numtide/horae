@@ -159,7 +159,6 @@ fn Notices(job: JobStatus) -> Element {
     let tr = use_tr();
     let report = presentation::report(&job);
     let failed = job.status == "failed";
-    let reconnect = failed && job.error_kind == Some(JobErrorKind::ReconnectRequired);
     let written = report
         .as_ref()
         .is_some_and(|report| presentation::ready_and_skipped(report).0 > 0);
@@ -173,11 +172,10 @@ fn Notices(job: JobStatus) -> Element {
     }
     rsx! {
         div { class: "flex flex-col gap-3 px-6 pb-4",
-            if failed {
+            if failed && job.refusal_over {
+                div { class: "alert alert-info m-0", "data-testid": "refusal-over", {tr.harvest_import_refusal_over()} }
+            } else if failed {
                 div { class: "alert alert-danger m-0", role: "alert", "data-testid": "run-error", {failure(tr, &job)} }
-            }
-            if reconnect {
-                p { class: "text-sm text-secondary m-0", {tr.harvest_import_reconnect_first()} }
             }
             if waiting {
                 div { class: "alert alert-warning m-0", {tr.harvest_import_retrying()} }
