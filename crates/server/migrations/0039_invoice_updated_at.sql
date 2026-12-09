@@ -40,8 +40,42 @@ CREATE INDEX invoices_org_id_updated_at_idx ON invoices (org_id, updated_at);
 --
 -- It replaces invalidate_invoice_editor on invoice_line_items: any update of
 -- the invoice advances edit_revision (invoices_edit_revision), so stamping it
--- still tells an open editor that its lines changed, with one update of the
--- invoice per line rather than two.
+-- still tells an open editor that its lines changed.
+--
+-- The lines are stamped once per statement, not once per line. The editor and
+-- the importer write an invoice's lines in one statement, and every stamp
+-- leaves a new version of the invoice in each of its indexes (updated_at is
+-- indexed, so the update is not HOT): stamped per line, saving a draft of
+-- 2,000 lines took more than twice as long as under invalidate_invoice_editor.
+--
+-- Transition tables allow one event per trigger, hence three per table. The
+-- rows of an UPDATE count as changed when either side has one the other lacks.
+CREATE FUNCTION touch_invoices_of_lines() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$
+BEGIN
+  IF TG_OP = 'INSERT' THEN
+    UPDATE invoices SET updated_at = clock_timestamp()
+     WHERE id IN (SELECT invoice_id FROM new_lines);
+  ELSIF TG_OP = 'DELETE' THEN
+    UPDATE invoices SET updated_at = clock_timestamp()
+     WHERE id IN (SELECT invoice_id FROM old_lines);
+  ELSE
+    UPDATE invoices SET updated_at = clock_timestamp()
+     WHERE id IN (
+       SELECT invoice_id FROM (
+         (TABLE old_lines EXCEPT ALL TABLE new_lines)
+         UNION ALL
+         (TABLE new_lines EXCEPT ALL TABLE old_lines)
+       ) AS changed);
+  END IF;
+  RETURN NULL;
+END
+$$;
+
+REVOKE ALL ON FUNCTION touch_invoices_of_lines() FROM PUBLIC;
+
+-- The row-level form, for harvest_invoices: one row per invoice.
 CREATE FUNCTION touch_invoice() RETURNS trigger
     LANGUAGE plpgsql
     AS $$
@@ -64,13 +98,25 @@ REVOKE ALL ON FUNCTION touch_invoice() FROM PUBLIC;
 DROP TRIGGER invoice_editor_changed ON invoice_line_items;
 DROP FUNCTION invalidate_invoice_editor();
 
-CREATE TRIGGER invoice_line_items_touch_invoice
-    AFTER INSERT OR UPDATE OR DELETE ON invoice_line_items
-    FOR EACH ROW EXECUTE FUNCTION touch_invoice();
+CREATE TRIGGER invoice_line_items_inserted_touch_invoice
+    AFTER INSERT ON invoice_line_items REFERENCING NEW TABLE AS new_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION touch_invoices_of_lines();
+CREATE TRIGGER invoice_line_items_updated_touch_invoice
+    AFTER UPDATE ON invoice_line_items REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION touch_invoices_of_lines();
+CREATE TRIGGER invoice_line_items_deleted_touch_invoice
+    AFTER DELETE ON invoice_line_items REFERENCING OLD TABLE AS old_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION touch_invoices_of_lines();
 
-CREATE TRIGGER harvest_invoice_lines_touch_invoice
-    AFTER INSERT OR UPDATE OR DELETE ON harvest_invoice_lines
-    FOR EACH ROW EXECUTE FUNCTION touch_invoice();
+CREATE TRIGGER harvest_invoice_lines_inserted_touch_invoice
+    AFTER INSERT ON harvest_invoice_lines REFERENCING NEW TABLE AS new_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION touch_invoices_of_lines();
+CREATE TRIGGER harvest_invoice_lines_updated_touch_invoice
+    AFTER UPDATE ON harvest_invoice_lines REFERENCING OLD TABLE AS old_lines NEW TABLE AS new_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION touch_invoices_of_lines();
+CREATE TRIGGER harvest_invoice_lines_deleted_touch_invoice
+    AFTER DELETE ON harvest_invoice_lines REFERENCING OLD TABLE AS old_lines
+    FOR EACH STATEMENT EXECUTE FUNCTION touch_invoices_of_lines();
 
 -- What the invoice shows of harvest_invoices. harvest_updated_at is Harvest's
 -- version, which the importer writes on every change it applies, and unlisted

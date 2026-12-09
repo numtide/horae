@@ -275,6 +275,95 @@ async fn editing_one_line_description_brings_the_invoice_back(pool: PgPool) {
     assert_eq!(since, ["H-1"]);
 }
 
+/// The editor and the importer write an invoice's lines in one statement. It
+/// stamps the invoice once, however many lines it writes: a stamp per line
+/// made a save slower with every line.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_statement_over_several_lines_stamps_the_invoice_once(pool: PgPool) {
+    let admin = seed(&pool, BuiltInProfile::Administrator).await;
+    let id = fee_draft(&pool, &admin, "L-1").await;
+    let other = invoice(&pool, &admin, "L-2", "draft").await;
+    let fees: Vec<Uuid> = (0..3).map(|_| Uuid::now_v7()).collect();
+    sqlx::query!(
+        "INSERT INTO project_fee_occurrences
+           (id, org_id, project_id, period_key, due_on, description, amount_cents, currency)
+         SELECT fee, $2, $3, 'extra-' || position, '2026-09-01', 'Extra fee', 100, 'EUR'
+           FROM unnest($1::uuid[]) WITH ORDINALITY AS f(fee, position)",
+        &fees,
+        admin.org_id,
+        admin.project_id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let stamp = async || {
+        let row = sqlx::query!(
+            r#"SELECT edit_revision, updated_at AS "updated_at: DateTime<Utc>"
+                 FROM invoices WHERE id = $1"#,
+            id
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        (row.edit_revision, row.updated_at)
+    };
+    let untouched = updated_at(&pool, other).await;
+    let (created_revision, created) = stamp().await;
+
+    sqlx::query!(
+        "INSERT INTO invoice_line_items (id, invoice_id, fee_occurrence_id, description, amount_cents)
+         SELECT gen_random_uuid(), $2, fee, 'Extra fee', 100 FROM unnest($1::uuid[]) AS f(fee)",
+        &fees,
+        id,
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (inserted_revision, inserted) = stamp().await;
+    assert_eq!(inserted_revision, created_revision + 1, "three lines added");
+    assert!(inserted > created);
+
+    sqlx::query!(
+        "UPDATE invoice_line_items SET description = description WHERE invoice_id = $1",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        stamp().await,
+        (inserted_revision, inserted),
+        "four lines rewritten as they were"
+    );
+
+    sqlx::query!(
+        "UPDATE invoice_line_items SET description = 'Fee, September' WHERE invoice_id = $1",
+        id
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (edited_revision, edited) = stamp().await;
+    assert_eq!(edited_revision, inserted_revision + 1, "four lines edited");
+    assert!(edited > inserted);
+
+    sqlx::query!(
+        "DELETE FROM invoice_line_items WHERE fee_occurrence_id = ANY($1)",
+        &fees
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let (deleted_revision, deleted) = stamp().await;
+    assert_eq!(deleted_revision, edited_revision + 1, "three lines removed");
+    assert!(deleted > edited);
+    assert_eq!(
+        updated_at(&pool, other).await,
+        untouched,
+        "an invoice whose lines were not written"
+    );
+}
+
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
 async fn get_reads_the_detail_with_its_update_time(pool: PgPool) {
     let admin = seed(&pool, BuiltInProfile::Administrator).await;
