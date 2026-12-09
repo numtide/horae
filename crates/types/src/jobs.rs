@@ -10,6 +10,8 @@ pub enum RetryAvailability {
     UnavailableState,
     PreviousAccount,
     MissingUpload,
+    /// Imports wait while the Harvest mirror is on or paused.
+    Mirrored,
     #[default]
     #[serde(other)]
     Unknown,
@@ -31,6 +33,8 @@ pub enum CommitAvailability {
     NewerImport,
     PreviousAccount,
     MissingUpload,
+    /// Imports wait while the Harvest mirror is on or paused.
+    Mirrored,
     #[default]
     #[serde(other)]
     Unknown,
@@ -64,6 +68,10 @@ pub struct JobStatus {
     /// the administrator can act on. `None` for any other failure.
     #[serde(default)]
     pub error_kind: Option<JobErrorKind>,
+    /// Harvest refused the run, and someone reconnected, or Harvest accepted
+    /// the connection, since: there is nothing left to reconnect for.
+    #[serde(default)]
+    pub refusal_over: bool,
     /// An API run's scope; an incremental commit is a "Sync changes".
     #[serde(default)]
     pub sync: Option<SyncScope>,

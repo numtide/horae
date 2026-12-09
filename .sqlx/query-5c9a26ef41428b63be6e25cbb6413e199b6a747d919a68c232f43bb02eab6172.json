@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM horae_jobs\n                          WHERE org_id = $1 AND kind = $2 AND status IN ('queued', 'running')) AS \"checking!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "checking!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "5c9a26ef41428b63be6e25cbb6413e199b6a747d919a68c232f43bb02eab6172"
+}

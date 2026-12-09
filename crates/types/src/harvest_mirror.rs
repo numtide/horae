@@ -274,6 +274,10 @@ pub struct MirrorDifference {
 pub struct MirrorStatus {
     pub state: MirrorState,
     pub pause_reason: Option<PauseReason>,
+    /// Harvest refused the connection and nobody has reconnected since, so
+    /// the mirror cannot resume yet.
+    #[serde(default)]
+    pub reconnect_required: bool,
     pub interval_secs: i32,
     pub authority: Option<MirrorAuthority>,
     pub enabled_at: Option<DateTime<Utc>>,

@@ -1,16 +1,14 @@
 use dioxus::prelude::*;
-use horae_core::importers::harvest::types::{
-    EntityType, ImportMode, ImportReport, SourceKind, SyncScope,
-};
+use horae_core::importers::harvest::types::{ImportMode, ImportReport, SourceKind, SyncScope};
 use uuid::Uuid;
 
-use super::{entity_label, go_to_harvest, presentation};
+use super::{go_to_harvest, presentation};
 use crate::models::{CommitAvailability, JobErrorKind, JobStatus, RetryAvailability};
 use crate::route::Route;
 use crate::server_fns;
 
 /// A run's state and the one thing to do next: its progress while it runs,
-/// and how it ended. The Harvest page and the run page show the same panel.
+/// and how it ended.
 ///
 /// `on_change` gets the id of a run an action started, or `None` when the
 /// action changed this run.
@@ -21,10 +19,10 @@ pub(super) fn RunPanel(
     /// and for starting a new preview.
     account: Option<String>,
     generation: Option<i64>,
+    /// Whether to offer starting another run: the server refuses one while the
+    /// mirror is on or paused.
+    can_start: bool,
     on_change: EventHandler<Option<Uuid>>,
-    /// The Harvest page adds a per-entity count and a link to the run.
-    #[props(default)]
-    summary: bool,
 ) -> Element {
     let tr = crate::i18n::use_tr();
     let mut busy = use_signal(|| false);
@@ -111,8 +109,10 @@ pub(super) fn RunPanel(
         "Finish the import"
     };
     let can_retry = job.retry_availability == RetryAvailability::Available;
+    // What there still is to do about the error, unlike what it was.
+    let unsolved = job.error_kind.filter(|_| !job.refusal_over);
     let access_error = matches!(
-        job.error_kind,
+        unsolved,
         Some(
             JobErrorKind::ReconnectRequired
                 | JobErrorKind::Forbidden
@@ -121,18 +121,13 @@ pub(super) fn RunPanel(
         )
     );
     let forbidden = matches!(
-        job.error_kind,
+        unsolved,
         Some(
             JobErrorKind::Forbidden
                 | JobErrorKind::CollectionForbidden(_)
                 | JobErrorKind::InvoicesForbidden
         )
     );
-    let run_link = rsx! {
-        if summary {
-            Link { to: Route::HarvestRun { id }, class: "btn btn-ghost", "data-testid": "open-run", "Open the run" }
-        }
-    };
 
     rsx! {
         section { class: "himp-panel flex flex-col gap-4", "data-testid": "run-panel", aria_busy: busy(),
@@ -168,7 +163,6 @@ pub(super) fn RunPanel(
                             }
                         }
                     }
-                    {run_link}
                 }
             } else {
                 match job.status.as_str() {
@@ -180,9 +174,6 @@ pub(super) fn RunPanel(
                                 if api { "Importing reads Harvest again, so anything changed since this preview comes across too." }
                                 else { "Importing reads the same file again." }
                             }
-                        }
-                        if summary && let Some(report) = &report {
-                            Counts { report: report.clone() }
                         }
                         div { class: "flex gap-3 flex-wrap items-center",
                             match (job.committed_as, job.commit_availability) {
@@ -198,19 +189,16 @@ pub(super) fn RunPanel(
                                     }
                                 },
                                 (None, availability) => rsx! {
-                                    p { class: "text-sm text-faint", "data-testid": "commit-unavailable", "{presentation::commit_reason(availability)}" }
+                                    p { class: "text-sm text-faint", "data-testid": "commit-unavailable", "{presentation::commit_reason(tr, availability)}" }
                                 },
                             }
-                            if api {
+                            if can_start && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "new-preview".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::DryRun, SyncScope::Full)),
                                     "Preview again"
                                 }
-                            } else {
+                            } else if can_start {
                                 Link { to: Route::HarvestCsv {}, class: "btn btn-secondary", "Choose another file" }
-                            }
-                            if summary {
-                                Link { to: Route::HarvestRun { id }, class: "btn btn-ghost", "data-testid": "open-run", "Review the preview" }
                             }
                         }
                     },
@@ -246,13 +234,12 @@ pub(super) fn RunPanel(
                             if report.as_ref().is_some_and(|report| report.summary.people.created > 0) {
                                 Link { to: Route::People {}, class: "btn btn-secondary", "Review new people" }
                             }
-                            if api {
+                            if can_start && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "resync".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::Commit, SyncScope::Incremental)),
                                     "Sync changes"
                                 }
                             }
-                            {run_link}
                         }
                     },
                     "cancelled" => rsx! {
@@ -267,15 +254,14 @@ pub(super) fn RunPanel(
                                 }
                                 if !preview { span { class: "text-sm text-secondary", "Records already written aren't duplicated." } }
                             } else {
-                                p { class: "text-sm text-faint", "{presentation::retry_reason(job.retry_availability)}" }
+                                p { class: "text-sm text-faint", "{presentation::retry_reason(tr, job.retry_availability)}" }
                             }
-                            if preview && api {
+                            if can_start && preview && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "new-preview".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::DryRun, SyncScope::Full)),
                                     "Start a new preview"
                                 }
                             }
-                            {run_link}
                         }
                     },
                     _ => rsx! {
@@ -309,7 +295,7 @@ pub(super) fn RunPanel(
                             }
                         }
                         div { class: "flex gap-3 flex-wrap items-center",
-                            match job.error_kind {
+                            match unsolved {
                                 Some(JobErrorKind::ReconnectRequired) => rsx! {
                                     button { r#type: "button", class: "btn btn-primary", "data-testid": "reconnect".to_owned(),
                                         disabled: busy(), onclick: move |_| act(Action::Reconnect), "Reconnect Harvest"
@@ -326,9 +312,7 @@ pub(super) fn RunPanel(
                                 },
                                 _ => rsx! {},
                             }
-                            // After an access error, reconnecting comes first; continuing
-                            // is still offered, since a reconnect to the same account
-                            // leaves this run as it was.
+                            // After an access error, reconnecting comes first.
                             if can_retry {
                                 button { r#type: "button",
                                     class: if access_error { "btn btn-secondary" } else { "btn btn-primary" },
@@ -338,21 +322,20 @@ pub(super) fn RunPanel(
                                 if entries > 0 && !access_error {
                                     span { class: "text-sm text-secondary", "Picks up from {presentation::count(entries)} time entries." }
                                 }
-                                if job.error_kind == Some(JobErrorKind::ReconnectRequired) {
+                                if unsolved == Some(JobErrorKind::ReconnectRequired) {
                                     span { class: "text-sm text-secondary",
                                         "Reconnect first, then continue; it picks up where it stopped."
                                     }
                                 }
                             } else {
-                                p { class: "text-sm text-faint", "{presentation::retry_reason(job.retry_availability)}" }
+                                p { class: "text-sm text-faint", "{presentation::retry_reason(tr, job.retry_availability)}" }
                             }
-                            if preview && api {
+                            if can_start && preview && api {
                                 button { r#type: "button", class: "btn btn-secondary", "data-testid": "new-preview".to_owned(),
                                     disabled: busy(), onclick: move |_| act(Action::Start(ImportMode::DryRun, SyncScope::Full)),
                                     "Start a new preview"
                                 }
                             }
-                            {run_link}
                         }
                     },
                 }
@@ -402,33 +385,6 @@ fn RunProgress(job: JobStatus, report: Option<ImportReport>) -> Element {
                     progress { class: "himp-bar", aria_label: "{label}", max: "{total}", value: "{done.min(total)}" }
                 },
                 _ => rsx! { progress { class: "himp-bar", aria_label: "{label}" } },
-            }
-        }
-    }
-}
-
-/// Per-entity totals of a finished preview: what it would write, and what
-/// it would skip.
-#[component]
-fn Counts(report: ImportReport) -> Element {
-    rsx! {
-        div { class: "himp-counts",
-            for entity in EntityType::ALL {
-                {
-                    let counts = report.summary.counts(entity);
-                    let value = counts.created + counts.updated;
-                    rsx! {
-                        div { key: "{entity.as_str()}",
-                            span { class: "text-sm text-secondary", "{entity_label(entity)}" }
-                            span { class: "text-mono text-lg", "{presentation::count(value)}" }
-                            span { class: "text-xs text-secondary",
-                                "{presentation::count(counts.created)} new"
-                                if counts.updated > 0 { " · {presentation::count(counts.updated)} updated" }
-                                if counts.errored > 0 { " · {presentation::count(counts.errored)} skipped" }
-                            }
-                        }
-                    }
-                }
             }
         }
     }

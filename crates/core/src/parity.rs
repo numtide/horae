@@ -54,6 +54,9 @@ pub enum Rule {
     /// A replay refused under Horae's approval or billing coverage, which
     /// Harvest does not have.
     ApprovalLock,
+    /// A person's email: Horae keeps its own, the one they sign in with, once
+    /// the account exists.
+    SignInEmail,
 }
 
 impl Layer {
@@ -90,6 +93,7 @@ impl Rule {
             Self::Stale => "stale",
             Self::CreatedInHorae => "created_in_horae",
             Self::ApprovalLock => "approval_lock",
+            Self::SignInEmail => "sign_in_email",
         }
     }
 
@@ -131,6 +135,128 @@ pub fn diff_fields<'a>(
         .collect()
 }
 
+/// How far apart the two sides of a finding are: minutes, and hundredths of
+/// `currency`. Never negative; a missing or extra record counts whole.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Impact {
+    pub minutes: i64,
+    pub cents: i64,
+    pub currency: String,
+}
+
+/// Fields holding decimal hours.
+const HOURS_FIELDS: [&str; 2] = ["hours", "billable_hours"];
+/// Fields holding whole minutes.
+const MINUTES_FIELDS: [&str; 2] = ["minutes", "uninvoiced_minutes"];
+/// Fields holding an amount of the finding itself, as against a rate.
+const AMOUNT_FIELDS: [&str; 9] = [
+    "fee",
+    "billable_amount",
+    "uninvoiced_amount",
+    "fee_balance",
+    "total",
+    "due_amount",
+    "subtotal",
+    "discount",
+    "taxes",
+];
+
+/// What a field's values are, for showing them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FieldKind {
+    /// Decimal hours.
+    Hours,
+    /// Whole minutes.
+    Minutes,
+    /// A decimal amount or rate.
+    Money,
+    Text,
+}
+
+pub fn field_kind(field: &str) -> FieldKind {
+    if HOURS_FIELDS.contains(&field) {
+        FieldKind::Hours
+    } else if MINUTES_FIELDS.contains(&field) {
+        FieldKind::Minutes
+    } else if AMOUNT_FIELDS.contains(&field)
+        || matches!(
+            field,
+            "rate" | "default_rate" | "default_hourly_rate" | "cost_rate"
+        )
+    {
+        FieldKind::Money
+    } else {
+        FieldKind::Text
+    }
+}
+
+/// Decimal hours, negative ones included, as whole minutes, half up.
+pub fn decimal_hours_to_minutes(text: &str) -> Option<i64> {
+    i64::try_from(div_half_up(scaled_hours(text)? * 60, SCALE)).ok()
+}
+
+/// The impact the differing fields show by themselves: the widest gap in
+/// hours and the widest in an amount. A value one side lacks counts as zero.
+pub fn field_impact(fields: &[FieldDiff], currency: &str) -> Impact {
+    let gap = |harvest: Option<i64>, horae: Option<i64>| {
+        harvest
+            .unwrap_or_default()
+            .saturating_sub(horae.unwrap_or_default())
+            .saturating_abs()
+    };
+    let mut impact = Impact {
+        currency: currency.to_owned(),
+        ..Impact::default()
+    };
+    for FieldDiff {
+        field,
+        harvest,
+        horae,
+    } in fields
+    {
+        match field_kind(field) {
+            FieldKind::Hours => {
+                let gap = gap(
+                    decimal_hours_to_minutes(harvest),
+                    decimal_hours_to_minutes(horae),
+                );
+                impact.minutes = impact.minutes.max(gap);
+            }
+            FieldKind::Minutes => {
+                let gap = gap(harvest.parse().ok(), horae.parse().ok());
+                impact.minutes = impact.minutes.max(gap);
+            }
+            FieldKind::Money if AMOUNT_FIELDS.contains(&field.as_str()) => {
+                let cents = |text: &str| crate::money::parse_cents(text).ok();
+                impact.cents = impact.cents.max(gap(cents(harvest), cents(horae)));
+            }
+            FieldKind::Money | FieldKind::Text => {}
+        }
+    }
+    impact
+}
+
+/// The field that names a difference, so that findings differing in several
+/// fields fall in one group: the one that moves hours or money most
+/// directly, or the first.
+pub fn lead_field(fields: &[FieldDiff]) -> Option<&str> {
+    const FIRST: [&str; 9] = [
+        "fixed_fee",
+        "fee",
+        "minutes",
+        "rate",
+        "rate_mode",
+        "billable",
+        "total",
+        "due_amount",
+        "member",
+    ];
+    FIRST
+        .into_iter()
+        .find(|name| fields.iter().any(|field| field.field == *name))
+        .or_else(|| fields.first().map(|field| field.field.as_str()))
+}
+
 /// What pairing found, before any rule applies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Outcome {
@@ -160,6 +286,8 @@ pub struct Facts {
     pub stale: bool,
     /// A Horae record without Harvest provenance.
     pub created_in_horae: bool,
+    /// The only differing field is a person's email.
+    pub sign_in_email: bool,
 }
 
 /// The class and rule of a non-equal outcome; `None` for an equal pair. The
@@ -185,6 +313,10 @@ pub fn classify(outcome: &Outcome, facts: Facts) -> Option<(Class, Option<Rule>)
         (
             facts.created_in_horae && class == Class::ExtraInHorae,
             Rule::CreatedInHorae,
+        ),
+        (
+            facts.sign_in_email && class == Class::Different,
+            Rule::SignInEmail,
         ),
         (facts.in_flight, Rule::InFlight),
         (facts.stale, Rule::Stale),

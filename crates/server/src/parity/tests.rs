@@ -1304,6 +1304,69 @@ async fn an_archived_clients_uninvoiced_time_is_compared_whole(pool: PgPool) {
     assert!(uninvoiced.is_empty(), "{uninvoiced:#?}");
 }
 
+/// Gives Harvest's person 4 another email and name in Horae.
+async fn set_person(harness: &Harness, email: &str, name: &str) {
+    sqlx::query!(
+        "UPDATE users SET email = $2, name = $3
+          WHERE id = (SELECT horae_id FROM harvest_import_map
+                       WHERE org_id = $1 AND harvest_entity_type = 'person'
+                         AND harvest_import_id = 4)",
+        harness.org,
+        email,
+        name,
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+}
+
+/// A person's email is Horae's once the account exists (D-028): a different
+/// one is known, run after run, and their other fields are compared as ever.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_different_sign_in_email_is_known(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    let before = &summary.counts["records"];
+    assert!(!before.known.contains_key("sign_in_email"));
+    assert!(!findings.iter().any(|f| f.harvest_id == Some(4)));
+
+    // Case is not a difference.
+    set_person(&harness, "Known@Example.com", "Sync User").await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    assert!(
+        !summary.counts["records"]
+            .known
+            .contains_key("sign_in_email")
+    );
+    assert!(!findings.iter().any(|f| f.harvest_id == Some(4)));
+
+    // Twice: a second sighting would confirm a difference.
+    set_person(&harness, "sign-in@example.com", "Sync User").await;
+    for _ in 0..2 {
+        let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+        let email = find(&findings, "person", |f| f.harvest_id == Some(4));
+        assert_eq!(class(email), ("known", Some("sign_in_email")));
+        assert_eq!(
+            field(email, "email"),
+            ("known@example.com", "sign-in@example.com")
+        );
+        let counts = &summary.counts["records"];
+        assert_eq!(counts.known.get("sign_in_email"), Some(&1));
+        assert_eq!(counts.different, 0);
+        assert_eq!((summary.pending, summary.unexplained), (0, 0));
+    }
+
+    // The name differs too: that alone is a difference.
+    set_person(&harness, "sign-in@example.com", "Another Name").await;
+    let (summary, findings) = harness.run(ParityMonths::Nightly).await;
+    let name = find(&findings, "person", |f| f.class == "different");
+    assert_eq!(field(name, "name"), ("Sync User", "Another Name"));
+    assert_eq!(name.fields.len(), 1);
+    let counts = &summary.counts["records"];
+    assert_eq!(counts.known.get("sign_in_email"), Some(&1));
+    assert_eq!((counts.different, summary.pending), (1, 1));
+}
+
 /// Project fields the check did not compare before: currency and dates are
 /// carried, so a change is a difference; amount budgets and monthly budgets
 /// are not, so they are counted as `not_imported`.
@@ -1599,7 +1662,7 @@ async fn store_run(pool: &PgPool, org: Uuid) -> Uuid {
         at: Utc::now(),
         import_job_id: Uuid::now_v7(),
     };
-    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot)
+    let run_id = store::start(pool, org, Uuid::now_v7(), snapshot, ParityMonths::Nightly)
         .await
         .unwrap();
     let meta = RunMeta {
@@ -1732,7 +1795,7 @@ async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
         at: Utc::now(),
         import_job_id: Uuid::now_v7(),
     };
-    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot)
+    let failed = store::start(&pool, org, Uuid::now_v7(), snapshot, ParityMonths::Nightly)
         .await
         .unwrap();
     store::fail(&pool, org, failed, "Harvest was down")
@@ -1746,6 +1809,7 @@ async fn a_failed_run_leaves_the_replays_for_the_next(pool: PgPool) {
     assert_eq!(summary.counts["operations"].equal, 1);
 }
 
+mod differences;
 mod planted;
 mod review2;
 mod review3;

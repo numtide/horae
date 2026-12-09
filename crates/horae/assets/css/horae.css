@@ -75,6 +75,7 @@
   --color-danger-line: #4D2523;
   --color-info: #4FB79A;
   --color-info-bg: rgba(79, 183, 154, 0.12);
+  --color-info-fg: #6ECAB0;
 
   /* Foregrounds on filled controls (text/icon color over a solid fill) */
   --color-on-primary: #0d211b;   /* on pine / primary */
@@ -272,6 +273,7 @@
   --color-danger-line: #F0C4C2;
   --color-info: #1F5C4D;
   --color-info-bg: rgba(31, 92, 77, 0.10);
+  --color-info-fg: #1F5C4D;
 
   /* Foregrounds on filled controls */
   --color-on-primary: #FFFFFF;
@@ -1119,6 +1121,25 @@ tbody tr.table-state td { padding: 0; }
 .name-cell-secondary { display: block; margin-top: var(--space-1); font-size: var(--font-size-xs); color: var(--color-text-secondary); }
 /* Keep names readable inside scrolling tables; never widen the page itself. */
 .name-table :is(th, td):first-child { min-width: var(--width-name-column); }
+/* A heading row over a group of rows. */
+tbody tr.table-group:hover { background: none; }
+tbody tr.table-group th {
+  padding-block: var(--space-2-5); font-size: var(--font-size-xs); font-weight: 600;
+  letter-spacing: 0.1em; text-transform: uppercase; color: var(--color-label);
+}
+/* A row that opens: its name is the button, and the rows under it sink. */
+.disclosure {
+  display: inline-flex; align-items: center; gap: var(--space-2); min-height: 24px; padding: 0;
+  border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.disclosure:hover { color: var(--color-primary); }
+.disclosure > svg { flex: none; }
+.disclosure-inset { display: block; padding-left: var(--space-6); }
+tbody tr.table-detail:hover { background: none; }
+tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--color-bg); }
+/* The rows' own header sits in a tbody, whose cells would restyle it. */
+.table-detail thead th { color: var(--color-label); border-bottom: 1px solid var(--color-border); }
+.table-detail thead th.text-right { text-align: right; }
 
 /* A row's actions: the 32px «⋮» trigger of Menu { icon }. */
 .menu-kebab {
@@ -1153,7 +1174,7 @@ tbody tr.table-state td { padding: 0; }
 .badge-success { color: var(--color-success-fg); background: var(--color-success-bg); border-color: var(--color-success-line); }
 .badge-warning { color: var(--color-warning-fg); background: var(--color-warning-bg); border-color: var(--color-warning-line); }
 .badge-danger  { color: var(--color-danger-fg);  background: var(--color-danger-bg);  border-color: var(--color-danger-line); }
-.badge-info    { color: var(--color-primary-light); background: var(--color-primary-bg); border-color: var(--color-primary-border); }
+.badge-info    { color: var(--color-info-fg); background: var(--color-primary-bg); border-color: var(--color-primary-border); }
 .badge-neutral { color: var(--color-text-secondary); background: var(--color-menu); border-color: var(--color-border); }
 /* Compact pill, e.g. the profile tag in the account menu header. */
 .badge-sm { gap: 6px; padding: 3px 9px; }
@@ -1509,7 +1530,7 @@ tbody tr.table-state td { padding: 0; }
 .chip-success { background: var(--color-success-bg); border-color: var(--color-success-line); color: var(--color-success-fg); }
 .chip-warning { background: var(--color-warning-bg); border-color: var(--color-warning-line); color: var(--color-warning-fg); }
 .chip-danger  { background: var(--color-danger-bg);  border-color: var(--color-danger-line);  color: var(--color-danger-fg); }
-.chip-info    { background: var(--color-primary-bg); border-color: var(--color-primary-border); color: var(--color-primary-light); }
+.chip-info    { background: var(--color-primary-bg); border-color: var(--color-primary-border); color: var(--color-info-fg); }
 
 /* Toasts (Toast.dc.html): a black panel at the bottom centre in both themes,
    so its colours are fixed rather than themed. The message wraps instead of
@@ -2188,12 +2209,15 @@ tbody tr.table-state td { padding: 0; }
 .himp-page table :is(th, td) { overflow-wrap: normal; }
 .himp-page .btn { white-space: normal; max-width: 100%; }
 .himp-page .banner { flex-wrap: wrap; }
-/* The mirror's figures: label and value side by side, stacked on a phone. */
-.mirror-facts { margin: 0; display: grid; grid-template-columns: max-content 1fr; gap: var(--space-2) var(--space-4); }
-.mirror-facts dt { color: var(--color-text-secondary); }
-.mirror-facts dd { margin: 0; }
-@media (max-width: 480px) { .mirror-facts { grid-template-columns: 1fr; } }
-.mirror-errors { margin: 0; padding: 0; list-style: none; display: grid; gap: var(--space-2); }
+/* A card's facts: one ruled row each, the label left and the value right. Its notices, if any, come before. */
+.fact-notices:empty { display: none; }
+.fact-rows { margin: 0; }
+.fact-rows > div {
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-4);
+  padding: var(--space-3) var(--space-6); border-top: 1px solid var(--color-border-light);
+}
+.fact-rows dt { color: var(--color-text-secondary); flex: none; }
+.fact-rows dd { margin: 0; text-align: right; min-width: 0; }
 .mirror-notice { margin: 0; }
 .himp-history[aria-pressed="true"] {
   background: var(--color-primary-bg); border-color: var(--color-primary-border);
@@ -2213,17 +2237,6 @@ tbody tr.table-state td { padding: 0; }
 @keyframes himp-spin { to { transform: rotate(360deg); } }
 /* The panel spaces its own lines; paragraph margins would double the gap. */
 .himp-panel p { margin: 0; }
-/* Preview → Import: the current step is mint, a finished one pine. */
-.himp-steps { list-style: none; margin: 0; padding: 0; display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
-.himp-step { display: flex; align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); color: var(--color-text-secondary); }
-.himp-step-dot {
-  width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center;
-  font: 600 var(--font-size-xs) var(--font-family-mono); border: 1px solid var(--color-border-input);
-}
-.himp-step[data-state="current"] { color: var(--color-text); }
-.himp-step[data-state="current"] .himp-step-dot { background: var(--color-primary); border-color: var(--color-primary); color: var(--color-on-primary); }
-.himp-step[data-state="done"] .himp-step-dot { background: var(--color-pine); border-color: var(--color-pine); color: var(--color-on-pine); }
-.himp-step-line { width: 40px; height: 1px; background: var(--color-border-input); }
 /* A native progress bar; without a value the browser shows it indeterminate. */
 .himp-bar {
   display: block; width: 100%; height: var(--size-progress); appearance: none; border: none;
@@ -2233,21 +2246,22 @@ tbody tr.table-state td { padding: 0; }
 .himp-bar::-webkit-progress-value { background: var(--color-primary); border-radius: var(--radius-full); }
 .himp-bar::-moz-progress-bar { background: var(--color-primary); border-radius: var(--radius-full); }
 .himp-bar:indeterminate {
-  background: linear-gradient(90deg, transparent 0 35%, var(--color-primary) 35% 65%, transparent 65%) var(--color-bg-tertiary);
+  background: linear-gradient(90deg, transparent 35%, var(--color-primary) 50%, transparent 65%) var(--color-bg-tertiary);
   background-size: 200% 100%; animation: himp-slide 1.4s linear infinite;
 }
 .himp-bar:indeterminate::-webkit-progress-bar { background: transparent; }
 .himp-bar:indeterminate::-moz-progress-bar { background: transparent; }
 @keyframes himp-slide { from { background-position: 100% 0; } to { background-position: -100% 0; } }
 @media (prefers-reduced-motion: reduce) { .himp-bar:indeterminate { animation: none; } }
+/* Parity: figures as wide as they need, and a bar of what is wrong. */
+.parity-metrics { display: flex; flex-wrap: wrap; gap: var(--space-4); }
+.parity-metrics > .metric-card { flex: 1 1 auto; }
+.parity-off { color: var(--color-danger-fg); }
+.parity-bar::-webkit-progress-value { background: var(--color-danger); }
+.parity-bar::-moz-progress-bar { background: var(--color-danger); }
 /* Import writes to Horae: pine, so it can't be mistaken for an amber preview. */
 .badge-pine { color: var(--color-on-pine); background: var(--color-pine); border-color: var(--color-pine-hover); }
 .badge-pine::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--color-pine-fg); }
-.himp-counts {
-  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 1px;
-  background: var(--color-border); border: 1px solid var(--color-border); border-radius: var(--radius-xl); overflow: hidden;
-}
-.himp-counts > div { background: var(--color-bg-secondary); padding: var(--space-4); display: flex; flex-direction: column; gap: var(--space-1); }
 .himp-group + .himp-group { border-top: 1px solid var(--color-border); }
 .himp-group > summary { display: flex; gap: var(--space-4); align-items: flex-start; padding: var(--space-4) var(--space-5); cursor: pointer; list-style: none; }
 .himp-group > summary::-webkit-details-marker { display: none; }

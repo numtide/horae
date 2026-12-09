@@ -115,10 +115,14 @@ pub(crate) async fn pause_in(
     actor: Option<Uuid>,
 ) -> anyhow::Result<bool> {
     let paused = sqlx::query!(
-        "UPDATE harvest_mirrors SET state = 'paused', pause_reason = $2, updated_at = now()
-          WHERE org_id = $1 AND state = 'on'",
+        "UPDATE harvest_mirrors m SET state = 'paused', pause_reason = $2, updated_at = now(),
+                refused_revision = CASE WHEN $3 THEN COALESCE(
+                    (SELECT g.connection_revision FROM harvest_connection_generations g
+                      WHERE g.org_id = m.org_id), 0) END
+          WHERE m.org_id = $1 AND m.state = 'on'",
         org_id,
         reason_text(reason),
+        reason == PauseReason::ConnectionRefused,
     )
     .execute(&mut *conn)
     .await?
@@ -293,9 +297,9 @@ async fn in_session(
     );
     let (http, facts) = tokio::task::spawn_blocking(move || {
         let mut http = http;
-        let facts = http.access_roles(&access, &account).and_then(|roles| {
+        let facts = http.me(&access, &account).and_then(|me| {
             let company = http.company(&access, &account, || false)?;
-            Ok((super::limited(&roles), !company.invoice_feature))
+            Ok((super::limited(&me.access_roles), !company.invoice_feature))
         });
         (http, facts)
     })

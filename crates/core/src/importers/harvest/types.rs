@@ -337,9 +337,70 @@ pub struct ConnectionStatus {
     pub has_provenance: bool,
     #[serde(default)]
     pub active_imports: i64,
+    /// Who the connection acts as, once Harvest has said.
+    #[serde(default)]
+    pub identity: Option<HarvestIdentity>,
+}
+
+/// The Harvest user a connection acts as, as Harvest last said.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HarvestIdentity {
+    pub user: String,
+    /// `None` when Harvest named no role Horae knows.
+    pub role: Option<HarvestRole>,
+    pub company: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HarvestRole {
+    Administrator,
+    Manager,
+    Member,
+}
+
+impl HarvestRole {
+    const ALL: [Self; 3] = [Self::Administrator, Self::Manager, Self::Member];
+
+    /// Harvest's own name for it, also the stored one.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Administrator => "administrator",
+            Self::Manager => "manager",
+            Self::Member => "member",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|role| role.as_str() == name)
+    }
+
+    /// The widest of a Harvest user's `access_roles`, which also list finer
+    /// manager permissions.
+    pub fn of(access_roles: &[String]) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|role| access_roles.iter().any(|name| name == role.as_str()))
+    }
+}
+
+/// What Harvest answered when asked whether it still accepts a connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ConnectionCheck {
+    Accepted,
+    Refused,
 }
 
 impl ConnectionStatus {
+    /// Whether the connection is known to act as someone who sees only part of
+    /// the account.
+    pub fn limited_access(&self) -> bool {
+        self.identity
+            .as_ref()
+            .and_then(|identity| identity.role)
+            .is_some_and(|role| role != HarvestRole::Administrator)
+    }
+
     /// A snapshot for presentation; the server rechecks it at confirmation.
     pub fn change_account_blocker(&self) -> Option<&'static str> {
         if self.account_id.is_none() {
@@ -369,7 +430,7 @@ impl ConnectionStatus {
 
 #[cfg(test)]
 mod account_switch_tests {
-    use super::ConnectionStatus;
+    use super::{ConnectionStatus, HarvestIdentity, HarvestRole};
 
     #[test]
     fn account_switch_requires_binding_and_no_imports_or_active_work() {
@@ -391,6 +452,37 @@ mod account_switch_tests {
         status.connected = true;
         status.token_expired = true;
         assert!(status.change_account_blocker().is_none());
+    }
+
+    #[test]
+    fn a_users_widest_role_decides_whether_access_is_limited() {
+        for (roles, role, limited) in [
+            (
+                &["member", "administrator"][..],
+                Some(HarvestRole::Administrator),
+                false,
+            ),
+            (
+                &["invoices_manager", "manager"],
+                Some(HarvestRole::Manager),
+                true,
+            ),
+            (&["member"], Some(HarvestRole::Member), true),
+            (&["something_new"], None, false),
+        ] {
+            let roles: Vec<String> = roles.iter().map(|&role| role.to_owned()).collect();
+            assert_eq!(HarvestRole::of(&roles), role);
+            let status = ConnectionStatus {
+                identity: Some(HarvestIdentity {
+                    user: "Ana".into(),
+                    role,
+                    company: None,
+                }),
+                ..ConnectionStatus::default()
+            };
+            assert_eq!(status.limited_access(), limited, "{roles:?}");
+        }
+        assert!(!ConnectionStatus::default().limited_access());
     }
 
     #[test]

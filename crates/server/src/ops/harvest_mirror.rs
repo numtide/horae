@@ -105,7 +105,7 @@ pub async fn enable(
         "INSERT INTO harvest_mirrors (id, org_id, state, interval_secs, authority_id, enabled_at)
          VALUES ($1, $2, 'on', $3, $4, now())
          ON CONFLICT (org_id) DO UPDATE
-            SET state = 'on', pause_reason = NULL, interval_secs = EXCLUDED.interval_secs,
+            SET state = 'on', pause_reason = NULL, refused_revision = NULL, interval_secs = EXCLUDED.interval_secs,
                 authority_id = EXCLUDED.authority_id, enabled_at = now(), updated_at = now()",
         Uuid::now_v7(),
         org_id,
@@ -147,29 +147,22 @@ pub async fn pause(tx: &mut Tx, actor: &Actor) -> Result<Done<MirrorStatus>, OpE
 }
 
 /// Turns a paused mirror back on under the actor's authority, and queues a
-/// pass. A mirror Harvest refused stays paused until the connection is
-/// renewed.
+/// pass. A mirror Harvest refused stays paused until someone connects again.
 pub async fn resume(tx: &mut Tx, actor: &Actor) -> Result<Done<MirrorStatus>, OpError> {
     actor.require_administrator()?;
     let org_id = actor.org_id();
-    let Some((MirrorState::Paused, reason)) = locked_state(tx, org_id).await? else {
+    if !matches!(
+        locked_state(tx, org_id).await?,
+        Some((MirrorState::Paused, _))
+    ) {
         return Err(OpError::conflict(NOT_PAUSED));
-    };
-    if reason.as_deref() == Some(mirror::reason_text(PauseReason::ConnectionRefused)) {
-        let renewed = sqlx::query_scalar!(
-            r#"SELECT EXISTS(SELECT 1 FROM harvest_credentials c JOIN harvest_mirrors m USING (org_id)
-                WHERE c.org_id = $1 AND c.updated_at > m.updated_at) AS "renewed!""#,
-            org_id
-        )
-        .fetch_one(&mut **tx)
-        .await?;
-        if !renewed {
-            return Err(OpError::conflict(RECONNECT));
-        }
+    }
+    if reconnect_required(tx, org_id).await? {
+        return Err(OpError::conflict(RECONNECT));
     }
     sqlx::query!(
-        "UPDATE harvest_mirrors SET state = 'on', pause_reason = NULL, authority_id = $2,
-                updated_at = now()
+        "UPDATE harvest_mirrors SET state = 'on', pause_reason = NULL, refused_revision = NULL,
+                authority_id = $2, updated_at = now()
           WHERE org_id = $1",
         org_id,
         actor.id(),
@@ -255,13 +248,31 @@ pub async fn status(tx: &mut Tx, actor: &Actor) -> Result<MirrorStatus, OpError>
     read(tx, actor.org_id()).await
 }
 
+/// Whether Harvest refused the mirror's connection and nobody has connected
+/// since. Renewing the token is not connecting: Harvest may refuse it again.
+async fn reconnect_required(tx: &mut Tx, org_id: Uuid) -> sqlx::Result<bool> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS(
+               SELECT 1 FROM harvest_mirrors m
+                WHERE m.org_id = $1 AND m.pause_reason = 'connection_refused'
+                  AND NOT EXISTS(
+                      SELECT 1 FROM harvest_credentials c
+                        JOIN harvest_connection_generations g USING (org_id)
+                       WHERE c.org_id = m.org_id
+                         AND g.connection_revision > COALESCE(m.refused_revision, -1))
+           ) AS "required!""#,
+        org_id
+    )
+    .fetch_one(&mut **tx)
+    .await
+}
+
 async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
     let row = sqlx::query!(
         r#"SELECT m.state, m.pause_reason, m.interval_secs, m.authority_id, u.name AS authority_name,
                   m.enabled_at AS "enabled_at: DateTime<Utc>",
                   m.last_success_at AS "last_success_at: DateTime<Utc>", m.last_pass_job_id,
-                  c.synced_watermark AS "watermarks?", c.harvest_account_id AS "account?",
-                  s.next_due_at AS "next_pass_at?: DateTime<Utc>"
+                  c.synced_watermark AS "watermarks?", c.harvest_account_id AS "account?",                  s.next_due_at AS "next_pass_at?: DateTime<Utc>"
              FROM harvest_mirrors m
              JOIN users u ON u.id = m.authority_id
              LEFT JOIN harvest_credentials c ON c.org_id = m.org_id
@@ -277,6 +288,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         return Ok(MirrorStatus {
             state: MirrorState::Off,
             pause_reason: None,
+            reconnect_required: false,
             interval_secs: 300,
             authority: None,
             enabled_at: None,
@@ -409,6 +421,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             "authority_lost" => PauseReason::AuthorityLost,
             _ => PauseReason::ConnectionRefused,
         }),
+        reconnect_required: reconnect_required(tx, org_id).await?,
         interval_secs: row.interval_secs,
         authority: Some(MirrorAuthority {
             id: row.authority_id,

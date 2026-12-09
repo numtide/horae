@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_findings SET currency = 'EUR' WHERE run_id = $1 AND cause = 'fixed_fee'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a1ea6ba53553a1942c73653501b882afd6fa8cf3415967592e04141d5a730d1d"
+}

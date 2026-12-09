@@ -67,7 +67,8 @@ const user = email => ({ id: '019956ed-0000-7000-8000-0000000000a0', email, name
     }
     if (pathname === '/api/import/harvest/history') return reply([run(commitId, 'Commit', 'queued'), run(previewId, 'DryRun')]);
     if (pathname === '/api/import/harvest/parity/overview') {
-      return reply({ schedule: null, runs: [], days_since_unexplained: null, ready: false });
+      return reply({ schedule: null, runs: [], days_since_unexplained: null, ready: false,
+        checking: false, mirror_ready: false });
     }
     if (pathname === '/api/import/harvest/status') {
       statusReads++;
@@ -193,7 +194,7 @@ const user = email => ({ id: '019956ed-0000-7000-8000-0000000000a0', email, name
       const row = page.locator('tr.row-link', { has: page.getByTestId(`run-${previewId}`) });
       await expect(row).toBeVisible();
       await expect(row.getByRole('link')).toHaveCount(1);
-      await expect(row.locator('.badge-info')).toHaveText('Ready to import');
+      await expect(row.locator('.badge-warning')).toHaveText('Ready to import');
       await expect(page.locator('#load-more-runs')).toHaveCount(0);
       const box = await row.locator('td').last().boundingBox();
       await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);

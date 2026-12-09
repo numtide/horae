@@ -97,6 +97,7 @@ fn classes_follow_the_contracts_order() {
         in_flight: true,
         stale: true,
         created_in_horae: true,
+        sign_in_email: true,
     };
     assert_eq!(
         classify(&different, all),
@@ -139,6 +140,21 @@ fn classes_follow_the_contracts_order() {
             }
         ),
         Some((Class::Known, Some(Rule::Stale)))
+    );
+    // The sign-in email explains a difference, even one in flight, and never
+    // a person Horae lacks.
+    let email = Facts {
+        sign_in_email: true,
+        in_flight: true,
+        ..Facts::default()
+    };
+    assert_eq!(
+        classify(&different, email),
+        Some((Class::Known, Some(Rule::SignInEmail)))
+    );
+    assert_eq!(
+        classify(&Outcome::MissingInHorae, email),
+        Some((Class::Known, Some(Rule::InFlight)))
     );
     // Created in Horae explains only a Horae record Harvest never had.
     let created = Facts {
@@ -417,4 +433,48 @@ fn an_operation_pattern_ignores_values_but_not_what_differs() {
     }
     .fingerprint();
     assert_ne!(pattern(None, &billable), treated);
+}
+
+#[test]
+fn an_impact_is_the_widest_gap_in_hours_and_in_money() {
+    let fields = [
+        FieldDiff::new("hours", "186.50", "184.25"),
+        FieldDiff::new("billable_hours", "180.00", "179.00"),
+        FieldDiff::new("billable_amount", "17717.50", "17503.75"),
+    ];
+    assert_eq!(
+        field_impact(&fields, "EUR"),
+        Impact {
+            minutes: 135,
+            cents: 21_375,
+            currency: "EUR".into()
+        }
+    );
+    // A value one side lacks is zero, the sign does not matter, and a rate
+    // is not an amount.
+    let fields = [
+        FieldDiff::new("minutes", "45", "60"),
+        FieldDiff::new("fee", "", "12000.00"),
+        FieldDiff::new("rate", "95.00", "85.00"),
+        FieldDiff::new("notes", "99", "1"),
+    ];
+    let impact = field_impact(&fields, "EUR");
+    assert_eq!((impact.minutes, impact.cents), (15, 1_200_000));
+    let negative = [FieldDiff::new("hours", "-1.50", "0.00")];
+    assert_eq!(field_impact(&negative, "").minutes, 90);
+}
+
+#[test]
+fn a_difference_is_named_by_the_field_that_moves_hours_or_money() {
+    let named = |names: &[&str]| {
+        let fields: Vec<_> = names
+            .iter()
+            .map(|name| FieldDiff::new(name, "a", "b"))
+            .collect();
+        lead_field(&fields).map(str::to_owned)
+    };
+    assert_eq!(named(&["notes", "minutes"]).as_deref(), Some("minutes"));
+    assert_eq!(named(&["fee", "fixed_fee"]).as_deref(), Some("fixed_fee"));
+    assert_eq!(named(&["notes", "task"]).as_deref(), Some("notes"));
+    assert_eq!(named(&[]), None);
 }

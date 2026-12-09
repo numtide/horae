@@ -8,7 +8,8 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::NaiveDate;
 use horae_core::importers::harvest::types::EntityType;
-use horae_core::parity::{Facts, FieldDiff, Layer, Outcome, diff_fields};
+use horae_core::invoice::line_amount_cents;
+use horae_core::parity::{Facts, FieldDiff, Impact, Layer, Outcome, diff_fields};
 use uuid::Uuid;
 
 use super::harvest::Records;
@@ -17,6 +18,7 @@ use horae_harvest::v2::ApiTimeEntry;
 
 use crate::importers::harvest::billing::{self, ProjectBilling, RateWrite};
 use crate::importers::harvest::zones;
+use crate::models::harvest_parity::ParitySubject;
 use crate::ops::Tx;
 
 /// Text for an optional value; absent is empty.
@@ -91,11 +93,11 @@ fn unpaired(
 fn extras(
     out: &mut Comparison,
     entity: &'static str,
-    horae: impl IntoIterator<Item = Uuid>,
+    horae: impl IntoIterator<Item = (Uuid, Impact)>,
     paired: &HashSet<Uuid>,
     provenance: &Provenance,
 ) {
-    for id in horae {
+    for (id, impact) in horae {
         if paired.contains(&id) {
             continue;
         }
@@ -108,6 +110,7 @@ fn extras(
                 Ids {
                     harvest_id: provenance.harvest(id),
                     horae_id: Some(id),
+                    impact,
                     ..Ids::default()
                 },
                 Outcome::ExtraInHorae,
@@ -115,6 +118,19 @@ fn extras(
             );
         }
     }
+}
+
+/// Records worth no hours or money by themselves.
+fn worthless(ids: impl IntoIterator<Item = Uuid>) -> impl Iterator<Item = (Uuid, Impact)> {
+    ids.into_iter().map(|id| (id, Impact::default()))
+}
+
+/// The subject of a record known by its name alone.
+fn named(name: &str) -> Option<ParitySubject> {
+    Some(ParitySubject {
+        name: Some(name.trim().to_owned()),
+        ..ParitySubject::default()
+    })
 }
 
 async fn people(
@@ -148,6 +164,7 @@ async fn people(
             .horae(EntityType::Person, user.id)
             .and_then(|id| horae.get(&id))
         else {
+            ids.subject = named(&user.full_name());
             unpaired(out, "person", ids, Outcome::MissingInHorae, in_flight);
             continue;
         };
@@ -178,11 +195,6 @@ async fn people(
         ];
         let mut fields = vec![
             ("name", user.full_name(), row.name.trim().to_owned()),
-            (
-                "email",
-                trimmed(user.email.as_deref()).to_lowercase(),
-                row.email.trim().to_lowercase(),
-            ),
             ("active", user.is_active.to_string(), row.active.to_string()),
         ];
         let mut not_imported = Vec::new();
@@ -198,7 +210,31 @@ async fn people(
                 let changes_amount = field.field == "default_hourly_rate";
                 (field, changes_amount)
             })
-            .collect();
+            .collect::<Vec<_>>();
+        // Once the account exists its email is Horae's, the one the person
+        // signs in with (D-028): a finding of its own, so that it neither
+        // hides nor joins a difference in the other fields.
+        let email = diff_fields([(
+            "email",
+            trimmed(user.email.as_deref()).to_lowercase(),
+            row.email.trim().to_lowercase(),
+        )]);
+        if !email.is_empty() {
+            out.add(
+                Layer::Records,
+                "person",
+                ids.clone(),
+                Outcome::Different(email),
+                Facts {
+                    sign_in_email: true,
+                    ..Facts::default()
+                },
+            );
+            // Already counted: not an equal pair too.
+            if fields.is_empty() && not_imported.is_empty() {
+                continue;
+            }
+        }
         out.add_record(
             "person",
             ids,
@@ -210,7 +246,8 @@ async fn people(
             },
         );
     }
-    extras(out, "person", horae.into_keys(), &paired, provenance);
+    let horae = worthless(horae.into_keys());
+    extras(out, "person", horae, &paired, provenance);
     Ok(())
 }
 
@@ -240,6 +277,7 @@ async fn clients(
             .horae(EntityType::Client, client.id)
             .and_then(|id| horae.get(&id))
         else {
+            ids.subject = named(&client.name);
             unpaired(out, "client", ids, Outcome::MissingInHorae, in_flight);
             continue;
         };
@@ -278,7 +316,8 @@ async fn clients(
             },
         );
     }
-    extras(out, "client", horae.into_keys(), &paired, provenance);
+    let horae = worthless(horae.into_keys());
+    extras(out, "client", horae, &paired, provenance);
     Ok(())
 }
 
@@ -326,17 +365,31 @@ async fn projects(
             harvest_id: Some(project.id),
             ..Ids::default()
         };
+        // A non-billable project is never fixed fee in Horae.
+        let fixed_fee = billing::project_type(project) == "fixed_fee";
+        let fee = fixed_fee
+            .then(|| project.fee.as_ref().and_then(cents))
+            .flatten();
         let Some(row) = provenance
             .horae(EntityType::Project, project.id)
             .and_then(|id| horae.get(&id))
         else {
+            ids.impact = Impact {
+                minutes: 0,
+                cents: fee.unwrap_or_default().abs(),
+                currency: trimmed(project.currency.as_deref()).to_uppercase(),
+            };
+            ids.subject = Some(ParitySubject {
+                name: Some(project.name.trim().to_owned()),
+                client: project.client.name.clone(),
+                ..ParitySubject::default()
+            });
             unpaired(out, "project", ids, Outcome::MissingInHorae, in_flight);
             continue;
         };
         paired.insert(row.id);
         ids.horae_id = Some(row.id);
-        // A non-billable project is never fixed fee in Horae.
-        let fixed_fee = billing::project_type(project) == "fixed_fee";
+        ids.impact.currency = row.currency.trim().to_uppercase();
         // How Harvest bills the project, as the importer carries it (#499).
         let billing = ProjectBilling::of(
             project.bill_by.as_deref(),
@@ -376,11 +429,7 @@ async fn projects(
             ),
             (
                 "fee",
-                money(
-                    fixed_fee
-                        .then(|| project.fee.as_ref().and_then(cents))
-                        .flatten(),
-                ),
+                money(fee),
                 money(
                     (row.project_type == "fixed_fee")
                         .then_some(row.fee_amount_cents)
@@ -453,7 +502,18 @@ async fn projects(
             },
         );
     }
-    extras(out, "project", horae.into_keys(), &paired, provenance);
+    let horae = horae.into_values().map(|row| {
+        let fee = (row.project_type == "fixed_fee")
+            .then_some(row.fee_amount_cents)
+            .flatten();
+        let impact = Impact {
+            minutes: 0,
+            cents: fee.unwrap_or_default().abs(),
+            currency: row.currency.trim().to_uppercase(),
+        };
+        (row.id, impact)
+    });
+    extras(out, "project", horae, &paired, provenance);
     Ok(())
 }
 
@@ -483,6 +543,7 @@ async fn tasks(
             .horae(EntityType::Task, task.id)
             .and_then(|id| horae.get(&id))
         else {
+            ids.subject = named(&task.name);
             unpaired(out, "task", ids, Outcome::MissingInHorae, in_flight);
             continue;
         };
@@ -519,7 +580,8 @@ async fn tasks(
             },
         );
     }
-    extras(out, "task", horae.into_keys(), &paired, provenance);
+    let horae = worthless(horae.into_keys());
+    extras(out, "task", horae, &paired, provenance);
     Ok(())
 }
 
@@ -584,6 +646,11 @@ async fn task_assignments(
         };
         let ids = Ids {
             harvest_id: Some(assignment.id),
+            subject: Some(ParitySubject {
+                project: assignment.project.name.clone(),
+                task: assignment.task.name.clone(),
+                ..ParitySubject::default()
+            }),
             ..Ids::default()
         };
         let key = provenance
@@ -884,6 +951,31 @@ impl HoraeEntry {
         [self.client_id, self.project_id, self.task_id, self.user_id]
             .map(|id| provenance.reference(Some(id)))
     }
+
+    /// What the reports bill for it.
+    fn worth(&self) -> i64 {
+        if self.report_billable { self.cents } else { 0 }
+    }
+}
+
+/// The minutes Harvest bills an entry for: its hours after the account's
+/// rounding. Negative for a correction.
+fn billed_minutes(entry: &ApiTimeEntry) -> i64 {
+    let hours = entry.rounded_hours.as_ref().unwrap_or(&entry.hours);
+    super::signed_minutes(hours).unwrap_or_default()
+}
+
+/// What Harvest bills for `minutes` of an entry: nothing on a fixed-fee
+/// project, which bills its fee.
+fn harvest_worth(entry: &ApiTimeEntry, scope: &Scope, minutes: i64, currency: &str) -> i64 {
+    if !entry.billable || scope.fixed_fee.contains(&entry.project.id) {
+        return 0;
+    }
+    let rate = entry.billable_rate.as_ref().and_then(cents).unwrap_or(0);
+    i32::try_from(minutes)
+        .ok()
+        .and_then(|minutes| line_amount_cents(rate, minutes, currency).ok())
+        .unwrap_or_default()
 }
 
 async fn time_entries(
@@ -950,6 +1042,14 @@ async fn time_entries(
         .iter()
         .map(|project| (project.id, project.bill_by.as_deref()))
         .collect();
+    let currencies: HashMap<i64, String> = harvest
+        .projects
+        .iter()
+        .map(|project| {
+            let currency = trimmed(project.currency.as_deref()).to_uppercase();
+            (project.id, currency)
+        })
+        .collect();
     let mut touched = Vec::new();
     // A running timer, or an entry changed or created after the snapshot, is
     // not compared.
@@ -961,6 +1061,8 @@ async fn time_entries(
     // A correction is compared within its original: Horae's entry holds the
     // net of both, so Harvest's side is their minutes summed.
     let mut corrected: HashMap<Uuid, (i64, bool)> = HashMap::new();
+    // What those corrections take off the minutes Harvest bills.
+    let mut corrected_billed: HashMap<Uuid, i64> = HashMap::new();
     for entry in &harvest.entries {
         if provenance.is_correction(entry.id)
             && let Some(id) = provenance.horae(EntityType::TimeEntry, entry.id)
@@ -968,6 +1070,7 @@ async fn time_entries(
             let (sum, in_flight) = corrected.entry(id).or_default();
             *sum += super::signed_minutes(&entry.hours).unwrap_or_default();
             *in_flight |= in_flight_of(entry);
+            *corrected_billed.entry(id).or_default() += billed_minutes(entry);
         }
     }
     for entry in &harvest.entries {
@@ -988,6 +1091,23 @@ async fn time_entries(
                 let field = FieldDiff::new("negative_hours", hours, "");
                 out.add_not_imported(Layer::Records, "time_entry", &[(field, true)]);
             } else {
+                let minutes = minutes(&entry.hours).unwrap_or_default();
+                let currency = currencies
+                    .get(&entry.project.id)
+                    .cloned()
+                    .unwrap_or_default();
+                ids.impact = Impact {
+                    minutes,
+                    cents: harvest_worth(entry, scope, billed_minutes(entry), &currency),
+                    currency,
+                };
+                ids.subject = Some(ParitySubject {
+                    person: entry.user.name.clone(),
+                    project: entry.project.name.clone(),
+                    task: entry.task.name.clone(),
+                    date: Some(entry.spent_date),
+                    ..ParitySubject::default()
+                });
                 unpaired(out, "time_entry", ids, Outcome::MissingInHorae, in_flight);
             }
             continue;
@@ -1094,10 +1214,28 @@ async fn time_entries(
             .into_iter()
             .map(|field| (field, false))
             .collect();
+        let fields = diff_fields(fields);
+        let differs = |name: &str| fields.iter().any(|field| field.field == name);
+        ids.impact.currency = row.currency.trim().to_uppercase();
+        if differs("minutes") {
+            let harvest = harvest_minutes.unwrap_or_default();
+            ids.impact.minutes = (harvest - i64::from(row.minutes)).abs();
+        }
+        if ["minutes", "rate", "billable"].into_iter().any(differs) {
+            // Both sides as they bill them, after rounding.
+            let minutes = if differs("minutes") {
+                let correction = corrected_billed.get(&row.id).copied();
+                billed_minutes(entry) + correction.unwrap_or_default()
+            } else {
+                row.effective_minutes
+            };
+            let harvest = harvest_worth(entry, scope, minutes, &ids.impact.currency);
+            ids.impact.cents = (harvest - row.worth()).abs();
+        }
         out.add_record(
             "time_entry",
             ids,
-            diff_fields(fields),
+            fields,
             not_imported,
             Facts {
                 in_flight,
@@ -1139,7 +1277,15 @@ async fn time_entries(
     }
     // An entry Harvest no longer lists is extra in Horae: without the mirror
     // nothing tells whether it was deleted before or after the snapshot.
-    extras(out, "time_entry", horae.into_keys(), &paired, provenance);
+    let horae = horae.into_values().map(|row| {
+        let impact = Impact {
+            minutes: i64::from(row.minutes),
+            cents: row.worth().abs(),
+            currency: row.currency.trim().to_uppercase(),
+        };
+        (row.id, impact)
+    });
+    extras(out, "time_entry", horae, &paired, provenance);
     Ok(lines)
 }
 

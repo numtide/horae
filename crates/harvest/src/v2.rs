@@ -219,9 +219,23 @@ pub struct ApiUninvoicedRow {
     pub uninvoiced_amount: serde_json::Number,
 }
 
-/// The account's features (`/v2/company`).
+/// The Harvest user a connection acts as (`/v2/users/me`).
+#[derive(Debug, Clone, Deserialize)]
+pub struct ApiMe {
+    #[serde(default)]
+    pub first_name: String,
+    #[serde(default)]
+    pub last_name: String,
+    /// `administrator`, `manager` or `member`, plus finer manager permissions.
+    #[serde(default)]
+    pub access_roles: Vec<String>,
+}
+
+/// The account's name and features (`/v2/company`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ApiCompany {
+    #[serde(default)]
+    pub name: Option<String>,
     /// `Monday`, `Sunday`, …
     #[serde(default)]
     pub week_start_day: Option<String>,

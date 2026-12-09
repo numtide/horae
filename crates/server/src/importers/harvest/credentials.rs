@@ -10,7 +10,7 @@
 use chacha20poly1305::aead::{Aead, AeadCore, KeyInit, OsRng};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
 use chrono::{DateTime, Utc};
-use horae_core::importers::harvest::types::EntityType;
+use horae_core::importers::harvest::types::{EntityType, HarvestIdentity, HarvestRole};
 use sqlx::Acquire;
 use uuid::Uuid;
 
@@ -122,6 +122,7 @@ where
 /// Upsert the org's Harvest connection, encrypting the tokens. One row per org
 /// (v1); reconnecting the same account overwrites only its credentials. The actor
 /// must come from the validated OAuth attempt; authority is rechecked at commit.
+/// Returns when it connected, which tells this connection from a later one.
 #[allow(clippy::too_many_arguments)]
 pub async fn store_for_attempt(
     pool: &sqlx::PgPool,
@@ -134,7 +135,7 @@ pub async fn store_for_attempt(
     token_expires_at: Option<DateTime<Utc>>,
     scope: Option<&str>,
     expected: super::account_switch::Version,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<DateTime<Utc>> {
     let access_enc = encrypt(key_hex, access_token)?;
     let refresh_enc = encrypt(key_hex, refresh_token)?;
     let mut connection = super::lock_import(pool, org_id).await?;
@@ -172,17 +173,24 @@ pub async fn store_for_attempt(
             }
         }
         let id = Uuid::now_v7();
-        let saved = sqlx::query!(
+        let connected_at = sqlx::query_scalar!(
             r#"INSERT INTO harvest_credentials
              (id, org_id, harvest_account_id, access_token_enc, refresh_token_enc,
-              token_expires_at, scope)
-           VALUES ($1, $2, $3, $4, $5, $6, $7)
+              token_expires_at, scope, connected_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, now())
            ON CONFLICT (org_id) DO UPDATE SET
              access_token_enc   = EXCLUDED.access_token_enc,
              refresh_token_enc  = EXCLUDED.refresh_token_enc,
              token_expires_at   = EXCLUDED.token_expires_at,
-             scope              = EXCLUDED.scope
-           WHERE harvest_credentials.harvest_account_id = EXCLUDED.harvest_account_id"#,
+             scope              = EXCLUDED.scope,
+             connected_at       = EXCLUDED.connected_at,
+             -- Someone else may have connected.
+             harvest_user       = NULL,
+             harvest_role       = NULL,
+             harvest_company    = NULL,
+             checked_at         = NULL
+           WHERE harvest_credentials.harvest_account_id = EXCLUDED.harvest_account_id
+           RETURNING connected_at AS "connected_at!: DateTime<Utc>""#,
             id,
             org_id,
             account_id,
@@ -191,15 +199,13 @@ pub async fn store_for_attempt(
             token_expires_at as Option<chrono::DateTime<chrono::Utc>>,
             scope,
         )
-        .execute(&mut *tx)
-        .await?;
-        if saved.rows_affected() != 1 {
-            return Err(ConnectionError::AccountChange.into());
-        }
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(ConnectionError::AccountChange)?;
         sqlx::query!("UPDATE harvest_connection_generations SET connection_revision = connection_revision + 1 WHERE org_id = $1", org_id)
             .execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(())
+        Ok(connected_at)
     }
     .await;
     super::release_import(connection).await?;
@@ -237,6 +243,33 @@ pub async fn store(
         },
     )
     .await
+    .map(drop)
+}
+
+/// Keep who Harvest says the connection acts as. With `connected_at`, only
+/// while the connection is still the one made then.
+pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
+    exec: E,
+    org_id: Uuid,
+    identity: &HarvestIdentity,
+    connected_at: Option<DateTime<Utc>>,
+) -> sqlx::Result<()> {
+    // On the row itself, so that an update that waited for a reconnection
+    // checks what it became.
+    sqlx::query!(
+        "UPDATE harvest_credentials
+            SET harvest_user = $2, harvest_role = $3, harvest_company = $4, checked_at = now()
+          WHERE org_id = $1
+            AND ($5::timestamptz IS NULL OR connected_at = $5)",
+        org_id,
+        identity.user,
+        identity.role.map(HarvestRole::as_str),
+        identity.company,
+        connected_at as Option<DateTime<Utc>>,
+    )
+    .execute(exec)
+    .await?;
+    Ok(())
 }
 
 /// Remove OAuth secrets, retaining account identity and all imported records.

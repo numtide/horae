@@ -665,7 +665,8 @@ owner, skipped) and check the pass's counts, the staged replays and the next par
   carry yet are compared too: a record that differs only in them is known (`not_imported`), each
   such field is stored once per run with the records it affects, and the run lists them with
   whether they can change an amount. Horae records without Harvest provenance are counted per
-  entity (`created_in_horae`).
+  entity (`created_in_horae`). A paired person's email that differs is known (`sign_in_email`,
+  D-028).
 - **FR-029**: Layer 2, totals: for each month in range, the job MUST compare Harvest's time reports
   by client, project, task and person with the same aggregations computed by the operations behind
   Horae's reports (hours, billable hours and billable amount per currency); hours and billable hours

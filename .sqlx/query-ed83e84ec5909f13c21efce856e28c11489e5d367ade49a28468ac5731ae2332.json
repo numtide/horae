@@ -1,0 +1,90 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT f.layer, f.entity, f.class, f.cause, f.rule, f.currency,\n                  sum(CASE WHEN f.layer = 'operations'\n                        THEN COALESCE((f.aggregate_key->>'replays')::bigint, 1)\n                        ELSE 1 END)::bigint AS \"records!\",\n                  count(*) FILTER (WHERE f.confirmed) AS \"confirmed!\",\n                  count(*) FILTER (WHERE NOT f.confirmed) AS \"pending!\",\n                  min(COALESCE(first.started_at, $3)) AS \"since!: DateTime<Utc>\",\n                  sum(f.minutes_off)::bigint AS \"minutes!\",\n                  sum(f.cents_off)::bigint AS \"cents!\"\n             FROM harvest_parity_findings f\n             LEFT JOIN harvest_parity_runs first\n               ON first.id = f.first_seen_run_id AND first.org_id = f.org_id\n            WHERE f.org_id = $1 AND f.run_id = $2\n            GROUP BY f.layer, f.entity, f.class, f.cause, f.rule, f.currency",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "layer",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "entity",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "class",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "cause",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "rule",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "currency",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "records!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "confirmed!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "pending!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "since!: DateTime<Utc>",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 10,
+        "name": "minutes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "cents!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ed83e84ec5909f13c21efce856e28c11489e5d367ade49a28468ac5731ae2332"
+}

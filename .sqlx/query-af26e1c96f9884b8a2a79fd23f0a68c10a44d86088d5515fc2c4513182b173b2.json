@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE time_entries SET project_id = (SELECT project_id FROM time_entries WHERE id = $2)\n          WHERE id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "af26e1c96f9884b8a2a79fd23f0a68c10a44d86088d5515fc2c4513182b173b2"
+}

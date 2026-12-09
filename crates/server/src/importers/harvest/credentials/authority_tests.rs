@@ -19,24 +19,23 @@ const CHANGES: [Change; 3] = [Change::Connect, Change::Disconnect, Change::Switc
 
 async fn run(pool: &PgPool, org: Uuid, actor: Uuid, change: Change) -> anyhow::Result<()> {
     match change {
-        Change::Connect => {
-            store_for_attempt(
-                pool,
-                org,
-                actor,
-                KEY,
-                "original",
-                "replacement-access",
-                "replacement-refresh",
-                None,
-                None,
-                account_switch::Version {
-                    account_generation: 0,
-                    connection_revision: 1,
-                },
-            )
-            .await
-        }
+        Change::Connect => store_for_attempt(
+            pool,
+            org,
+            actor,
+            KEY,
+            "original",
+            "replacement-access",
+            "replacement-refresh",
+            None,
+            None,
+            account_switch::Version {
+                account_generation: 0,
+                connection_revision: 1,
+            },
+        )
+        .await
+        .map(drop),
         Change::Disconnect => disconnect(pool, org, actor)
             .await
             .map_err(|error| match error {
@@ -187,7 +186,7 @@ async fn denied_first_connection_creates_no_binding_credentials_or_generation(po
         },
     )
     .await;
-    assert_denied(result, Change::Connect);
+    assert_denied(result.map(drop), Change::Connect);
     assert_eq!(snapshot(&pool, ids.org_id).await, before);
     for change in CHANGES {
         assert_denied(

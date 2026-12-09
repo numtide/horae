@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT o.id, o.harvest_id AS \"harvest_id?\", o.horae_id,\n                      NULL::jsonb AS aggregate_key, o.fields, NULL::jsonb AS bound, f.confirmed,\n                      0::bigint AS \"minutes!\", 0::bigint AS \"cents!\", '' AS \"currency!\",\n                      NULL::jsonb AS subject\n                 FROM harvest_operation_replays o\n                 JOIN harvest_parity_findings f\n                   ON f.run_id = o.run_id AND f.org_id = o.org_id AND f.layer = 'operations'\n                  AND f.fingerprint = o.pattern\n                WHERE o.org_id = $1 AND o.run_id = $2 AND f.entity = $3 AND f.class = $4\n                  AND f.cause = $5\n                ORDER BY o.replayed_at DESC, o.id\n                LIMIT $6 OFFSET $7",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "harvest_id?",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "horae_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "aggregate_key",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "fields",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "bound",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "confirmed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 7,
+        "name": "minutes!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 8,
+        "name": "cents!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "currency!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "subject",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      null,
+      false,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "e6290a8e923b69f85e0b9263c10f7d76f030c7b5d2886de443827b7df39743c6"
+}

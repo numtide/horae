@@ -16,8 +16,8 @@ use horae_core::importers::harvest::client::{
     ClientSettings, ClientSource, DISCONNECT_UNCONFIRMED,
 };
 use horae_core::importers::harvest::types::{
-    ConnectionStatus, EntityType, ImportMode, ImportReport, PersonErrorKind, RowOutcome,
-    SourceKind, SyncScope,
+    ConnectionCheck, ConnectionStatus, EntityType, HarvestIdentity, HarvestRole, ImportMode,
+    ImportReport, PersonErrorKind, RowOutcome, SourceKind, SyncScope,
 };
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -90,11 +90,14 @@ pub mod table;
 #[allow(dead_code)]
 #[path = "../src/components/toast.rs"]
 pub mod toast;
+#[allow(dead_code)]
+#[path = "../src/components/today.rs"]
+pub mod today;
 
 mod components {
     pub use crate::{
-        back_link, badge, card, confirm_dialog, debounce, icons, menu, page_header, screen_state,
-        table, toast,
+        back_link, badge, button, card, confirm_dialog, debounce, icons, menu, page_header,
+        screen_state, table, toast, today,
     };
 }
 
@@ -105,8 +108,8 @@ mod project_filter;
 
 mod route {
     use crate::importers::{
-        ConnectOutcome, HarvestCsv, HarvestOAuth, HarvestOverview, HarvestRun, HarvestRuns,
-        ImporterIndex, SecretFocus,
+        ConnectOutcome, HarvestCsv, HarvestMirrorPasses, HarvestOAuth, HarvestOverview,
+        HarvestParity, HarvestRun, HarvestRuns, ImporterIndex, SecretFocus,
     };
     use dioxus::prelude::*;
     use uuid::Uuid;
@@ -142,6 +145,10 @@ mod route {
         HarvestRuns {},
         #[route("/admin/importers/harvest/runs/:id")]
         HarvestRun { id: Uuid },
+        #[route("/admin/importers/harvest/parity")]
+        HarvestParity {},
+        #[route("/admin/importers/harvest/mirror/passes")]
+        HarvestMirrorPasses {},
     }
 }
 
@@ -168,6 +175,8 @@ struct Probe {
     requests: Rc<RefCell<Vec<Uuid>>>,
     responses: Rc<RefCell<VecDeque<oneshot::Receiver<JobResponse>>>>,
     history_error: Rc<RefCell<Option<String>>>,
+    /// The session ended.
+    signed_out: Rc<std::cell::Cell<bool>>,
     history_cursors: Rc<RefCell<Vec<Option<Uuid>>>>,
     retries: Rc<RefCell<Vec<Uuid>>>,
     cancellations: Rc<RefCell<Vec<Uuid>>>,
@@ -184,6 +193,22 @@ struct Probe {
     client: Rc<RefCell<ClientSettings>>,
     client_saves: Rc<RefCell<Vec<ClientSave>>>,
     client_removes: Rc<RefCell<usize>>,
+    parity: Rc<RefCell<Option<horae_types::harvest_parity::ParityOverview>>>,
+    differences: Rc<RefCell<Option<horae_types::harvest_parity::ParityDifferences>>>,
+    records: Rc<RefCell<Option<horae_types::harvest_parity::ParityRecords>>>,
+    record_reads: Rc<RefCell<Vec<horae_types::harvest_parity::ParityCause>>>,
+    parity_runs: Rc<RefCell<Vec<horae_types::harvest_parity::ParityMonths>>>,
+    /// The parity overview does not answer.
+    parity_down: Rc<RefCell<bool>>,
+    mirror: Rc<RefCell<Option<models::harvest_mirror::MirrorStatus>>>,
+    /// The mirror's status does not answer.
+    mirror_down: Rc<std::cell::Cell<bool>>,
+    history_kinds: Rc<RefCell<Option<Vec<String>>>>,
+    /// Seconds the signed-in person's clock is ahead of UTC.
+    utc_offset: Rc<std::cell::Cell<i32>>,
+    /// What checking the connection finds.
+    check_refused: Rc<std::cell::Cell<bool>>,
+    checked_identity: Rc<RefCell<Option<HarvestIdentity>>>,
 }
 
 impl Probe {
@@ -214,6 +239,9 @@ impl PartialEq for AppProps {
 
 fn app(props: AppProps) -> Element {
     use_context_provider(|| props.probe.clone());
+    let seconds = props.probe.utc_offset.get();
+    let offset = use_memo(move || seconds);
+    use_context_provider(|| today::UtcOffset(offset));
     let history = props.history.clone();
     rsx! {
         HistoryProvider {
@@ -378,6 +406,7 @@ fn job(id: u128, status: &str) -> models::JobStatus {
         commit_availability: models::CommitAvailability::UnavailableState,
         committed_as: None,
         error_kind: None,
+        refusal_over: false,
         sync: None,
     }
 }
@@ -451,7 +480,8 @@ fn the_index_lists_only_real_sources() {
 fn the_index_badge_has_the_harvest_pages_tone() {
     for (connected, expired, tone) in [
         (true, false, "badge-success"),
-        (true, true, "badge-warning"),
+        // Horae renews it by itself.
+        (true, true, "badge-success"),
         (false, false, "badge-neutral"),
     ] {
         let probe = Probe::default();
@@ -1152,7 +1182,7 @@ async fn an_api_preview_is_bound_to_the_current_account_and_followed_in_place() 
     };
     let mut ui = Ui::start(&probe);
     ui.click("choose-api");
-    assert!(ui.html().contains("See what Harvest would bring in"));
+    assert!(ui.html().contains("No preview yet"));
     ui.click("preview-api");
     assert_eq!(
         &*probe.api_submissions.borrow(),
@@ -1186,6 +1216,256 @@ async fn a_refused_connection_turns_the_connection_line_red() {
     assert!(html.contains("Reconnect Harvest"), "{html}");
 }
 
+fn mirror(
+    state: models::harvest_mirror::MirrorState,
+    reason: Option<models::harvest_mirror::PauseReason>,
+    reconnect_required: bool,
+) -> models::harvest_mirror::MirrorStatus {
+    serde_json::from_value(serde_json::json!({
+        "state": state, "pause_reason": reason, "reconnect_required": reconnect_required,
+        "interval_secs": 300, "watermarks": [], "recent_errors": [], "differences": [],
+        "server_switch": true, "limited_access": false,
+    }))
+    .unwrap()
+}
+
+/// The Harvest page of an imported account whose mirror is in `status`.
+fn mirrored_page(status: models::harvest_mirror::MirrorStatus) -> (Probe, Ui) {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        has_provenance: true,
+        ..ConnectionStatus::default()
+    };
+    // A preview that could be imported, were it not for the mirror.
+    let mut preview = finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun),
+    );
+    preview.source = Some(SourceKind::HarvestApi);
+    preview.commit_availability = models::CommitAvailability::Available;
+    probe.history.borrow_mut().push(preview);
+    *probe.mirror.borrow_mut() = Some(status);
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    (probe, ui)
+}
+
+#[tokio::test]
+async fn a_mirrored_page_offers_no_import_the_server_would_refuse() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    for status in [
+        mirror(MirrorState::On, None, false),
+        mirror(MirrorState::Paused, Some(PauseReason::Administrator), false),
+    ] {
+        let (_probe, ui) = mirrored_page(status);
+        let html = ui.html();
+        for action in IMPORT_ACTIONS.into_iter().chain(["reconnect"]) {
+            assert!(
+                !html.contains(&format!("data-testid=\"{action}\"")),
+                "{action}: {html}"
+            );
+        }
+        assert!(
+            html.contains("data-testid=\"connection-status\">Connected"),
+            "{html}"
+        );
+    }
+}
+
+/// Everything that starts, continues or uploads an import.
+const IMPORT_ACTIONS: [&str; 8] = [
+    "preview-api",
+    "new-preview",
+    "commit-preview",
+    "retry-run",
+    "resync",
+    "use-csv",
+    "csv-file",
+    "preview-csv",
+];
+
+fn assert_no_import(html: &str) {
+    for action in IMPORT_ACTIONS {
+        assert!(
+            !html.contains(&format!("data-testid=\"{action}\"")),
+            "{action}: {html}"
+        );
+    }
+    assert!(
+        !html.contains("href=\"/admin/importers/harvest/csv\""),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_mirrored_run_page_offers_no_import() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    for status in [
+        mirror(MirrorState::On, None, false),
+        mirror(MirrorState::Paused, Some(PauseReason::Administrator), false),
+    ] {
+        for (source, kind) in [
+            (SourceKind::HarvestApi, "harvest_api_import"),
+            (SourceKind::Csv, "harvest_csv_import"),
+        ] {
+            let run = |mode, state: &str| {
+                let mut run = finished(1, mode, ImportReport::new(source, mode));
+                run.kind = kind.into();
+                run.source = Some(source);
+                run.status = state.into();
+                // As the server answers while mirrored.
+                run.retry_availability = models::RetryAvailability::Mirrored;
+                if run.commit_availability == models::CommitAvailability::Available {
+                    run.commit_availability = models::CommitAvailability::Mirrored;
+                }
+                run
+            };
+            for (mode, state, explained) in [
+                (ImportMode::DryRun, "succeeded", true),
+                (ImportMode::DryRun, "failed", true),
+                (ImportMode::DryRun, "cancelled", true),
+                (ImportMode::Commit, "failed", true),
+                (ImportMode::Commit, "succeeded", false),
+            ] {
+                let probe = Probe::default();
+                *probe.mirror.borrow_mut() = Some(status.clone());
+                let html = open_run(&probe, run(mode, state)).html();
+                assert_no_import(&html);
+                assert_eq!(
+                    html.contains("so nothing can be imported"),
+                    explained,
+                    "{mode:?} {state}: {html}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_csv_page_takes_no_file_while_mirrored() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    for status in [
+        mirror(MirrorState::On, None, false),
+        mirror(MirrorState::Paused, Some(PauseReason::Administrator), false),
+    ] {
+        let probe = Probe::default();
+        *probe.mirror.borrow_mut() = Some(status);
+        let html = Ui::at(&probe, "/admin/importers/harvest/csv").html();
+        assert_no_import(&html);
+        assert!(html.contains("so nothing can be imported"), "{html}");
+    }
+    let probe = Probe::default();
+    *probe.mirror.borrow_mut() = Some(mirror(MirrorState::Off, None, false));
+    let html = Ui::at(&probe, "/admin/importers/harvest/csv").html();
+    assert!(html.contains("data-testid=\"csv-file\""), "{html}");
+}
+
+#[tokio::test]
+async fn a_mirrored_page_without_a_connection_offers_no_csv() {
+    use models::harvest_mirror::MirrorState;
+    for configured in [true, false] {
+        let probe = Probe::default();
+        *probe.connection.borrow_mut() = ConnectionStatus {
+            configured,
+            account_id: Some("A".into()),
+            has_provenance: true,
+            ..ConnectionStatus::default()
+        };
+        *probe.mirror.borrow_mut() = Some(mirror(MirrorState::On, None, false));
+        let html = Ui::at(&probe, "/admin/importers/harvest").html();
+        assert_no_import(&html);
+        let next = if configured {
+            "connect-harvest"
+        } else {
+            "setup-harvest-oauth"
+        };
+        assert!(html.contains(&format!("data-testid=\"{next}\"")), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn an_old_failed_import_is_no_refusal_while_the_mirror_works() {
+    use models::harvest_mirror::MirrorState;
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        ..ConnectionStatus::default()
+    };
+    let mut run = job(1, "failed");
+    run.kind = "harvest_api_import".into();
+    run.source = Some(SourceKind::HarvestApi);
+    run.error_kind = Some(models::JobErrorKind::ReconnectRequired);
+    probe.history.borrow_mut().push(run);
+    *probe.mirror.borrow_mut() = Some(mirror(MirrorState::On, None, false));
+    let html = Ui::at(&probe, "/admin/importers/harvest").html();
+    assert!(!html.contains("Access refused"), "{html}");
+    assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+}
+
+#[tokio::test]
+async fn runs_are_dated_by_the_persons_clock() {
+    let probe = Probe::default();
+    probe.utc_offset.set(2 * 3600);
+    let mut run = finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::Csv, ImportMode::DryRun),
+    );
+    run.created_at = chrono::DateTime::parse_from_rfc3339("2026-09-15T10:30:00Z")
+        .unwrap()
+        .to_utc();
+    probe.history.borrow_mut().push(run.clone());
+    for html in [
+        Ui::at(&probe, "/admin/importers/harvest").html(),
+        open_run(&probe, run).html(),
+    ] {
+        assert!(html.contains(", 12:30"), "{html}");
+        assert!(!html.contains("UTC"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn a_mirror_harvest_refused_asks_to_reconnect_until_someone_does() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    let refused = Some(PauseReason::ConnectionRefused);
+    let (_probe, ui) = mirrored_page(mirror(MirrorState::Paused, refused, true));
+    let html = ui.html();
+    assert!(html.contains("Access refused"), "{html}");
+    assert!(html.contains("data-testid=\"reconnect\""), "{html}");
+    let resume = opening_tag(&html, "data-testid=\"mirror-resume\"");
+    assert!(resume.contains("disabled"), "{resume}");
+
+    let (_probe, ui) = mirrored_page(mirror(MirrorState::Paused, refused, false));
+    let html = ui.html();
+    assert!(!html.contains("Access refused"), "{html}");
+    assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+    let resume = opening_tag(&html, "data-testid=\"mirror-resume\"");
+    assert!(!resume.contains("disabled"), "{resume}");
+}
+
+#[tokio::test]
+async fn history_asks_for_imports_only() {
+    for path in ["/admin/importers/harvest", "/admin/importers/harvest/runs"] {
+        let probe = Probe::default();
+        let _ui = Ui::at(&probe, path);
+        assert_eq!(
+            probe.history_kinds.borrow().as_deref(),
+            Some(
+                &[
+                    "harvest_api_import".to_owned(),
+                    "harvest_csv_import".to_owned()
+                ][..]
+            ),
+            "{path}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_run_stopped_on_a_401_can_be_continued_after_reconnecting() {
     let probe = Probe::default();
@@ -1212,6 +1492,34 @@ async fn a_run_stopped_on_a_401_can_be_continued_after_reconnecting() {
 }
 
 #[tokio::test]
+async fn a_refusal_that_is_over_leaves_the_run_to_continue() {
+    for kind in [
+        models::JobErrorKind::ReconnectRequired,
+        models::JobErrorKind::Forbidden,
+    ] {
+        let mut run = api(job(1, "failed"));
+        run.error_kind = Some(kind);
+        run.refusal_over = true;
+        let (_probe, ui) = api_page(run.clone());
+        let html = ui.html();
+        assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+        assert!(!html.contains("Access refused"), "{html}");
+        assert!(
+            opening_tag(&html, "data-testid=\"retry-run\"").contains("btn-primary"),
+            "{html}"
+        );
+        assert!(html.contains("data-testid=\"refusal-over\""), "{html}");
+
+        let html = open_run(&Probe::default(), run).html();
+        assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+        assert!(
+            opening_tag(&html, "data-testid=\"retry-run\"").contains("btn-primary"),
+            "{html}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn an_incremental_import_reads_as_a_sync() {
     let probe = Probe::default();
     let mut report = ImportReport::new(SourceKind::HarvestApi, ImportMode::Commit);
@@ -1230,18 +1538,7 @@ async fn an_incremental_import_reads_as_a_sync() {
 }
 
 #[tokio::test]
-async fn the_harvest_page_shows_each_step_from_the_latest_api_run() {
-    let connected = ConnectionStatus {
-        configured: true,
-        connected: true,
-        account_id: Some("A".into()),
-        ..ConnectionStatus::default()
-    };
-    let api = |mut run: models::JobStatus| {
-        run.kind = "harvest_api_import".into();
-        run.source = Some(SourceKind::HarvestApi);
-        run
-    };
+async fn the_header_offers_what_comes_after_the_latest_api_run() {
     let mut preview = api(finished(
         1,
         ImportMode::DryRun,
@@ -1264,25 +1561,381 @@ async fn the_harvest_page_shows_each_step_from_the_latest_api_run() {
         ImportReport::new(SourceKind::HarvestApi, ImportMode::Commit),
     ));
     imported.status = "succeeded".into();
-    for (run, text, steps) in [
-        (preview, "21,293 records are ready", ["done", "current"]),
-        (importing, "Writing to Horae", ["done", "current"]),
-        (imported, "Harvest is imported", ["done", "done"]),
+    let stopped = api(job(4, "failed"));
+    let mut stopped_import = api(job(5, "failed"));
+    stopped_import.mode = Some(ImportMode::Commit);
+    let mut forbidden = api(job(6, "failed"));
+    forbidden.error_kind = Some(models::JobErrorKind::Forbidden);
+    for (run, primary, others) in [
+        (preview, "Import 21,293 records", vec!["new-preview"]),
+        (importing, "Importing…", vec!["cancel-import"]),
+        (imported, "Sync changes", vec![]),
+        (stopped, "Continue preview", vec!["new-preview"]),
+        (stopped_import, "Continue import", vec![]),
+        (forbidden, "Reconnect as administrator", vec!["retry-run"]),
     ] {
-        let probe = Probe::default();
-        *probe.connection.borrow_mut() = connected.clone();
-        probe.history.borrow_mut().push(run);
-        let ui = Ui::at(&probe, "/admin/importers/harvest");
+        let (_probe, ui) = api_page(run);
         let html = ui.html();
-        assert!(html.contains(text), "{html}");
-        // The state is told to assistive tech too, not by the dot's colour alone.
-        for (name, state) in ["Preview", "Import"].into_iter().zip(steps) {
-            let expected = match state {
-                "current" => "data-state=\"current\" aria-current=\"step\"".to_owned(),
-                _ => format!("data-state=\"done\" aria-label=\"{name}, done\""),
-            };
-            assert!(html.contains(&expected), "{name} {state}: {html}");
+        let buttons: Vec<_> = html.match_indices("btn btn-primary").collect();
+        // Dialogs hold their own primary buttons; the header comes first.
+        let (start, _) = buttons[0];
+        let button = &html[start..start + html[start..].find("</button>").unwrap()];
+        assert!(button.ends_with(primary), "{primary}: {button}");
+        for action in ["new-preview", "retry-run", "cancel-import"] {
+            let offered = html.contains(&format!("data-testid=\"{action}\""))
+                && !button.contains(&format!("\"{action}\""));
+            assert_eq!(
+                offered,
+                others.contains(&action),
+                "{primary} {action}: {html}"
+            );
         }
+    }
+}
+
+fn api(mut run: models::JobStatus) -> models::JobStatus {
+    run.kind = "harvest_api_import".into();
+    run.source = Some(SourceKind::HarvestApi);
+    run
+}
+
+/// The connected Harvest page after `run`.
+fn api_page(run: models::JobStatus) -> (Probe, Ui) {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        account_generation: 2,
+        ..ConnectionStatus::default()
+    };
+    probe.history.borrow_mut().push(run);
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    (probe, ui)
+}
+
+fn identity(role: HarvestRole) -> Option<HarvestIdentity> {
+    Some(HarvestIdentity {
+        user: "Ana Sanz".into(),
+        role: Some(role),
+        company: Some("Demo Harvest".into()),
+    })
+}
+
+/// The connected page of `role`, with no run or after `run`.
+fn page_as(role: HarvestRole, run: Option<models::JobStatus>) -> (Probe, Ui) {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("900001".into()),
+        identity: identity(role),
+        ..ConnectionStatus::default()
+    };
+    probe.history.borrow_mut().extend(run);
+    // The header waits for the mirror's answer, even a refusal.
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    (probe, ui)
+}
+
+#[tokio::test]
+async fn the_header_names_the_harvest_user_role_and_company() {
+    let (_probe, ui) = page_as(HarvestRole::Administrator, None);
+    let html = ui.html();
+    for text in ["Demo Harvest", "900001", "Ana Sanz", "Administrator"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(html.contains("Start preview"), "{html}");
+    for absent in ["harvest-limited", "Reconnect as administrator"] {
+        assert!(!html.contains(absent), "{absent}: {html}");
+    }
+}
+
+#[tokio::test]
+async fn a_manager_is_asked_to_reconnect_and_may_preview_anyway() {
+    let (probe, mut ui) = page_as(HarvestRole::Manager, None);
+    let html = ui.html();
+    for text in [
+        "A full import needs a Harvest administrator.",
+        "Reconnect as administrator",
+        "Preview anyway",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    ui.click("preview-api");
+    assert_eq!(probe.api_submissions.borrow().len(), 1);
+}
+
+#[tokio::test]
+async fn a_manager_may_import_the_preview_with_reconnecting_first() {
+    let run = api(finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun),
+    ));
+    let (probe, mut ui) = page_as(HarvestRole::Manager, Some(run));
+    let html = ui.html();
+    assert!(html.contains("Reconnect as administrator"), "{html}");
+    let _accepted = probe.action();
+    ui.click("commit-preview");
+    assert_eq!(&*probe.commits.borrow(), &[Uuid::from_u128(1)]);
+}
+
+#[tokio::test]
+async fn checking_the_connection_shows_who_it_acts_as() {
+    let (probe, mut ui) = page_as(HarvestRole::Manager, None);
+    *probe.checked_identity.borrow_mut() = identity(HarvestRole::Administrator);
+    ui.click("refresh-connection");
+    ui.settle();
+    let html = ui.html();
+    assert!(!html.contains("harvest-limited"), "{html}");
+    assert!(html.contains("Start preview"), "{html}");
+}
+
+#[tokio::test]
+async fn a_refused_check_asks_to_reconnect() {
+    let (probe, mut ui) = page_as(HarvestRole::Administrator, None);
+    probe.check_refused.set(true);
+    ui.click("refresh-connection");
+    ui.settle();
+    let html = ui.html();
+    for text in ["Access refused", "Reconnect Harvest"] {
+        assert!(html.contains(text), "{text}: {html}");
+    }
+    assert!(!html.contains("Start preview"), "{html}");
+    probe.check_refused.set(false);
+    *probe.checked_identity.borrow_mut() = identity(HarvestRole::Administrator);
+    ui.click("refresh-connection");
+    ui.settle();
+    let html = ui.html();
+    assert!(!html.contains("Access refused"), "{html}");
+}
+
+#[tokio::test]
+async fn the_header_imports_the_preview_and_says_why_it_could_not() {
+    let (probe, mut ui) = api_page(api(finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun),
+    )));
+    let response = probe.action();
+    ui.click("commit-preview");
+    ui.click("commit-preview");
+    assert_eq!(&*probe.commits.borrow(), &[Uuid::from_u128(1)]);
+    response
+        .send(Err(ServerFnError::new("A newer import replaced it")))
+        .unwrap();
+    ui.settle();
+    let html = ui.html();
+    assert!(html.contains("Could not import this preview."), "{html}");
+    // What it refused is read again.
+    assert_eq!(probe.history_cursors.borrow().len(), 2);
+}
+
+#[tokio::test]
+async fn the_import_card_counts_each_type_while_it_runs() {
+    let mut run = api(job(1, "running"));
+    run.mode = Some(ImportMode::Commit);
+    run.total_count = Some(2_000);
+    let mut report = errored_report(ImportMode::Commit, 3);
+    report.summary.clients.created = 42;
+    report.summary.time_entries.created = 1_234;
+    run.report = Some(serde_json::to_value(report).unwrap());
+    let (probe, mut ui) = api_page(run);
+    let html = ui.html();
+    let card = section(&html, "import-card");
+    for text in ["1,237", "2,000", "42", "1,234", "Done", "Total", "1,276"] {
+        assert!(card.contains(text), "{text}: {card}");
+    }
+    // The errors are listed once the run is over.
+    assert!(!html.contains("data-testid=\"import-errors\""), "{html}");
+    let _accepted = probe.action();
+    ui.click("cancel-import");
+    assert_eq!(&*probe.cancellations.borrow(), &[Uuid::from_u128(1)]);
+}
+
+/// Let the next poll happen.
+async fn tick(ui: &mut Ui) {
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    ui.settle();
+}
+
+#[tokio::test]
+async fn a_session_that_ends_during_an_import_asks_to_sign_in() {
+    let (probe, mut ui) = api_page(api(job(1, "running")));
+    probe.signed_out.set(true);
+    tick(&mut ui).await;
+    let html = ui.html();
+    assert!(html.contains("Sign in again"), "{html}");
+    assert!(!html.contains("cancel-import"), "{html}");
+    let reads = probe.history_cursors.borrow().len();
+    tick(&mut ui).await;
+    assert_eq!(probe.history_cursors.borrow().len(), reads);
+}
+
+#[tokio::test]
+async fn one_failed_read_keeps_a_running_import_on_the_page() {
+    let (probe, mut ui) = api_page(api(job(1, "running")));
+    *probe.history_error.borrow_mut() = Some("502".into());
+    tick(&mut ui).await;
+    let html = ui.html();
+    for kept in ["import-card", "cancel-import", "runs-stale"] {
+        assert!(
+            html.contains(&format!("data-testid=\"{kept}\"")),
+            "{kept}: {html}"
+        );
+    }
+    assert!(!html.contains("Could not load runs"), "{html}");
+
+    *probe.history_error.borrow_mut() = None;
+    probe.history.borrow_mut()[0].status = "succeeded".into();
+    tick(&mut ui).await;
+    let html = ui.html();
+    assert!(!html.contains("runs-stale"), "{html}");
+    assert!(!html.contains("cancel-import"), "{html}");
+}
+
+#[tokio::test]
+async fn a_cancelled_run_says_where_it_stopped() {
+    let mut run = api(job(1, "cancelled"));
+    run.phase = Some("cancelling".into());
+    let mut report = ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun);
+    report.summary.clients.created = 42;
+    run.report = Some(serde_json::to_value(report).unwrap());
+    let (_probe, ui) = api_page(run);
+    let html = ui.html();
+    let card = section(&html, "import-card");
+    let table = &card[card.find("<tbody").unwrap()..];
+    assert!(table.contains("Cancelled"), "{table}");
+    assert_eq!(table.matches("Waiting").count(), 5, "{table}");
+}
+
+#[tokio::test]
+async fn a_connection_that_cannot_be_read_hides_no_card() {
+    use models::harvest_mirror::MirrorState;
+    for mirrored in [false, true] {
+        let probe = Probe::default();
+        let (send, receive) = oneshot::channel();
+        *probe.connection_response.borrow_mut() = Some(receive);
+        send.send(Err(ServerFnError::new("500"))).ok().unwrap();
+        if mirrored {
+            *probe.mirror.borrow_mut() = Some(mirror(MirrorState::On, None, false));
+        }
+        probe.history.borrow_mut().push(api(finished(
+            1,
+            ImportMode::Commit,
+            errored_report(ImportMode::Commit, 2),
+        )));
+        let mut ui = Ui::at(&probe, "/admin/importers/harvest");
+        let html = ui.html();
+        assert!(html.contains("data-testid=\"connection-error\""), "{html}");
+        assert_eq!(
+            html.contains("data-testid=\"import-card\""),
+            !mirrored,
+            "{html}"
+        );
+        assert_eq!(
+            html.contains("data-testid=\"import-errors\""),
+            !mirrored,
+            "{html}"
+        );
+        if mirrored {
+            assert!(
+                html.find("connection-error") < html.find("data-testid=\"mirror-panel\""),
+                "{html}"
+            );
+        }
+        ui.click("recheck-connection");
+        assert!(!ui.html().contains("connection-error"));
+    }
+}
+
+#[tokio::test]
+async fn a_mirror_that_cannot_be_read_leaves_no_import_to_offer() {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        has_provenance: true,
+        ..ConnectionStatus::default()
+    };
+    probe.mirror_down.set(true);
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    assert_no_import(&ui.html());
+}
+
+#[tokio::test]
+async fn a_finished_run_lists_its_errors_by_cause() {
+    let mut run = api(finished(
+        1,
+        ImportMode::DryRun,
+        errored_report(ImportMode::DryRun, 7),
+    ));
+    run.source = Some(SourceKind::HarvestApi);
+    let (probe, ui) = api_page(run);
+    assert_eq!(&*probe.summaries.borrow(), &[Uuid::from_u128(1)]);
+    let html = ui.html();
+    assert!(
+        section(&html, "import-errors").contains(&format!(
+            "/api/import/harvest/jobs/{}/errors",
+            Uuid::from_u128(1)
+        )),
+        "{html}"
+    );
+}
+
+/// The section marked `testid`.
+fn section<'a>(html: &'a str, testid: &str) -> &'a str {
+    let start = html
+        .find(&format!("data-testid=\"{testid}\""))
+        .unwrap_or_else(|| panic!("no {testid}: {html}"));
+    &html[start..start + html[start..].find("</section>").unwrap()]
+}
+
+#[tokio::test]
+async fn the_mirror_comes_first_while_it_is_on() {
+    use models::harvest_mirror::MirrorState;
+    let (_probe, ui) = mirrored_page(mirror(MirrorState::On, None, false));
+    let html = ui.html();
+    let panel = section(&html, "mirror-panel");
+    for text in ["Every 5 minutes", "No pass has finished yet", "All passes"] {
+        assert!(panel.contains(text), "{text}: {panel}");
+    }
+    assert!(!html.contains("data-testid=\"import-card\""), "{html}");
+    assert!(html.find("mirror-title") < html.find("history-title"));
+}
+
+#[tokio::test]
+async fn the_passes_page_lists_passes_and_the_last_ones_counts() {
+    let probe = Probe::default();
+    let mut pass = job(1, "succeeded");
+    pass.kind = "harvest_mirror_pass".into();
+    pass.report = Some(serde_json::json!({
+        "scope": "full", "watermarks": [], "errors": [], "omitted_errors": 0,
+        "entities": [
+            {"entity": "client", "created": 4, "updated": 2, "skipped": 9, "unsupported": 0, "deferred": 0, "errored": 0},
+            {"entity": "time_entry", "created": 11, "updated": 4, "skipped": 0, "unsupported": 0, "deferred": 0, "errored": 1},
+        ],
+    }));
+    let mut failed = job(2, "failed");
+    failed.kind = "harvest_mirror_pass".into();
+    failed.last_error = Some("Harvest did not answer".into());
+    probe.history.borrow_mut().extend([failed, pass]);
+    let html = Ui::at(&probe, "/admin/importers/harvest/mirror/passes").html();
+    assert_eq!(
+        probe.history_kinds.borrow().as_deref(),
+        Some(&["harvest_mirror_pass".to_owned()][..])
+    );
+    for text in [
+        "Everything",
+        ">15<",
+        ">6<",
+        "Time entries",
+        "Unsupported",
+        "Harvest did not answer",
+    ] {
+        assert!(html.contains(text), "{text}: {html}");
     }
 }
 
@@ -1335,7 +1988,7 @@ async fn history_labels_mode_source_and_date() {
         let ui = Ui::at(&probe, "/admin/importers/harvest");
         let html = ui.html();
         assert!(html.contains(source) && html.contains(label), "{html}");
-        assert!(html.contains("15 Sep 2026, 10:30 UTC"), "{html}");
+        assert!(html.contains("15 Sep, 10:30"), "{html}");
         assert!(
             html.contains(&format!("href=\"{}\"", run_path(1))),
             "{html}"
@@ -1594,19 +2247,50 @@ fn stale_confirmation_keeps_the_dialog_and_shows_the_error() {
 
 mod server_fns {
     use super::*;
-    use horae_types::harvest_parity::{ParityMonths, ParityOverview, ParitySchedule};
+    use horae_types::harvest_parity::{
+        ParityCause, ParityDifferences, ParityMonths, ParityOverview, ParityRecords, ParitySchedule,
+    };
 
-    /// The parity panel beside the import: no run yet, and none can start.
+    /// No run yet, and none can start, unless the test gives an overview.
     pub async fn harvest_parity_overview() -> Result<ParityOverview, ServerFnError> {
-        Ok(ParityOverview {
+        let probe = consume_context::<Probe>();
+        if *probe.parity_down.borrow() {
+            return Err(ServerFnError::new("parity does not answer"));
+        }
+        let given = probe.parity.borrow().clone();
+        Ok(given.unwrap_or(ParityOverview {
             schedule: None,
             runs: Vec::new(),
             days_since_unexplained: None,
             ready: false,
-        })
+            checking: false,
+            mirror_ready: false,
+        }))
     }
 
-    pub async fn run_harvest_parity(_months: ParityMonths) -> Result<Uuid, ServerFnError> {
+    pub async fn harvest_parity_differences(
+        _run_id: Uuid,
+    ) -> Result<ParityDifferences, ServerFnError> {
+        let given = consume_context::<Probe>().differences.borrow().clone();
+        given.ok_or_else(|| ServerFnError::new("no differences in this test"))
+    }
+
+    pub async fn harvest_parity_records(
+        _run_id: Uuid,
+        group: ParityCause,
+        _offset: i64,
+    ) -> Result<ParityRecords, ServerFnError> {
+        let probe = consume_context::<Probe>();
+        probe.record_reads.borrow_mut().push(group);
+        let given = probe.records.borrow().clone();
+        given.ok_or_else(|| ServerFnError::new("no records in this test"))
+    }
+
+    pub async fn run_harvest_parity(months: ParityMonths) -> Result<Uuid, ServerFnError> {
+        consume_context::<Probe>()
+            .parity_runs
+            .borrow_mut()
+            .push(months);
         Err(ServerFnError::new("parity is not started by these tests"))
     }
 
@@ -1686,8 +2370,19 @@ mod server_fns {
         Ok(probe.connection.borrow().clone())
     }
 
+    /// Accepted, unless the test refuses it.
+    pub async fn check_harvest_connection() -> Result<ConnectionCheck, ServerFnError> {
+        let probe = consume_context::<Probe>();
+        if probe.check_refused.get() {
+            return Ok(ConnectionCheck::Refused);
+        }
+        let identity = probe.checked_identity.borrow().clone();
+        probe.connection.borrow_mut().identity = identity;
+        Ok(ConnectionCheck::Accepted)
+    }
+
     /// The mirror panel's functions. Its status is refused, as for anyone
-    /// the mirror is not shown to, so the panel stays out of these tests.
+    /// the mirror is not shown to, unless the test gives one.
     pub mod mirror {
         use super::super::models::harvest_mirror::{MirrorStatus, PassScope};
         use dioxus::prelude::ServerFnError;
@@ -1701,7 +2396,12 @@ mod server_fns {
         }
 
         pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
-            refused()
+            let probe = dioxus::prelude::consume_context::<super::super::Probe>();
+            if probe.mirror_down.get() {
+                return Err(ServerFnError::new("the mirror does not answer"));
+            }
+            let given = probe.mirror.borrow().clone();
+            given.map_or_else(refused, Ok)
         }
         pub async fn pause_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
             refused()
@@ -1720,10 +2420,18 @@ mod server_fns {
     pub async fn list_harvest_import_jobs(
         before: Option<Uuid>,
         limit: Option<i64>,
-        _kind: Option<String>,
+        kinds: Option<Vec<String>>,
     ) -> Result<Vec<models::JobStatus>, ServerFnError> {
         let probe = consume_context::<Probe>();
+        *probe.history_kinds.borrow_mut() = kinds;
         probe.history_cursors.borrow_mut().push(before);
+        if probe.signed_out.get() {
+            return Err(ServerFnError::ServerError {
+                message: "Sign in".into(),
+                code: 401,
+                details: None,
+            });
+        }
         if let Some(error) = probe.history_error.borrow().as_ref() {
             return Err(ServerFnError::new(error));
         }
@@ -1917,7 +2625,7 @@ fn connection_picker_distinguishes_loading_unavailable_and_unconfigured() {
 fn connection_management_groups_actions_and_never_promises_automatic_repair() {
     for (connected, expired, label) in [
         (true, false, "Connected"),
-        (true, true, "Token expired"),
+        (true, true, "Connected"),
         (false, false, "Disconnected"),
     ] {
         let probe = Probe::default();
@@ -1933,12 +2641,14 @@ fn connection_management_groups_actions_and_never_promises_automatic_repair() {
         assert!(ui.html().contains(label));
         assert!(ui.html().contains("account-A"));
         let html = ui.html();
-        // One Connection menu holds every connection action.
+        assert!(!html.contains("Token expired"), "{html}");
+        // One menu holds the CSV import and every connection action.
         assert!(
             html.contains("aria-controls=\"harvest-connection\""),
             "{html}"
         );
         for item in [
+            "Import a CSV",
             "Check connection",
             "OAuth app credentials",
             "Change account",
@@ -2006,17 +2716,14 @@ fn connection_actions_prevent_duplicate_submissions_and_keep_errors_local() {
 }
 
 #[test]
-fn configured_unbound_connection_explains_read_only_access() {
+fn a_configured_unbound_connection_asks_to_connect() {
     let probe = Probe::default();
     probe.connection.borrow_mut().configured = true;
     let mut ui = Ui::start(&probe);
     ui.click("choose-api");
     assert!(ui.html().contains("Not connected"));
     assert!(ui.html().contains("Connect Harvest"));
-    assert!(
-        ui.html()
-            .contains("Read-only: Horae never writes to Harvest.")
-    );
+    assert!(ui.html().contains("Connect as a Harvest administrator."));
     assert!(!ui.html().contains("data-testid=\"change-account\""));
 }
 
@@ -2524,3 +3231,6 @@ fn an_environment_secret_stays_locked_when_opened_for_a_new_secret() {
     assert!(html.contains("set in the environment"), "{html}");
     assert!(!html.contains("id=\"harvest-client-secret\""), "{html}");
 }
+
+#[path = "import_jobs_ui/parity.rs"]
+mod parity;

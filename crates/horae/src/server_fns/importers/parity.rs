@@ -3,7 +3,8 @@
 
 use super::*;
 use crate::models::harvest_parity::{
-    ParityMonths, ParityOverview, ParityRunSummary, ParitySchedule,
+    ParityCause, ParityDifferences, ParityMonths, ParityOverview, ParityRecords, ParityRunSummary,
+    ParitySchedule,
 };
 
 /// The parity panel: schedule, latest runs, readiness.
@@ -70,4 +71,36 @@ pub async fn set_harvest_parity_schedule(
         .commit(result, &*state.plugins)
         .await
         .map_err(op_error)
+}
+
+/// A run's findings grouped by cause, with the hours and money at stake.
+#[dioxus_fullstack::post("/api/import/harvest/parity/differences")]
+pub async fn harvest_parity_differences(
+    run_id: uuid::Uuid,
+) -> Result<ParityDifferences, ServerFnError> {
+    let caller = unchecked_session_caller().await?;
+    let state = crate::state::global_state().await;
+    let mut read = crate::ops::begin_read(&state.db, caller)
+        .await
+        .map_err(op_error)?;
+    let result = crate::ops::harvest_parity::differences(&mut read.tx, &read.actor, run_id).await;
+    read.finish(result).await.map_err(op_error)
+}
+
+/// A page of one group's records, from `offset`.
+#[dioxus_fullstack::post("/api/import/harvest/parity/records")]
+pub async fn harvest_parity_records(
+    run_id: uuid::Uuid,
+    group: ParityCause,
+    offset: i64,
+) -> Result<ParityRecords, ServerFnError> {
+    let caller = unchecked_session_caller().await?;
+    let state = crate::state::global_state().await;
+    let mut read = crate::ops::begin_read(&state.db, caller)
+        .await
+        .map_err(op_error)?;
+    let result =
+        crate::ops::harvest_parity::records(&mut read.tx, &read.actor, run_id, &group, offset)
+            .await;
+    read.finish(result).await.map_err(op_error)
 }

@@ -12,7 +12,7 @@ use crate::server_fns;
 pub(super) fn RunList(limit: i64) -> Element {
     let tr = crate::i18n::use_tr();
     let mut runs = use_resource(use_reactive!(|limit| async move {
-        server_fns::list_harvest_import_jobs(None, Some(limit), None).await
+        server_fns::list_harvest_import_jobs(None, Some(limit), super::import_kinds()).await
     }));
     let retry = use_callback(move |_| runs.restart());
     // The pages "Load more" appended, and whether the last one read was full.
@@ -28,7 +28,13 @@ pub(super) fn RunList(limit: i64) -> Element {
         loading_more.set(true);
         more_failed.set(false);
         spawn(async move {
-            match server_fns::list_harvest_import_jobs(Some(last), Some(limit), None).await {
+            match server_fns::list_harvest_import_jobs(
+                Some(last),
+                Some(limit),
+                super::import_kinds(),
+            )
+            .await
+            {
                 Ok(page) => {
                     let full = page.len() as i64 == limit;
                     // The button goes away with focus on it: move focus to the

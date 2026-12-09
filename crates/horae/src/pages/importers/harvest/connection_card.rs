@@ -10,8 +10,8 @@ use crate::components::page_header::PageHeader;
 use crate::route::Route;
 use crate::server_fns;
 
-/// The page header (Harvest, its connection status and the Connection menu:
-/// check, OAuth app, change account, disconnect), then one line of status.
+/// The page header: Harvest, its connection status, what to do next and the
+/// menu (CSV, check, OAuth app, change account, disconnect); then the account.
 #[component]
 pub(super) fn ConnectionCard(
     connection: Conn,
@@ -22,6 +22,11 @@ pub(super) fn ConnectionCard(
     /// only with the connection, so it misses a run started since.
     #[props(default)]
     importing: bool,
+    /// Whether a CSV can be imported: not while the mirror is on or paused.
+    csv: bool,
+    /// What there is to do next, before the menu.
+    actions: Element,
+    on_check: EventHandler<()>,
     on_changed: EventHandler<()>,
 ) -> Element {
     let tr = crate::i18n::use_tr();
@@ -39,6 +44,10 @@ pub(super) fn ConnectionCard(
     });
     let account = loaded.as_ref().and_then(|s| s.account_id.clone());
     let connected = loaded.as_ref().is_some_and(|s| s.connected);
+    let identity = loaded.as_ref().and_then(|s| s.identity.clone());
+    let limited = loaded
+        .as_ref()
+        .is_some_and(ConnectionStatus::limited_access);
     let refused = refused && connected;
     let label = if refused {
         "Access refused"
@@ -82,20 +91,29 @@ pub(super) fn ConnectionCard(
             meta: rsx! {
                 span { class: "badge {tone} badge-sm", "data-testid": "connection-status", "{label}" }
             },
-            actions: loaded.as_ref().is_some_and(|s| s.configured).then(|| rsx! {
-                Menu { id: "harvest-connection", label: "Connection", align_right: true,
+            actions: rsx! {
+                {actions}
+                Menu { id: "harvest-connection", label: tr.action_menu(), align_right: true,
                     trigger_class: "text-sm py-3 px-5",
-                    button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
-                        "data-testid": "refresh-connection".to_owned(),
-                        onclick: move |_| on_changed.call(()),
-                        "Check connection"
-                        span { class: "himp-menu-hint", "Read the connection status again" }
+                    if csv {
+                        button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
+                            "data-testid": "use-csv".to_owned(),
+                            onclick: move |_| { navigator.push(Route::HarvestCsv {}); },
+                            {tr.harvest_menu_csv()}
+                        }
                     }
-                    button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
-                        "data-testid": "harvest-oauth-app".to_owned(),
-                        onclick: move |_| { navigator.push(Route::HarvestOAuth { focus: Default::default() }); },
-                        "OAuth app credentials"
-                        span { class: "himp-menu-hint", "Client ID and secret used to connect" }
+                    if loaded.as_ref().is_some_and(|s| s.configured) {
+                        if csv { MenuDivider {} }
+                        button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
+                            "data-testid": "refresh-connection".to_owned(),
+                            onclick: move |_| on_check.call(()),
+                            {tr.harvest_menu_check()}
+                        }
+                        button { r#type: "button", role: "menuitem", tabindex: "-1", class: "menu-item",
+                            "data-testid": "harvest-oauth-app".to_owned(),
+                            onclick: move |_| { navigator.push(Route::HarvestOAuth { focus: Default::default() }); },
+                            {tr.harvest_menu_oauth()}
+                        }
                     }
                     if let Some(status) = loaded.clone().filter(|s| s.account_id.is_some()) {
                         MenuDivider {}
@@ -117,10 +135,9 @@ pub(super) fn ConnectionCard(
                                             }
                                         }
                                     },
-                                    "Change account…"
-                                    span { class: "himp-menu-hint",
-                                        if let Some(reason) = blocker { "Unavailable: {reason}" }
-                                        else { "Release this account and connect another" }
+                                    {tr.harvest_menu_change_account()}
+                                    if let Some(reason) = blocker {
+                                        span { class: "himp-menu-hint", {tr.harvest_menu_unavailable(reason)} }
                                     }
                                 }
                             }
@@ -140,10 +157,9 @@ pub(super) fn ConnectionCard(
                                                 confirm_disconnect.set(true);
                                             }
                                         },
-                                        "Disconnect…"
-                                        span { class: "himp-menu-hint",
-                                            if let Some(reason) = blocker { "Unavailable: {reason}" }
-                                            else { "Imported data stays" }
+                                        {tr.harvest_menu_disconnect()}
+                                        if let Some(reason) = blocker {
+                                            span { class: "himp-menu-hint", {tr.harvest_menu_unavailable(reason)} }
                                         }
                                     }
                                 }
@@ -151,14 +167,40 @@ pub(super) fn ConnectionCard(
                         }
                     }
                 }
-            }),
+            },
         }
-        p { class: "text-sm text-secondary flex items-center gap-2 flex-wrap mb-6",
-            if let Some(account) = &account { span { "Account " span { class: "text-mono", "{account}" } " ·" } }
-            if refused {
-                span { class: "text-danger", "Reconnect to continue." }
-            } else {
-                span { "Read-only: Horae never writes to Harvest." }
+        if let Some(account) = &account {
+            dl { class: "text-sm flex items-center gap-4 flex-wrap m-0 mb-6", "data-testid": "harvest-identity",
+                div { class: "flex items-center gap-2",
+                    dt { class: "text-secondary", {tr.harvest_account_label()} }
+                    dd { class: "flex items-center gap-2 m-0",
+                        if let Some(company) = identity.as_ref().and_then(|identity| identity.company.as_ref()) { span { "{company}" } }
+                        span { class: "text-mono text-secondary", "{account}" }
+                    }
+                }
+                if let Some(identity) = &identity {
+                    if !identity.user.is_empty() {
+                        div { class: "flex items-center gap-2",
+                            dt { class: "text-secondary", {tr.harvest_user_label()} }
+                            dd { class: "m-0", "{identity.user}" }
+                        }
+                    }
+                    if let Some(role) = identity.role {
+                        div { class: "flex items-center gap-2",
+                            dt { class: "text-secondary", {tr.harvest_role_label()} }
+                            dd { class: "m-0",
+                                if limited {
+                                    span { class: "badge badge-warning badge-sm", {tr.harvest_role(role.as_str())} }
+                                } else {
+                                    {tr.harvest_role(role.as_str())}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if limited {
+                div { class: "alert alert-warning mb-6", role: "status", "data-testid": "harvest-limited", {tr.harvest_limited()} }
             }
         }
         if let Some(message) = error() {

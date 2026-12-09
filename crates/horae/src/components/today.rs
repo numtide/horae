@@ -1,6 +1,6 @@
 //! The signed-in person's "today" in the UI, in the zone their profile names.
 
-use chrono::{Duration, NaiveDate, Utc};
+use chrono::{DateTime, Duration, NaiveDate, NaiveDateTime, Utc};
 use dioxus::prelude::*;
 
 /// Seconds the person's zone is ahead of UTC, from the session. Provided by the
@@ -24,6 +24,14 @@ pub fn today() -> NaiveDate {
         .flatten()
         .map(|UtcOffset(offset)| offset());
     offset.map_or_else(without_session, today_at)
+}
+
+/// A moment as the signed-in person's clock shows it, with the offset [`today`]
+/// uses: one from across a daylight-saving change reads an hour off. Call it
+/// from a component; without a session it is UTC.
+pub fn local_time(at: DateTime<Utc>) -> NaiveDateTime {
+    let offset = try_consume_context::<UtcOffset>().map_or(0, |UtcOffset(offset)| offset());
+    (at + Duration::seconds(offset.into())).naive_utc()
 }
 
 /// Today's date in a zone `offset_seconds` ahead of UTC.
