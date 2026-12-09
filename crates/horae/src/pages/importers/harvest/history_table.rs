@@ -4,6 +4,7 @@ use horae_core::importers::harvest::types::{ImportMode, ImportReport, SourceKind
 use super::presentation;
 use crate::components::badge::Badge;
 use crate::components::table::DataTable;
+use crate::components::today::local_time;
 use crate::i18n::Tr;
 use crate::models::{CommitAvailability, JobStatus};
 use crate::route::Route;
@@ -33,7 +34,7 @@ pub(super) fn HistoryTable(
                         tr { key: "{job.id}", class: "row-link",
                             td { class: "text-mono whitespace-nowrap",
                                 {
-                                    let date = job.created_at.format("%d %b %Y, %H:%M UTC").to_string();
+                                    let date = local_time(job.created_at).format("%d %b %Y, %H:%M").to_string();
                                     // The row's one link: named by more than its date.
                                     let name = tr.harvest_history_open(date.clone(), presentation::run_label(job), status(tr, job).1);
                                     rsx! {
@@ -51,7 +52,7 @@ pub(super) fn HistoryTable(
                                     span { class: "text-xs text-faint ml-2", "{presentation::source_label(&job.kind)}" }
                                 }
                             }
-                            td { class: "whitespace-nowrap", "{result(job)}" }
+                            td { "{result(job)}" }
                             td { class: "whitespace-nowrap",
                                 {
                                     let (variant, text) = status(tr, job);

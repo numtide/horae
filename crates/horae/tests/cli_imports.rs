@@ -424,8 +424,8 @@ async fn mirror_commands_use_the_documented_wire_contract() {
     );
     assert_eq!(body("/api/import/harvest/mirror/run")["scope"], "full");
     assert_eq!(
-        body("/api/import/harvest/history")["kind"],
-        "harvest_mirror_pass"
+        body("/api/import/harvest/history")["kinds"],
+        json!(["harvest_mirror_pass"])
     );
     server.abort();
 }

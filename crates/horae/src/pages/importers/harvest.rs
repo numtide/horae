@@ -4,6 +4,7 @@
 use dioxus::prelude::*;
 use horae_core::importers::harvest::types::{ConnectionStatus, EntityType};
 
+use crate::models::harvest_mirror::MirrorState;
 use crate::server_fns;
 
 #[path = "harvest/billing.rs"]
@@ -68,6 +69,15 @@ pub(crate) use parity::link_path as parity_link_path;
 pub use run::HarvestRun;
 pub use runs::HarvestRuns;
 
+/// The job kinds History lists. Mirror passes and parity checks have their own
+/// places, and a pass every few minutes would push the imports out.
+fn import_kinds() -> Option<Vec<String>> {
+    Some(vec![
+        "harvest_api_import".into(),
+        "harvest_csv_import".into(),
+    ])
+}
+
 /// Loaded/loading/error view of the connection resource.
 #[derive(Clone, PartialEq)]
 pub(super) enum Conn {
@@ -120,6 +130,16 @@ impl Conn {
 /// The current connection, reloaded by `restart()` after a change.
 pub(super) fn use_connection() -> Resource<Result<ConnectionStatus, ServerFnError>> {
     use_resource(|| async move { server_fns::harvest_connection_status().await })
+}
+
+/// Whether the mirror is on or paused, so the server refuses imports. `None`
+/// until known; a status that can't be read leaves it to the server.
+fn use_mirrored() -> Option<bool> {
+    let status = use_resource(server_fns::mirror::harvest_mirror_status);
+    let status = status.read();
+    status
+        .as_ref()
+        .map(|status| matches!(status, Ok(mirror) if mirror.state != MirrorState::Off))
 }
 
 fn entity_label(e: EntityType) -> &'static str {

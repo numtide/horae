@@ -371,7 +371,8 @@ pub async fn commit_preview_in(
         .context("preview disappeared")?
         .commit_availability;
     match availability {
-        CommitAvailability::Available => {}
+        // Queueing it below refuses a mirrored organization, under the gate.
+        CommitAvailability::Available | CommitAvailability::Mirrored => {}
         CommitAvailability::NewerImport => anyhow::bail!(CommitRefused::NewerImport),
         CommitAvailability::PreviousAccount => anyhow::bail!(CommitRefused::PreviousAccount),
         CommitAvailability::MissingUpload => anyhow::bail!(CommitRefused::MissingUpload),
@@ -474,6 +475,7 @@ fn retry_availability(
     generation: i64,
     current_generation: i64,
     has_upload: bool,
+    mirrored: bool,
 ) -> crate::models::RetryAvailability {
     use crate::models::RetryAvailability;
     let Ok(payload) = decode_payload(payload) else {
@@ -490,13 +492,14 @@ fn retry_availability(
             RetryAvailability::PreviousAccount
         }
         JobPayload::HarvestCsv { .. } if !has_upload => RetryAvailability::MissingUpload,
+        _ if mirrored => RetryAvailability::Mirrored,
         _ => RetryAvailability::Available,
     }
 }
 
 /// The request's mode and source, and whether a finished preview may still be
 /// committed: once, as the latest live run of its source, against the same
-/// account, with its CSV upload retained. `newer_import` ignores failed and
+/// account, with its CSV upload retained and no mirror. `newer_import` ignores failed and
 /// cancelled runs and the preview's own commit.
 #[allow(clippy::too_many_arguments)]
 fn preview_fields(
@@ -508,6 +511,7 @@ fn preview_fields(
     has_upload: bool,
     newer_import: bool,
     committed: bool,
+    mirrored: bool,
 ) -> (
     Option<ImportMode>,
     Option<SourceKind>,
@@ -535,6 +539,8 @@ fn preview_fields(
         CommitAvailability::PreviousAccount
     } else if source == SourceKind::Csv && !has_upload {
         CommitAvailability::MissingUpload
+    } else if mirrored {
+        CommitAvailability::Mirrored
     } else {
         CommitAvailability::Available
     };
@@ -558,6 +564,8 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
                             WHERE g.org_id = horae_jobs.org_id), 0) AS "current_generation!",
                   EXISTS(SELECT 1 FROM horae_job_uploads u
                          WHERE u.job_id = horae_jobs.id AND u.org_id = horae_jobs.org_id) AS "has_upload!",
+                  EXISTS(SELECT 1 FROM harvest_mirrors m
+                         WHERE m.org_id = horae_jobs.org_id AND m.state <> 'off') AS "mirrored!",
                   EXISTS(SELECT 1 FROM horae_jobs n
                          WHERE n.org_id = horae_jobs.org_id AND n.kind = horae_jobs.kind
                            AND (n.created_at, n.id) > (horae_jobs.created_at, horae_jobs.id)
@@ -583,6 +591,7 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
             r.has_upload,
             r.newer_import,
             r.committed_as.is_some(),
+            r.mirrored,
         );
         crate::models::JobStatus {
             mode,
@@ -597,6 +606,7 @@ pub async fn status<'e, E: sqlx::PgExecutor<'e>>(
                 r.account_generation,
                 r.current_generation,
                 r.has_upload,
+                r.mirrored,
             ),
             id: r.id,
             kind: r.kind,
@@ -619,16 +629,16 @@ pub async fn list<'e, E: sqlx::PgExecutor<'e>>(
     limit: i64,
     before: Option<Uuid>,
 ) -> anyhow::Result<Vec<crate::models::JobStatus>> {
-    list_of(exec, org_id, limit, before, None).await
+    list_of(exec, org_id, limit, before, &[]).await
 }
 
-/// [`list`], only the jobs of `kind` when one is given.
+/// [`list`], only the jobs of `kinds` when any is given.
 pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     org_id: Uuid,
     limit: i64,
     before: Option<Uuid>,
-    kind: Option<&str>,
+    kinds: &[String],
 ) -> anyhow::Result<Vec<crate::models::JobStatus>> {
     let rows = sqlx::query!(
         r#"SELECT id, kind, status, phase, processed_count, total_count,
@@ -642,6 +652,8 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
                             WHERE g.org_id = horae_jobs.org_id), 0) AS "current_generation!",
                   EXISTS(SELECT 1 FROM horae_job_uploads u
                          WHERE u.job_id = horae_jobs.id AND u.org_id = horae_jobs.org_id) AS "has_upload!",
+                  EXISTS(SELECT 1 FROM harvest_mirrors m
+                         WHERE m.org_id = horae_jobs.org_id AND m.state <> 'off') AS "mirrored!",
                   EXISTS(SELECT 1 FROM horae_jobs n
                          WHERE n.org_id = horae_jobs.org_id AND n.kind = horae_jobs.kind
                            AND (n.created_at, n.id) > (horae_jobs.created_at, horae_jobs.id)
@@ -659,13 +671,13 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
               AND ($3::uuid IS NULL OR (created_at, id) < (
                   SELECT created_at, id FROM horae_jobs WHERE id = $3 AND org_id = $1
               ))
-              AND ($4::text IS NULL OR kind = $4)
+              AND (cardinality($4::text[]) = 0 OR kind = ANY($4))
             ORDER BY created_at DESC, id DESC
             LIMIT $2"#,
         org_id,
         limit.clamp(1, 100),
         before,
-        kind,
+        kinds,
     )
     .fetch_all(exec)
     .await?;
@@ -681,6 +693,7 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
                 r.has_upload,
                 r.newer_import,
                 r.committed_as.is_some(),
+                r.mirrored,
             );
             crate::models::JobStatus {
                 mode,
@@ -695,6 +708,7 @@ pub async fn list_of<'e, E: sqlx::PgExecutor<'e>>(
                     r.account_generation,
                     r.current_generation,
                     r.has_upload,
+                    r.mirrored,
                 ),
                 id: r.id,
                 kind: r.kind,
@@ -1050,7 +1064,7 @@ mod tests {
             ("harvest_api_import", encode_payload(&payload).unwrap()),
         ] {
             assert_eq!(
-                retry_availability(kind, "failed", encoded, 0, 0, true),
+                retry_availability(kind, "failed", encoded, 0, 0, true, false),
                 RetryAvailability::Unknown
             );
         }
@@ -1061,7 +1075,8 @@ mod tests {
                 encode_payload(&payload).unwrap(),
                 0,
                 9,
-                true
+                true,
+                false
             ),
             RetryAvailability::Available
         );
@@ -2205,6 +2220,46 @@ mod tests {
         pool: sqlx::PgPool,
     ) {
         failed_csv_report(pool, ImportMode::DryRun).await;
+    }
+
+    #[sqlx::test(migrator = "crate::db::MIGRATOR")]
+    async fn history_lists_only_the_kinds_asked_for(pool: sqlx::PgPool) {
+        let org_id = org(&pool).await;
+        for kind in [
+            "harvest_csv_import",
+            "harvest_mirror_pass",
+            "harvest_api_import",
+        ] {
+            let id = enqueue(
+                &pool,
+                org_id,
+                &JobPayload::Synthetic,
+                kind,
+                JobPolicy::default(),
+            )
+            .await
+            .unwrap();
+            sqlx::query!("UPDATE horae_jobs SET kind = $2 WHERE id = $1", id, kind)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        let listed = async |kinds: &[&str]| {
+            let kinds: Vec<String> = kinds.iter().map(ToString::to_string).collect();
+            let mut found: Vec<String> = list_of(&pool, org_id, 20, None, &kinds)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|job| job.kind)
+                .collect();
+            found.sort();
+            found
+        };
+        assert_eq!(
+            listed(&["harvest_api_import", "harvest_csv_import"]).await,
+            ["harvest_api_import", "harvest_csv_import"]
+        );
+        assert_eq!(listed(&[]).await.len(), 3);
     }
 
     #[sqlx::test(migrator = "crate::db::MIGRATOR")]

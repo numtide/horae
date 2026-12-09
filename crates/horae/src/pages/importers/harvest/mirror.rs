@@ -4,6 +4,8 @@ use dioxus::prelude::*;
 use super::presentation;
 use crate::components::confirm_dialog::{ConfirmDialog, ConfirmTone};
 use crate::components::screen_state::error_line;
+use crate::components::table::DataTable;
+use crate::components::today::local_time;
 use crate::i18n::{Tr, use_tr};
 use crate::models::harvest_mirror::{
     DifferenceKind, MirrorDifference, MirrorEntity, MirrorState, MirrorStatus, PassScope,
@@ -26,9 +28,12 @@ enum Change {
 /// administrators (spec 027, US4). Hidden from anyone else, and while the
 /// mirror is off on a server that does not run it.
 #[component]
-pub(super) fn MirrorPanel() -> Element {
+pub(super) fn MirrorPanel(
+    /// Read by the page, which depends on it too.
+    status: Resource<Result<MirrorStatus, ServerFnError>>,
+) -> Element {
     let tr = use_tr();
-    let mut status = use_resource(server::harvest_mirror_status);
+    let mut status = status;
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
     let mut notice = use_signal(|| None::<String>);
@@ -144,7 +149,8 @@ pub(super) fn MirrorPanel() -> Element {
                             onclick: move |_| confirming.set(Some(Change::Pause)), {tr.harvest_mirror_pause()} }
                     }
                     if paused {
-                        button { r#type: "button", class: "btn btn-primary", "data-testid": "mirror-resume", disabled: busy_now,
+                        button { r#type: "button", class: "btn btn-secondary", "data-testid": "mirror-resume",
+                            disabled: busy_now || mirror.reconnect_required,
                             onclick: move |_| confirming.set(Some(Change::Resume)), {tr.harvest_mirror_resume()} }
                     }
                 }
@@ -258,8 +264,8 @@ fn Facts(mirror: MirrorStatus) -> Element {
                         p { class: "text-sm text-secondary m-0", {tr.harvest_drafts_unchecked()} }
                     }
                     if let Some(report) = pass.report {
-                        div { class: "table-wrap",
-                            table { class: "table table-compact",
+                        DataTable { label: tr.harvest_mirror_last_pass_title(), compact: true,
+                            table {
                                 thead {
                                     tr {
                                         th { scope: "col", {tr.harvest_mirror_entity_label()} }
@@ -379,7 +385,7 @@ fn clock(secs: i64) -> String {
 }
 
 fn when(at: DateTime<Utc>) -> String {
-    at.format("%d %b %Y, %H:%M UTC").to_string()
+    local_time(at).format("%d %b %Y, %H:%M").to_string()
 }
 
 fn state_label(tr: Tr, state: MirrorState, running: bool) -> String {

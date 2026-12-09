@@ -273,7 +273,7 @@ async fn execute(
                 let value = client
                     .post(
                         "/api/import/harvest/history",
-                        &json!({"before":before,"limit":limit,"kind":kind}),
+                        &json!({"before":before,"limit":limit,"kinds":kind.as_ref().map(|kind| [kind])}),
                         None,
                     )
                     .await?;

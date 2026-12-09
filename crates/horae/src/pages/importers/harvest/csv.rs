@@ -2,7 +2,7 @@ use dioxus::html::FileData;
 use dioxus::prelude::*;
 use horae_core::importers::harvest::types::ImportMode;
 
-use super::IMPORT_SUB;
+use super::{IMPORT_SUB, use_mirrored};
 use crate::components::back_link::BackLink;
 use crate::components::page_header::PageHeader;
 use crate::route::Route;
@@ -12,7 +12,9 @@ use crate::server_fns;
 /// the retained upload, so the file is chosen only once.
 #[component]
 pub fn HarvestCsv() -> Element {
+    let tr = crate::i18n::use_tr();
     let navigator = use_navigator();
+    let mirrored = use_mirrored();
     let mut file = use_signal(|| None::<FileData>);
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -50,6 +52,9 @@ pub fn HarvestCsv() -> Element {
                 Link { to: Route::HarvestOverview { outcome: Default::default() }, class: "text-sm", "data-testid": "use-api", "Use the Harvest API instead" }
             }
             match file.read().as_ref() {
+                _ if mirrored == Some(true) => rsx! {
+                    div { class: "alert alert-info", role: "status", "data-testid": "import-mirrored", {tr.harvest_import_mirrored()} }
+                },
                 None => rsx! {
                     label { class: "dropzone himp-file-picker relative",
                         input {

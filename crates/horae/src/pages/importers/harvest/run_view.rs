@@ -9,10 +9,11 @@ use super::entity_table::EntityTable;
 use super::error_groups::ErrorGroups;
 use super::missing_people::MissingPeople;
 use super::run_panel::RunPanel;
-use super::{Conn, pause, presentation, use_connection};
+use super::{Conn, pause, presentation, use_connection, use_mirrored};
 use crate::components::back_link::BackLink;
 use crate::components::page_header::PageHeader;
 use crate::components::screen_state::{ErrorState, Loading, error_line};
+use crate::components::today::local_time;
 use crate::models::JobStatus;
 use crate::route::Route;
 use crate::server_fns;
@@ -27,6 +28,7 @@ const BACK_TO_RUNS: &str = "Back to Harvest runs";
 pub(super) fn RunView(id: Uuid) -> Element {
     let navigator = use_navigator();
     let status = use_connection();
+    let mirrored = use_mirrored();
     let mut job = use_signal(|| None::<Result<JobStatus, String>>);
     // Bumped to read the run again: after any action, a failed status read,
     // or the page coming back into view. A finished run is read once each
@@ -141,7 +143,7 @@ pub(super) fn RunView(id: Uuid) -> Element {
     rsx! {
         div { class: "himp-page min-w-0", "data-run": "{id}",
             PageHeader {
-                title: format!("{title} of {}", run.created_at.format("%d %b %Y, %H:%M UTC")),
+                title: format!("{title} of {}", local_time(run.created_at).format("%d %b %Y, %H:%M")),
                 meta: (run.source != Some(SourceKind::HarvestApi)).then(|| rsx! {
                     span { class: "text-secondary", "{presentation::source_label(&run.kind)}" }
                 }),
@@ -151,6 +153,7 @@ pub(super) fn RunView(id: Uuid) -> Element {
                     job: run.clone(),
                     account: connection.as_ref().and_then(|s| s.account_id.clone()),
                     generation: connection.as_ref().map(|s| s.account_generation),
+                    can_start: mirrored == Some(false),
                     on_change,
                 }
             }

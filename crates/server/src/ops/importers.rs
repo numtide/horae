@@ -151,16 +151,17 @@ pub async fn status(tx: &mut Tx, actor: &Actor, id: Uuid) -> Result<Option<JobSt
         .map_err(storage)
 }
 
-/// The organization's jobs, newest first, before the job `before`.
+/// The organization's jobs, newest first, before the job `before`; only those
+/// of `kinds` when any is given.
 pub async fn history(
     tx: &mut Tx,
     actor: &Actor,
     limit: i64,
     before: Option<Uuid>,
-    kind: Option<&str>,
+    kinds: &[String],
 ) -> Result<Vec<JobStatus>, OpError> {
     actor.require_administrator()?;
-    jobs::list_of(&mut **tx, actor.org_id(), limit, before, kind)
+    jobs::list_of(&mut **tx, actor.org_id(), limit, before, kinds)
         .await
         .map_err(storage)
 }

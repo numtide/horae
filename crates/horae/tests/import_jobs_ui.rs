@@ -196,6 +196,10 @@ struct Probe {
     parity_runs: Rc<RefCell<Vec<horae_types::harvest_parity::ParityMonths>>>,
     /// The parity overview does not answer.
     parity_down: Rc<RefCell<bool>>,
+    mirror: Rc<RefCell<Option<models::harvest_mirror::MirrorStatus>>>,
+    history_kinds: Rc<RefCell<Option<Vec<String>>>>,
+    /// Seconds the signed-in person's clock is ahead of UTC.
+    utc_offset: Rc<std::cell::Cell<i32>>,
 }
 
 impl Probe {
@@ -226,6 +230,9 @@ impl PartialEq for AppProps {
 
 fn app(props: AppProps) -> Element {
     use_context_provider(|| props.probe.clone());
+    let seconds = props.probe.utc_offset.get();
+    let offset = use_memo(move || seconds);
+    use_context_provider(|| today::UtcOffset(offset));
     let history = props.history.clone();
     rsx! {
         HistoryProvider {
@@ -1198,6 +1205,256 @@ async fn a_refused_connection_turns_the_connection_line_red() {
     assert!(html.contains("Reconnect Harvest"), "{html}");
 }
 
+fn mirror(
+    state: models::harvest_mirror::MirrorState,
+    reason: Option<models::harvest_mirror::PauseReason>,
+    reconnect_required: bool,
+) -> models::harvest_mirror::MirrorStatus {
+    serde_json::from_value(serde_json::json!({
+        "state": state, "pause_reason": reason, "reconnect_required": reconnect_required,
+        "interval_secs": 300, "watermarks": [], "recent_errors": [], "differences": [],
+        "server_switch": true, "limited_access": false,
+    }))
+    .unwrap()
+}
+
+/// The Harvest page of an imported account whose mirror is in `status`.
+fn mirrored_page(status: models::harvest_mirror::MirrorStatus) -> (Probe, Ui) {
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        has_provenance: true,
+        ..ConnectionStatus::default()
+    };
+    // A preview that could be imported, were it not for the mirror.
+    let mut preview = finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::HarvestApi, ImportMode::DryRun),
+    );
+    preview.source = Some(SourceKind::HarvestApi);
+    preview.commit_availability = models::CommitAvailability::Available;
+    probe.history.borrow_mut().push(preview);
+    *probe.mirror.borrow_mut() = Some(status);
+    let ui = Ui::at(&probe, "/admin/importers/harvest");
+    (probe, ui)
+}
+
+#[tokio::test]
+async fn a_mirrored_page_offers_no_import_the_server_would_refuse() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    for status in [
+        mirror(MirrorState::On, None, false),
+        mirror(MirrorState::Paused, Some(PauseReason::Administrator), false),
+    ] {
+        let (_probe, ui) = mirrored_page(status);
+        let html = ui.html();
+        for action in IMPORT_ACTIONS.into_iter().chain(["reconnect"]) {
+            assert!(
+                !html.contains(&format!("data-testid=\"{action}\"")),
+                "{action}: {html}"
+            );
+        }
+        assert!(
+            html.contains("data-testid=\"connection-status\">Connected"),
+            "{html}"
+        );
+    }
+}
+
+/// Everything that starts, continues or uploads an import.
+const IMPORT_ACTIONS: [&str; 8] = [
+    "preview-api",
+    "new-preview",
+    "commit-preview",
+    "retry-run",
+    "resync",
+    "use-csv",
+    "csv-file",
+    "preview-csv",
+];
+
+fn assert_no_import(html: &str) {
+    for action in IMPORT_ACTIONS {
+        assert!(
+            !html.contains(&format!("data-testid=\"{action}\"")),
+            "{action}: {html}"
+        );
+    }
+    assert!(
+        !html.contains("href=\"/admin/importers/harvest/csv\""),
+        "{html}"
+    );
+}
+
+#[tokio::test]
+async fn a_mirrored_run_page_offers_no_import() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    for status in [
+        mirror(MirrorState::On, None, false),
+        mirror(MirrorState::Paused, Some(PauseReason::Administrator), false),
+    ] {
+        for (source, kind) in [
+            (SourceKind::HarvestApi, "harvest_api_import"),
+            (SourceKind::Csv, "harvest_csv_import"),
+        ] {
+            let run = |mode, state: &str| {
+                let mut run = finished(1, mode, ImportReport::new(source, mode));
+                run.kind = kind.into();
+                run.source = Some(source);
+                run.status = state.into();
+                // As the server answers while mirrored.
+                run.retry_availability = models::RetryAvailability::Mirrored;
+                if run.commit_availability == models::CommitAvailability::Available {
+                    run.commit_availability = models::CommitAvailability::Mirrored;
+                }
+                run
+            };
+            for (mode, state, explained) in [
+                (ImportMode::DryRun, "succeeded", true),
+                (ImportMode::DryRun, "failed", true),
+                (ImportMode::DryRun, "cancelled", true),
+                (ImportMode::Commit, "failed", true),
+                (ImportMode::Commit, "succeeded", false),
+            ] {
+                let probe = Probe::default();
+                *probe.mirror.borrow_mut() = Some(status.clone());
+                let html = open_run(&probe, run(mode, state)).html();
+                assert_no_import(&html);
+                assert_eq!(
+                    html.contains("so nothing can be imported"),
+                    explained,
+                    "{mode:?} {state}: {html}"
+                );
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_csv_page_takes_no_file_while_mirrored() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    for status in [
+        mirror(MirrorState::On, None, false),
+        mirror(MirrorState::Paused, Some(PauseReason::Administrator), false),
+    ] {
+        let probe = Probe::default();
+        *probe.mirror.borrow_mut() = Some(status);
+        let html = Ui::at(&probe, "/admin/importers/harvest/csv").html();
+        assert_no_import(&html);
+        assert!(html.contains("so nothing can be imported"), "{html}");
+    }
+    let probe = Probe::default();
+    *probe.mirror.borrow_mut() = Some(mirror(MirrorState::Off, None, false));
+    let html = Ui::at(&probe, "/admin/importers/harvest/csv").html();
+    assert!(html.contains("data-testid=\"csv-file\""), "{html}");
+}
+
+#[tokio::test]
+async fn a_mirrored_page_without_a_connection_offers_no_csv() {
+    use models::harvest_mirror::MirrorState;
+    for configured in [true, false] {
+        let probe = Probe::default();
+        *probe.connection.borrow_mut() = ConnectionStatus {
+            configured,
+            account_id: Some("A".into()),
+            has_provenance: true,
+            ..ConnectionStatus::default()
+        };
+        *probe.mirror.borrow_mut() = Some(mirror(MirrorState::On, None, false));
+        let html = Ui::at(&probe, "/admin/importers/harvest").html();
+        assert_no_import(&html);
+        let next = if configured {
+            "connect-harvest"
+        } else {
+            "setup-harvest-oauth"
+        };
+        assert!(html.contains(&format!("data-testid=\"{next}\"")), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn an_old_failed_import_is_no_refusal_while_the_mirror_works() {
+    use models::harvest_mirror::MirrorState;
+    let probe = Probe::default();
+    *probe.connection.borrow_mut() = ConnectionStatus {
+        configured: true,
+        connected: true,
+        account_id: Some("A".into()),
+        ..ConnectionStatus::default()
+    };
+    let mut run = job(1, "failed");
+    run.kind = "harvest_api_import".into();
+    run.source = Some(SourceKind::HarvestApi);
+    run.error_kind = Some(models::JobErrorKind::ReconnectRequired);
+    probe.history.borrow_mut().push(run);
+    *probe.mirror.borrow_mut() = Some(mirror(MirrorState::On, None, false));
+    let html = Ui::at(&probe, "/admin/importers/harvest").html();
+    assert!(!html.contains("Access refused"), "{html}");
+    assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+}
+
+#[tokio::test]
+async fn runs_are_dated_by_the_persons_clock() {
+    let probe = Probe::default();
+    probe.utc_offset.set(2 * 3600);
+    let mut run = finished(
+        1,
+        ImportMode::DryRun,
+        ImportReport::new(SourceKind::Csv, ImportMode::DryRun),
+    );
+    run.created_at = chrono::DateTime::parse_from_rfc3339("2026-09-15T10:30:00Z")
+        .unwrap()
+        .to_utc();
+    probe.history.borrow_mut().push(run.clone());
+    for html in [
+        Ui::at(&probe, "/admin/importers/harvest").html(),
+        open_run(&probe, run).html(),
+    ] {
+        assert!(html.contains("15 Sep 2026, 12:30"), "{html}");
+        assert!(!html.contains("UTC"), "{html}");
+    }
+}
+
+#[tokio::test]
+async fn a_mirror_harvest_refused_asks_to_reconnect_until_someone_does() {
+    use models::harvest_mirror::{MirrorState, PauseReason};
+    let refused = Some(PauseReason::ConnectionRefused);
+    let (_probe, ui) = mirrored_page(mirror(MirrorState::Paused, refused, true));
+    let html = ui.html();
+    assert!(html.contains("Access refused"), "{html}");
+    assert!(html.contains("data-testid=\"reconnect\""), "{html}");
+    let resume = opening_tag(&html, "data-testid=\"mirror-resume\"");
+    assert!(resume.contains("disabled"), "{resume}");
+
+    let (_probe, ui) = mirrored_page(mirror(MirrorState::Paused, refused, false));
+    let html = ui.html();
+    assert!(!html.contains("Access refused"), "{html}");
+    assert!(!html.contains("data-testid=\"reconnect\""), "{html}");
+    let resume = opening_tag(&html, "data-testid=\"mirror-resume\"");
+    assert!(!resume.contains("disabled"), "{resume}");
+}
+
+#[tokio::test]
+async fn history_asks_for_imports_only() {
+    for path in ["/admin/importers/harvest", "/admin/importers/harvest/runs"] {
+        let probe = Probe::default();
+        let _ui = Ui::at(&probe, path);
+        assert_eq!(
+            probe.history_kinds.borrow().as_deref(),
+            Some(
+                &[
+                    "harvest_api_import".to_owned(),
+                    "harvest_csv_import".to_owned()
+                ][..]
+            ),
+            "{path}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn a_run_stopped_on_a_401_can_be_continued_after_reconnecting() {
     let probe = Probe::default();
@@ -1347,7 +1604,7 @@ async fn history_labels_mode_source_and_date() {
         let ui = Ui::at(&probe, "/admin/importers/harvest");
         let html = ui.html();
         assert!(html.contains(source) && html.contains(label), "{html}");
-        assert!(html.contains("15 Sep 2026, 10:30 UTC"), "{html}");
+        assert!(html.contains("15 Sep 2026, 10:30"), "{html}");
         assert!(
             html.contains(&format!("href=\"{}\"", run_path(1))),
             "{html}"
@@ -1730,7 +1987,7 @@ mod server_fns {
     }
 
     /// The mirror panel's functions. Its status is refused, as for anyone
-    /// the mirror is not shown to, so the panel stays out of these tests.
+    /// the mirror is not shown to, unless the test gives one.
     pub mod mirror {
         use super::super::models::harvest_mirror::{MirrorStatus, PassScope};
         use dioxus::prelude::ServerFnError;
@@ -1744,7 +2001,9 @@ mod server_fns {
         }
 
         pub async fn harvest_mirror_status() -> Result<MirrorStatus, ServerFnError> {
-            refused()
+            let probe = dioxus::prelude::consume_context::<super::super::Probe>();
+            let given = probe.mirror.borrow().clone();
+            given.map_or_else(refused, Ok)
         }
         pub async fn pause_harvest_mirror() -> Result<MirrorStatus, ServerFnError> {
             refused()
@@ -1763,9 +2022,10 @@ mod server_fns {
     pub async fn list_harvest_import_jobs(
         before: Option<Uuid>,
         limit: Option<i64>,
-        _kind: Option<String>,
+        kinds: Option<Vec<String>>,
     ) -> Result<Vec<models::JobStatus>, ServerFnError> {
         let probe = consume_context::<Probe>();
+        *probe.history_kinds.borrow_mut() = kinds;
         probe.history_cursors.borrow_mut().push(before);
         if let Some(error) = probe.history_error.borrow().as_ref() {
             return Err(ServerFnError::new(error));

@@ -168,7 +168,7 @@ async fn run(
         Operation::Cancel => cancel(pool, org, actor, job).await.map(|_| ()),
         Operation::Retry => retry(pool, org, actor, job).await.map(|_| ()),
         Operation::Status => status(pool, org, actor, job).await.map(|_| ()),
-        Operation::History => history(pool, org, actor, 20, None, None).await.map(|_| ()),
+        Operation::History => history(pool, org, actor, 20, None, &[]).await.map(|_| ()),
     }
 }
 
@@ -427,7 +427,7 @@ async fn foreign_and_missing_jobs_never_reveal_or_change_another_tenant(pool: Pg
                 .is_none()
         );
         assert!(
-            history(&pool, foreign.org_id, foreign.user_id, 20, Some(id), None)
+            history(&pool, foreign.org_id, foreign.user_id, 20, Some(id), &[])
                 .await
                 .unwrap()
                 .is_empty()
@@ -541,7 +541,7 @@ async fn authorized_job_lifecycle_and_duplicate_retention_work_with_one_connecti
             "queued"
         );
         assert_eq!(
-            history(&single, ids.org_id, ids.user_id, 100, None, None)
+            history(&single, ids.org_id, ids.user_id, 100, None, &[])
                 .await
                 .unwrap()
                 .len(),

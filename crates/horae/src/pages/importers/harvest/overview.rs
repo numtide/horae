@@ -8,8 +8,10 @@ use super::history_table::HistoryTable;
 use super::mirror::MirrorPanel;
 use super::parity::ParitySummary;
 use super::run_panel::RunPanel;
-use super::{Conn, go_to_harvest, pause, presentation, use_connection};
+use super::{Conn, go_to_harvest, import_kinds, pause, presentation, use_connection};
 use crate::components::screen_state::{EmptyState, ErrorState, LOAD_FAILED, Loading};
+use crate::components::today::local_time;
+use crate::models::harvest_mirror::MirrorState;
 use crate::models::{CommitAvailability, JobErrorKind, JobStatus, RetryAvailability};
 use crate::route::Route;
 use crate::server_fns;
@@ -18,7 +20,9 @@ use crate::server_fns;
 /// the current run's progress in place, and the latest runs.
 #[component]
 pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
+    let tr = crate::i18n::use_tr();
     let mut status = use_connection();
+    let mut mirror = use_resource(server_fns::mirror::harvest_mirror_status);
     let mut history = use_signal(|| None::<Result<Vec<JobStatus>, String>>);
     // Bumped to read the runs again after an action.
     let mut follow = use_signal(|| 0_u64);
@@ -34,7 +38,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
         async move {
             let mut was_active = false;
             loop {
-                let current = server_fns::list_harvest_import_jobs(None, Some(5), None)
+                let current = server_fns::list_harvest_import_jobs(None, Some(5), import_kinds())
                     .await
                     .map_err(|e| e.to_string());
                 let active = matches!(&current, Ok(jobs) if jobs.iter().any(JobStatus::is_active));
@@ -55,6 +59,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
 
     let changed = use_callback(move |_: ()| {
         status.restart();
+        mirror.restart();
         follow += 1;
     });
     let run_changed = use_callback(move |_: Option<uuid::Uuid>| follow += 1);
@@ -106,13 +111,31 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
     let importing = jobs
         .as_ref()
         .is_some_and(|jobs| jobs.iter().any(JobStatus::is_active));
-    let refused = latest_api.as_ref().is_some_and(|job| {
-        job.status == "failed" && job.error_kind == Some(JobErrorKind::ReconnectRequired)
-    });
-    let step = Step::of(&conn, latest_api);
+    // The server refuses imports while the mirror is on or paused.
+    let (mirror_known, mirrored, mirror_refused) = match &*mirror.read() {
+        None => (false, false, false),
+        Some(Err(_)) => (true, false, false),
+        Some(Ok(status)) => (
+            true,
+            status.state != MirrorState::Off,
+            status.reconnect_required,
+        ),
+    };
+    let refused = mirror_refused
+        || (!mirrored
+            && latest_api.as_ref().is_some_and(|job| {
+                job.status == "failed" && job.error_kind == Some(JobErrorKind::ReconnectRequired)
+            }));
+    let step = if mirror_known {
+        Step::of(&conn, latest_api, mirrored)
+    } else {
+        Step::Loading
+    };
     let (first, second) = step.progress();
     let csv_link = rsx! {
-        Link { to: Route::HarvestCsv {}, class: "text-sm", "data-testid": "use-csv", "Import a CSV export instead" }
+        if !mirrored {
+            Link { to: Route::HarvestCsv {}, class: "text-sm", "data-testid": "use-csv", "Import a CSV export instead" }
+        }
     };
 
     rsx! {
@@ -136,12 +159,12 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     }
                 }
                 match &step {
-                    Step::Loading => rsx! { Loading { label: "Checking connection… CSV import remains available." } },
+                    Step::Loading => rsx! { Loading { label: "Checking connection…" } },
                     // The detail is a transport message; the state says what to do instead.
                     Step::Unavailable(_) => rsx! {
                         ErrorState {
                             title: "Could not check Harvest connection",
-                            body: "The connection status did not load. CSV import remains available.",
+                            body: "The connection status did not load.",
                             retry_id: "recheck-connection",
                             onretry: recheck,
                             inset: true,
@@ -151,7 +174,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     Step::Setup => rsx! {
                         div { class: "flex flex-col gap-4",
                             h2 { class: "card-title m-0", "Set up the Harvest OAuth app" }
-                            p { class: "text-sm text-secondary", "Set up the Harvest OAuth app before connecting, or import a CSV export." }
+                            p { class: "text-sm text-secondary", "Set up the Harvest OAuth app before connecting." }
                             div { class: "flex gap-4 items-center flex-wrap",
                                 Link { to: Route::HarvestOAuth { focus: Default::default() }, class: "btn btn-primary", "data-testid": "setup-harvest-oauth", "Set up OAuth app" }
                                 {csv_link}
@@ -193,20 +216,29 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                     },
                     Step::Run(job) => rsx! {
                         for job in [job.clone()] {
-                            RunPanel { key: "{job.id}", job, account: account.clone(), generation, on_change: run_changed, summary: true }
+                            RunPanel { key: "{job.id}", job, account: account.clone(), generation, can_start: !mirrored, on_change: run_changed, summary: true }
                         }
                     },
                     Step::Imported(last) => rsx! {
                         div { class: "flex flex-col gap-4",
                             h2 { class: "card-title m-0", "Harvest is imported" }
-                            p { class: "text-sm text-secondary",
-                                if let Some(job) = last { "{imported_line(job)} " }
-                                "To bring in what changed in Harvest since then, sync. Edits you made in Horae are kept."
+                            if last.is_some() || !mirrored {
+                                p { class: "text-sm text-secondary",
+                                    if let Some(job) = last { "{imported_line(job)} " }
+                                    if !mirrored { "To bring in what changed in Harvest since then, sync. Edits you made in Horae are kept." }
+                                }
                             }
                             div { class: "flex gap-4 items-center flex-wrap",
-                                button { r#type: "button", class: "btn btn-primary", "data-testid": "resync".to_owned(),
-                                    disabled: busy(), onclick: move |_| start(ImportMode::Commit, SyncScope::Incremental),
-                                    "Sync changes"
+                                if mirror_refused {
+                                    button { r#type: "button", class: "btn btn-primary", "data-testid": "reconnect".to_owned(),
+                                        disabled: busy(), onclick: move |_| connect.call(()),
+                                        {tr.harvest_reconnect()}
+                                    }
+                                } else if !mirrored {
+                                    button { r#type: "button", class: "btn btn-primary", "data-testid": "resync".to_owned(),
+                                        disabled: busy(), onclick: move |_| start(ImportMode::Commit, SyncScope::Incremental),
+                                        "Sync changes"
+                                    }
                                 }
                                 if let Some(job) = last {
                                     Link { to: Route::HarvestRun { id: job.id }, class: "text-sm", "View the import" }
@@ -222,7 +254,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
             if connection.as_ref().is_some_and(|status| status.connected) {
                 ParitySummary {}
             }
-            MirrorPanel {}
+            MirrorPanel { status: mirror }
             section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "history-title",
                 // The flush table draws its own rule under the header; the other states need one.
                 div { class: if matches!(&*history.read(), Some(Ok(jobs)) if !jobs.is_empty()) { "flex items-center justify-between gap-3 px-6 py-4" } else { "flex items-center justify-between gap-3 px-6 py-4 border-b" },
@@ -261,7 +293,8 @@ enum Step {
 }
 
 impl Step {
-    fn of(conn: &Conn, latest: Option<JobStatus>) -> Self {
+    /// `mirrored`: the mirror is on or paused, so a run can only be watched.
+    fn of(conn: &Conn, latest: Option<JobStatus>, mirrored: bool) -> Self {
         let status = match conn {
             Conn::Loading => return Self::Loading,
             Conn::Err(detail) => return Self::Unavailable(detail.clone()),
@@ -278,16 +311,17 @@ impl Step {
         match latest {
             Some(job)
                 if job.is_active()
-                    || (job.can_retry()
-                        && job.retry_availability == RetryAvailability::Available)
-                    || job.commit_availability == CommitAvailability::Available =>
+                    || (!mirrored
+                        && ((job.can_retry()
+                            && job.retry_availability == RetryAvailability::Available)
+                            || job.commit_availability == CommitAvailability::Available)) =>
             {
                 Self::Run(job)
             }
             Some(job) if job.mode == Some(ImportMode::Commit) && job.status == "succeeded" => {
                 Self::Imported(Some(job))
             }
-            _ if status.has_provenance => Self::Imported(None),
+            _ if status.has_provenance || mirrored => Self::Imported(None),
             _ => Self::Ready,
         }
     }
@@ -314,10 +348,7 @@ fn imported_line(job: &JobStatus) -> String {
         return String::new();
     };
     let (ready, skipped) = presentation::ready_and_skipped(&report);
-    let when = job
-        .finished_at
-        .unwrap_or(job.created_at)
-        .format("%d %b %Y, %H:%M UTC");
+    let when = local_time(job.finished_at.unwrap_or(job.created_at)).format("%d %b %Y, %H:%M");
     format!(
         "{} records imported on {when}; {} skipped.",
         presentation::count(ready),

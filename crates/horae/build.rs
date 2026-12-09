@@ -260,7 +260,7 @@ fn families() -> Vec<Family> {
                 ("text-on-pine", "color: var(--color-on-pine)"),
                 ("text-accent", "color: var(--color-accent)"),
                 ("text-success", "color: var(--color-success)"),
-                ("text-danger", "color: var(--color-danger)"),
+                ("text-danger", "color: var(--color-danger-fg)"),
                 ("text-warning", "color: var(--color-warning)"),
             ],
         ),

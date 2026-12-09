@@ -75,6 +75,7 @@
   --color-danger-line: #4D2523;
   --color-info: #4FB79A;
   --color-info-bg: rgba(79, 183, 154, 0.12);
+  --color-info-fg: #6ECAB0;
 
   /* Foregrounds on filled controls (text/icon color over a solid fill) */
   --color-on-primary: #0d211b;   /* on pine / primary */
@@ -272,6 +273,7 @@
   --color-danger-line: #F0C4C2;
   --color-info: #1F5C4D;
   --color-info-bg: rgba(31, 92, 77, 0.10);
+  --color-info-fg: #1F5C4D;
 
   /* Foregrounds on filled controls */
   --color-on-primary: #FFFFFF;
@@ -1172,7 +1174,7 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 .badge-success { color: var(--color-success-fg); background: var(--color-success-bg); border-color: var(--color-success-line); }
 .badge-warning { color: var(--color-warning-fg); background: var(--color-warning-bg); border-color: var(--color-warning-line); }
 .badge-danger  { color: var(--color-danger-fg);  background: var(--color-danger-bg);  border-color: var(--color-danger-line); }
-.badge-info    { color: var(--color-primary-light); background: var(--color-primary-bg); border-color: var(--color-primary-border); }
+.badge-info    { color: var(--color-info-fg); background: var(--color-primary-bg); border-color: var(--color-primary-border); }
 .badge-neutral { color: var(--color-text-secondary); background: var(--color-menu); border-color: var(--color-border); }
 /* Compact pill, e.g. the profile tag in the account menu header. */
 .badge-sm { gap: 6px; padding: 3px 9px; }
@@ -1528,7 +1530,7 @@ tbody tr.table-detail > td { padding: 0 0 0 var(--space-6); background: var(--co
 .chip-success { background: var(--color-success-bg); border-color: var(--color-success-line); color: var(--color-success-fg); }
 .chip-warning { background: var(--color-warning-bg); border-color: var(--color-warning-line); color: var(--color-warning-fg); }
 .chip-danger  { background: var(--color-danger-bg);  border-color: var(--color-danger-line);  color: var(--color-danger-fg); }
-.chip-info    { background: var(--color-primary-bg); border-color: var(--color-primary-border); color: var(--color-primary-light); }
+.chip-info    { background: var(--color-primary-bg); border-color: var(--color-primary-border); color: var(--color-info-fg); }
 
 /* Toasts (Toast.dc.html): a black panel at the bottom centre in both themes,
    so its colours are fixed rather than themed. The message wraps instead of

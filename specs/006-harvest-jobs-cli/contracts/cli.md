@@ -29,7 +29,7 @@ Explicit POST paths for existing administrator-checked Dioxus functions:
 | harvest_connection_status | `/api/import/harvest/connection` | none |
 | start_harvest_api_import | `/api/import/harvest/start` | mode, sync, generation |
 | get_harvest_import_job | `/api/import/harvest/status` | job_id |
-| list_harvest_import_jobs | `/api/import/harvest/history` | before, limit |
+| list_harvest_import_jobs | `/api/import/harvest/history` | before, limit, kinds |
 | cancel_harvest_import_job | `/api/import/harvest/cancel` | job_id |
 | retry_harvest_import_job | `/api/import/harvest/retry` | job_id |
 
