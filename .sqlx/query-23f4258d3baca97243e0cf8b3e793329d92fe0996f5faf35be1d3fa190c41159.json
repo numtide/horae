@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO invoice_line_items (id, invoice_id, fee_occurrence_id, description, amount_cents)\n         SELECT gen_random_uuid(), $2, fee, 'Extra fee', 100 FROM unnest($1::uuid[]) AS f(fee)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23f4258d3baca97243e0cf8b3e793329d92fe0996f5faf35be1d3fa190c41159"
+}

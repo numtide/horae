@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM harvest_invoice_lines h\n          WHERE h.invoice_id = $1\n            AND NOT EXISTS (\n              SELECT FROM unnest($2::int4[], $3::int8[], $4::text[], $5::text[], $6::text[],\n                                 $7::text[], $8::int8[], $9::bool[], $10::bool[], $11::uuid[])\n                   AS l(position, harvest_id, kind, description, quantity, price, amount,\n                        taxed, taxed2, project)\n               WHERE (l.position, l.harvest_id, l.kind, l.description,\n                      l.quantity::numeric::text, l.price::numeric::text, l.amount, l.taxed,\n                      l.taxed2, l.project)\n                     IS NOT DISTINCT FROM\n                     (h.position, h.harvest_line_id, h.kind, h.description, h.quantity::text,\n                      h.unit_price::text, h.amount_cents, h.taxed, h.taxed2, h.project_id))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int4Array",
+        "Int8Array",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "TextArray",
+        "Int8Array",
+        "BoolArray",
+        "BoolArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a58bc75dad804047f9695a937fa00332b478b4d0fbff3ce827a58784c661b33d"
+}

@@ -11,6 +11,11 @@ const sql = query => require('node:child_process').execFileSync('psql',
 (async () => {
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH || undefined, headless: true });
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  // Keeps request interception on for the whole run. Playwright switches it on
+  // with a page's first route and off with its last; a request that starts
+  // during either switch, such as an autosave 600 ms after an edit, can stay
+  // pending forever, and the draft status then never leaves "Saving draft…".
+  await context.route('**/keep-interception-on', route => route.continue());
   let releaseMenuScript;
   const errors = [];
   const requests = new Map();
