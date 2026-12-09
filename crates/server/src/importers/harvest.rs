@@ -266,6 +266,15 @@ impl From<anyhow::Error> for ApiImportError {
 }
 
 impl ApiImportError {
+    /// Whether Harvest no longer accepts the connection.
+    pub(crate) fn is_refused_connection(error: &anyhow::Error) -> bool {
+        matches!(error.downcast_ref::<Self>(), Some(Self::ReconnectRequired))
+            || matches!(
+                error.downcast_ref::<horae_harvest::Error>(),
+                Some(horae_harvest::Error::Unauthorized)
+            )
+    }
+
     /// Failures no retry can fix until an administrator acts in Harvest or Horae.
     pub(crate) fn is_permanent(error: &anyhow::Error) -> bool {
         matches!(
@@ -860,6 +869,22 @@ pub async fn check_connection(
 }
 
 async fn check_connection_with(
+    pool: &PgPool,
+    org_id: Uuid,
+    cfg: &HarvestConfig,
+    http: api_source::http::ApiHttp,
+) -> Result<ConnectionCheck, ApiImportError> {
+    let began = Utc::now();
+    let check = ask_connection(pool, org_id, cfg, http).await?;
+    if check == ConnectionCheck::Refused {
+        credentials::mark_refused(pool, org_id, began)
+            .await
+            .map_err(anyhow::Error::from)?;
+    }
+    Ok(check)
+}
+
+async fn ask_connection(
     pool: &PgPool,
     org_id: Uuid,
     cfg: &HarvestConfig,

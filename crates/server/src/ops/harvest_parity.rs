@@ -8,6 +8,7 @@ use horae_jobs::{Cadence, Enqueue, Schedule, ZoneSource};
 use uuid::Uuid;
 
 use super::{Actor, Done, OpError, Tx};
+use crate::models::harvest_mirror::MirrorNeed;
 use crate::models::harvest_parity::{
     ParityCause, ParityDifferences, ParityFinding, ParityMonths, ParityOverview, ParityRecords,
     ParityRunSummary, ParitySchedule,
@@ -88,31 +89,55 @@ pub async fn overview(tx: &mut Tx, actor: &Actor) -> Result<ParityOverview, OpEr
         days_since_unexplained: last_unexplained.map(|at| (Utc::now() - at).num_days()),
         ready: ready(tx, org_id).await?,
         checking,
-        mirror_ready: mirror_ready(tx, org_id).await?,
+        mirror_ready: mirror_need(tx, org_id).await?.is_none(),
     })
 }
 
-/// Whether the mirror can be turned on: the latest run over every month, on
-/// the last import's data, is clean, and so is every run after it. A nightly
-/// run skips months, so it can spoil that and never restore it.
-async fn mirror_ready(tx: &mut Tx, org_id: Uuid) -> Result<bool, OpError> {
+/// What parity still needs before the mirror can be turned on. Nothing once
+/// the latest run over every month, on the last import's data and as an
+/// administrator of the connected account, is clean, so is every run after
+/// it, and no import has written since. A nightly run skips months, and one of
+/// anyone else part of the account, so they can spoil that and never restore it.
+pub(super) async fn mirror_need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
     let Some(snapshot) = parity::snapshot(tx, org_id).await? else {
-        return Ok(false);
+        return Ok(Some(MirrorNeed::ParityCheck));
     };
-    Ok(sqlx::query_scalar!(
-        r#"SELECT COALESCE(bool_and(r.unexplained = 0 AND r.pending = 0), false) AS "ready!"
+    let runs = sqlx::query!(
+        r#"SELECT r.unexplained, r.pending, whole.started_at AS "whole_at!: chrono::DateTime<Utc>"
              FROM harvest_parity_runs r
              JOIN (SELECT started_at, id FROM harvest_parity_runs
                     WHERE org_id = $1 AND status = 'succeeded' AND months_mode = 'all'
                       AND import_job_id = $2
+                      AND harvest_role = 'administrator'
+                      AND harvest_account_id = (SELECT harvest_account_id FROM harvest_credentials
+                                                 WHERE org_id = $1)
                     ORDER BY started_at DESC, id DESC LIMIT 1) whole
                ON (r.started_at, r.id) >= (whole.started_at, whole.id)
-            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')"#,
+            WHERE r.org_id = $1 AND r.status IN ('succeeded', 'partial')
+            ORDER BY r.started_at DESC, r.id DESC"#,
         org_id,
         snapshot.import_job_id,
     )
-    .fetch_one(&mut **tx)
-    .await?)
+    .fetch_all(&mut **tx)
+    .await?;
+    let Some(newest) = runs.first() else {
+        return Ok(Some(MirrorNeed::ParityCheck));
+    };
+    if parity::imported_since(&mut **tx, org_id, newest.whole_at).await? {
+        return Ok(Some(MirrorNeed::ParityCheck));
+    }
+    if newest.unexplained > 0 || newest.pending > 0 {
+        return Ok(Some(MirrorNeed::Differences {
+            unexplained: newest.unexplained,
+            new: newest.pending,
+        }));
+    }
+    // What an earlier run found is not on the page any more, and only a check
+    // of every month can tell that it is gone.
+    Ok(runs
+        .iter()
+        .any(|run| run.unexplained > 0 || run.pending > 0)
+        .then_some(MirrorNeed::ParityCheck))
 }
 
 /// Runs, newest first, a page before `before`.

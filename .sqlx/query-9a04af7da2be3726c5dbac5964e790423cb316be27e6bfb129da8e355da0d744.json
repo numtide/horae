@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs SET harvest_account_id = 'another' WHERE org_id = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9a04af7da2be3726c5dbac5964e790423cb316be27e6bfb129da8e355da0d744"
+}

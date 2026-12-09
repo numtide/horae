@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO harvest_parity_runs (id, org_id, job_id, import_job_id, months_mode, status,\n                                          finished_at, unexplained, pending,\n                                          harvest_account_id, harvest_role)\n         SELECT $1, $2, $3, j.id, 'all', 'succeeded', now(), $4, $5,\n                c.harvest_account_id, c.harvest_role\n           FROM horae_jobs j\n           JOIN harvest_credentials c ON c.org_id = j.org_id\n          WHERE j.org_id = $2 AND j.kind = 'harvest_api_import' AND j.status = 'succeeded'\n            AND j.payload -> 'payload' -> 'value' ->> 'mode' = 'Commit'\n          ORDER BY j.finished_at DESC LIMIT 1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int4",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "51448da0d4f0bebc307e2390bc4b4e751769d8533f33af3fb560a76abe9bbb45"
+}

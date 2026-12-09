@@ -10,16 +10,22 @@ use super::{Actor, Done, OpError, Tx};
 use crate::importers::harvest::account_switch;
 use crate::importers::harvest::mirror::{self, differences, job};
 use crate::models::harvest_mirror::{
-    MirrorAuthority, MirrorDifference, MirrorEntity, MirrorJobError, MirrorLastPass, MirrorState,
-    MirrorStatus, MirrorWatermark, PassScope, PauseReason,
+    MirrorAuthority, MirrorDifference, MirrorEntity, MirrorJobError, MirrorLastPass, MirrorNeed,
+    MirrorState, MirrorStatus, MirrorWatermark, PassScope, PauseReason,
 };
 
 const SWITCHED_OFF: &str =
     "The Harvest mirror is not enabled on this server (HORAE_HARVEST_MIRROR)";
 const NOT_CONNECTED: &str = "Connect Harvest before turning the mirror on";
+const NOT_ADMINISTRATOR: &str =
+    "Reconnect Harvest as a Harvest administrator before turning the mirror on";
+const UNKNOWN_ROLE: &str = "Check the Harvest connection before turning the mirror on: it has to be a Harvest administrator's";
 const NO_FULL_IMPORT: &str =
     "Run a full Harvest import of the connected account before turning the mirror on";
 const IMPORT_RUNNING: &str = "Wait for the queued and running Harvest imports to finish";
+const NOT_CHECKED: &str =
+    "Run a parity check of every month since the last import before turning the mirror on";
+const NOT_SETTLED: &str = "Parity is not ready for the mirror: settle its unexplained and new differences, then check every month again";
 const ALREADY_ON: &str = "The Harvest mirror is already on";
 const PAUSED: &str = "The Harvest mirror is paused; resume it instead";
 const NOT_ON: &str = "The Harvest mirror is not on";
@@ -50,6 +56,64 @@ async fn locked_state(
     Ok(row.map(|row| (mirror::state_of(&row.state), row.pause_reason)))
 }
 
+/// What has to happen before the mirror can be turned on, the first first.
+async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> {
+    let checks = sqlx::query!(
+        r#"SELECT
+             EXISTS(SELECT 1 FROM harvest_credentials WHERE org_id = $1) AS "stored!",
+             -- A connection Harvest refused does not count until someone connects
+             -- again, or Harvest accepts it: in a check of the connection, an
+             -- import or a parity check.
+             EXISTS(SELECT 1 FROM harvest_credentials c
+                    CROSS JOIN LATERAL (SELECT GREATEST(c.refused_at,
+                        (SELECT max(j.finished_at) FROM horae_jobs j
+                          WHERE j.org_id = $1 AND j.kind = 'harvest_api_import'
+                            AND j.status = 'failed' AND j.error_kind = 'reconnect_required')) AS at) refused
+                     WHERE c.org_id = $1
+                       AND (refused.at IS NULL
+                            OR c.connected_at > refused.at
+                            OR c.checked_at > refused.at
+                            OR EXISTS(SELECT 1 FROM horae_jobs j
+                                       WHERE j.org_id = $1 AND j.status = 'succeeded'
+                                         AND j.kind IN ('harvest_api_import', $2)
+                                         AND j.started_at > refused.at))) AS "connected!",
+             EXISTS(SELECT 1 FROM harvest_credentials
+                     WHERE org_id = $1 AND harvest_role = 'administrator') AS "administrator!",
+             -- Harvest has said who the connection acts as, whatever the role.
+             EXISTS(SELECT 1 FROM harvest_credentials
+                     WHERE org_id = $1 AND checked_at IS NOT NULL) AS "identified!",
+             EXISTS(SELECT 1 FROM horae_jobs
+                     WHERE org_id = $1 AND kind = 'harvest_api_import' AND status = 'succeeded'
+                       AND account_generation = COALESCE(
+                           (SELECT account_generation FROM harvest_connection_generations
+                             WHERE org_id = $1), 0)
+                       AND payload -> 'payload' -> 'value' ->> 'sync' = 'Full'
+                       AND payload -> 'payload' -> 'value' ->> 'mode' = 'Commit') AS "imported!",
+             EXISTS(SELECT 1 FROM horae_jobs
+                     WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')
+                       AND status IN ('queued', 'running')) AS "importing!""#,
+        org_id,
+        crate::parity::KIND,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    if !checks.stored {
+        Ok(Some(MirrorNeed::Connection))
+    } else if !checks.connected {
+        Ok(Some(MirrorNeed::Reconnection))
+    } else if !checks.identified {
+        Ok(Some(MirrorNeed::ConnectionCheck))
+    } else if !checks.administrator {
+        Ok(Some(MirrorNeed::Administrator))
+    } else if !checks.imported {
+        Ok(Some(MirrorNeed::Import))
+    } else if checks.importing {
+        Ok(Some(MirrorNeed::ImportEnd))
+    } else {
+        super::harvest_parity::mirror_need(tx, org_id).await
+    }
+}
+
 /// Turns the mirror on: stores the actor as the passes' authority, schedules
 /// a pass every `interval_secs` and queues the first.
 pub async fn enable(
@@ -65,39 +129,22 @@ pub async fn enable(
     let interval_secs = interval(interval_secs)?;
     let org_id = actor.org_id();
     // Serializes with import requests, which take the same gate.
-    let generation = account_switch::gate(tx, org_id)
-        .await
-        .map_err(storage)?
-        .account_generation;
+    account_switch::gate(tx, org_id).await.map_err(storage)?;
     match locked_state(tx, org_id).await? {
         Some((MirrorState::On, _)) => return Err(OpError::conflict(ALREADY_ON)),
         Some((MirrorState::Paused, _)) => return Err(OpError::conflict(PAUSED)),
         _ => {}
     }
-    let checks = sqlx::query!(
-        r#"SELECT
-             EXISTS(SELECT 1 FROM harvest_credentials WHERE org_id = $1) AS "connected!",
-             EXISTS(SELECT 1 FROM horae_jobs
-                     WHERE org_id = $1 AND kind = 'harvest_api_import' AND status = 'succeeded'
-                       AND account_generation = $2
-                       AND payload -> 'payload' -> 'value' ->> 'sync' = 'Full'
-                       AND payload -> 'payload' -> 'value' ->> 'mode' = 'Commit') AS "imported!",
-             EXISTS(SELECT 1 FROM horae_jobs
-                     WHERE org_id = $1 AND kind IN ('harvest_api_import', 'harvest_csv_import')
-                       AND status IN ('queued', 'running')) AS "importing!""#,
-        org_id,
-        generation,
-    )
-    .fetch_one(&mut **tx)
-    .await?;
-    if !checks.connected {
-        return Err(OpError::conflict(NOT_CONNECTED));
-    }
-    if !checks.imported {
-        return Err(OpError::conflict(NO_FULL_IMPORT));
-    }
-    if checks.importing {
-        return Err(OpError::conflict(IMPORT_RUNNING));
+    if let Some(need) = need(tx, org_id).await? {
+        return Err(OpError::conflict(match need {
+            MirrorNeed::Connection | MirrorNeed::Reconnection => NOT_CONNECTED,
+            MirrorNeed::ConnectionCheck => UNKNOWN_ROLE,
+            MirrorNeed::Administrator => NOT_ADMINISTRATOR,
+            MirrorNeed::Import => NO_FULL_IMPORT,
+            MirrorNeed::ImportEnd => IMPORT_RUNNING,
+            MirrorNeed::ParityCheck => NOT_CHECKED,
+            MirrorNeed::Differences { .. } => NOT_SETTLED,
+        }));
     }
     // Spec 026's second delivery (task rate templates, migration 0013) is
     // part of every schema this code runs against, so it needs no check.
@@ -245,7 +292,11 @@ pub async fn set_interval(
 
 pub async fn status(tx: &mut Tx, actor: &Actor) -> Result<MirrorStatus, OpError> {
     actor.require_administrator()?;
-    read(tx, actor.org_id()).await
+    let mut status = read(tx, actor.org_id()).await?;
+    if status.state == MirrorState::Off {
+        status.needs = need(tx, actor.org_id()).await?;
+    }
+    Ok(status)
 }
 
 /// Whether Harvest refused the mirror's connection and nobody has connected
@@ -304,6 +355,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
             server_switch: false,
             limited_access: false,
             replay_cap_reached_at: None,
+            needs: None,
         });
     };
     let last_pass = match row.last_pass_job_id {
@@ -445,6 +497,7 @@ async fn read(tx: &mut Tx, org_id: Uuid) -> Result<MirrorStatus, OpError> {
         server_switch: false,
         limited_access,
         replay_cap_reached_at,
+        needs: None,
     })
 }
 

@@ -6,6 +6,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use chrono::{DateTime, NaiveDate, Utc};
+use horae_core::importers::harvest::types::HarvestRole;
 use horae_core::parity::{Class, FindingKey, Layer, Rule, fingerprint};
 use sqlx::PgPool;
 use uuid::Uuid;
@@ -64,6 +65,19 @@ pub(super) async fn start(
     .execute(pool)
     .await?;
     Ok(id)
+}
+
+pub(super) async fn started_at(
+    pool: &PgPool,
+    run_id: Uuid,
+) -> sqlx::Result<chrono::DateTime<chrono::Utc>> {
+    sqlx::query_scalar!(
+        r#"SELECT started_at AS "at: chrono::DateTime<chrono::Utc>"
+             FROM harvest_parity_runs WHERE id = $1"#,
+        run_id,
+    )
+    .fetch_one(pool)
+    .await
 }
 
 /// How many of Harvest's reports a running check has read. Only shown, so a
@@ -429,6 +443,7 @@ pub(super) async fn finish(
               SET status = 'succeeded', finished_at = now(), months = $3, weeks = $4,
                   harvest_rounding = $5, horae_rounding = $6, counts = $7, not_imported = $8,
                   expenses_excluded = $9, unexplained = $10, pending = $11, snapshot_at = $12,
+                  harvest_account_id = $13, harvest_role = $14,
                   watermarks = COALESCE((SELECT synced_watermark FROM harvest_credentials
                                           WHERE org_id = $2), '{}')
             WHERE id = $1 AND org_id = $2"#,
@@ -444,6 +459,8 @@ pub(super) async fn finish(
         unexplained,
         pending,
         meta.snapshot_at as DateTime<Utc>,
+        meta.harvest_account_id,
+        meta.harvest_role.map(HarvestRole::as_str),
     )
     .execute(&mut *tx)
     .await?;

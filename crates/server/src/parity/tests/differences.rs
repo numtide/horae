@@ -342,6 +342,78 @@ async fn the_mirror_is_ready_after_a_clean_check_of_every_month(pool: PgPool) {
     assert!(!mirror_ready(&harness).await);
 }
 
+/// A file import, even one that stopped halfway, changes Horae's side.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_file_import_that_ends_during_the_run_fails_it(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    // It ends after the run starts.
+    sqlx::query!(
+        r#"INSERT INTO horae_jobs (id, org_id, kind, payload, status, started_at, finished_at)
+           VALUES ($1, $2, 'harvest_csv_import',
+                   '{"version":1,"payload":{"kind":"HarvestCsv","value":{"mode":"Commit"}}}',
+                   'cancelled', now(), now() + interval '1 hour')"#,
+        Uuid::now_v7(),
+        harness.org,
+    )
+    .execute(&harness.pool)
+    .await
+    .unwrap();
+    let error = run_at(&harness, harness.server.base.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("during the parity run"),
+        "{error}"
+    );
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_run_harvest_refuses_marks_the_connection(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let refused = || Response {
+        status: 401,
+        headers: vec![],
+        body: vec![],
+    };
+    let server = Server::start_with_me(refused(), move |_| refused());
+    run_at(&harness, server.base.clone()).await.unwrap_err();
+    let marked = sqlx::query_scalar!(
+        r#"SELECT refused_at IS NOT NULL AS "marked!" FROM harvest_credentials WHERE org_id = $1"#,
+        harness.org,
+    )
+    .fetch_one(&harness.pool)
+    .await
+    .unwrap();
+    assert!(marked);
+}
+
+async fn run_at(harness: &Harness, base: url::Url) -> anyhow::Result<Uuid> {
+    let payload = Payload {
+        authority_id: harness.org,
+        months: ParityMonths::All,
+    };
+    let http = ApiHttp::local(base);
+    let job = Uuid::now_v7();
+    run(&harness.pool, &config(), harness.org, job, payload, http).await
+}
+
+/// The run asks Harvest who it reads as, whatever the connection was said to be.
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn a_run_as_a_manager_does_not_make_the_mirror_ready(pool: PgPool) {
+    let harness = Harness::import(pool, World::new()).await;
+    let world = harness.world.clone();
+    let manager = Server::start_as(&["manager"], move |url| world.lock().unwrap().answer(url));
+    let run_id = run_at(&harness, manager.base.clone()).await.unwrap();
+    let run = store::runs(&harness.pool, harness.org, Some(run_id), None, 1)
+        .await
+        .unwrap()
+        .remove(0);
+    assert_eq!((run.unexplained, run.pending), (0, 0));
+    assert!(!mirror_ready(&harness).await);
+    harness.run(ParityMonths::All).await;
+    assert!(mirror_ready(&harness).await);
+}
+
 /// A nightly run skips months, so a clean one says nothing about what a check
 /// of every month found, nor about a difference an earlier night found.
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]

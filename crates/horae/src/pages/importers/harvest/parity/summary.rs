@@ -31,6 +31,8 @@ async fn read() -> Read {
 pub fn ParitySummary(
     /// Bumped when an import ends, which changes what can be checked.
     refresh: Signal<u64>,
+    /// A check ended, which changes whether the mirror can be turned on.
+    on_checked: EventHandler<()>,
 ) -> Element {
     let tr = use_tr();
     let mut current = use_signal(|| None::<Read>);
@@ -42,6 +44,7 @@ pub fn ParitySummary(
         follow();
         refresh();
         async move {
+            let mut was_checking = false;
             loop {
                 let now = read().await;
                 // One failed read says nothing of a check under way.
@@ -51,6 +54,7 @@ pub fn ParitySummary(
                     stale.set(keep);
                 }
                 if keep {
+                    was_checking = true;
                     pause().await;
                     continue;
                 }
@@ -60,8 +64,12 @@ pub fn ParitySummary(
                     current.set(Some(now));
                 }
                 if !checking {
+                    if was_checking {
+                        on_checked.call(());
+                    }
                     return;
                 }
+                was_checking = true;
                 pause().await;
             }
         }

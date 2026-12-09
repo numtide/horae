@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE harvest_parity_runs SET months_mode = 'nightly'\n          WHERE id = (SELECT id FROM harvest_parity_runs WHERE org_id = $1\n                       ORDER BY started_at DESC, id DESC LIMIT 1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4613dbe95ab3fb4d836d70b3e143b59c7f853df75d9e425baad2db5ad6ea77ee"
+}

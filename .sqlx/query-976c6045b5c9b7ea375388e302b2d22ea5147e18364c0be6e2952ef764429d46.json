@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE horae_jobs SET error_kind = 'reconnect_required' WHERE org_id = $1 AND status = 'failed'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "976c6045b5c9b7ea375388e302b2d22ea5147e18364c0be6e2952ef764429d46"
+}
