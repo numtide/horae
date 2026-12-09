@@ -1944,6 +1944,48 @@ async fn a_mirror_that_is_off_says_what_it_needs_first() {
 }
 
 #[tokio::test]
+async fn a_mirror_asks_for_a_harvest_administrators_connection() {
+    use models::harvest_mirror::{MirrorNeed, MirrorState};
+    let page = |need| {
+        let mut off = mirror(MirrorState::Off, None, false);
+        off.needs = Some(need);
+        let (probe, ui) = mirrored_page(off);
+        let html = ui.html();
+        let panel = section(&html, "mirror-panel");
+        assert!(panel.contains("administrator"), "{panel}");
+        let turn_on = opening_tag(&html, "data-testid=\"mirror-turn-on\"");
+        assert!(turn_on.contains("disabled"), "{turn_on}");
+        (probe, ui)
+    };
+
+    let (probe, mut ui) = page(MirrorNeed::Administrator);
+    let html = ui.html();
+    assert!(
+        section(&html, "mirror-panel").contains("Reconnect as administrator"),
+        "{html}"
+    );
+    assert!(!html.contains("mirror-check"), "{html}");
+    ui.click("mirror-reconnect");
+    assert_eq!(*probe.connects.borrow(), 1);
+
+    let (probe, mut ui) = page(MirrorNeed::ConnectionCheck);
+    let html = ui.html();
+    assert!(
+        section(&html, "mirror-panel").contains("Check connection"),
+        "{html}"
+    );
+    assert!(!html.contains("mirror-reconnect"), "{html}");
+    *probe.checked_identity.borrow_mut() = identity(HarvestRole::Administrator);
+    probe.mirror.borrow_mut().as_mut().unwrap().needs = None;
+    ui.click("mirror-check");
+    ui.settle();
+    let html = ui.html();
+    assert!(!html.contains("mirror-check"), "{html}");
+    let turn_on = opening_tag(&html, "data-testid=\"mirror-turn-on\"");
+    assert!(!turn_on.contains("disabled"), "{turn_on}");
+}
+
+#[tokio::test]
 async fn a_ready_mirror_turns_on_after_a_confirmation() {
     use models::harvest_mirror::MirrorState;
     let (probe, mut ui) = mirrored_page(mirror(MirrorState::Off, None, false));
@@ -1954,8 +1996,8 @@ async fn a_ready_mirror_turns_on_after_a_confirmation() {
     let html = ui.html();
     for text in [
         "Turn on the mirror?",
-        "become read only",
-        "not turn it off yet",
+        "Records from Harvest become read only in Horae, and new ones can only be added in Harvest.",
+        "You can pause it, but not turn it off yet.",
     ] {
         assert!(html.contains(text), "{text}: {html}");
     }

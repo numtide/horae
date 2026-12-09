@@ -248,7 +248,7 @@ pub async fn store(
 
 /// Keep who Harvest says the connection acts as. With `connected_at`, only
 /// while the connection is still the one made then.
-pub(super) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
+pub(crate) async fn save_identity<'e, E: sqlx::PgExecutor<'e>>(
     exec: E,
     org_id: Uuid,
     identity: &HarvestIdentity,

@@ -260,7 +260,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 }
             }
             if mirrored {
-                MirrorPanel { status: mirror }
+                MirrorPanel { status: mirror, on_connect: connect, on_check: check }
             }
             match (&conn, &*history.read(), shown.clone()) {
                 (_, _, Some(job)) => rsx! {
@@ -307,7 +307,7 @@ pub fn HarvestOverview(outcome: ConnectOutcome) -> Element {
                 ParitySummary { refresh: ended, on_checked: reread_mirror }
             }
             if !mirrored {
-                MirrorPanel { status: mirror }
+                MirrorPanel { status: mirror, on_connect: connect, on_check: check }
             }
             section { class: "card p-0 overflow-hidden mt-6", aria_labelledby: "history-title",
                 // The flush table draws its own rule under the header; the other states need one.

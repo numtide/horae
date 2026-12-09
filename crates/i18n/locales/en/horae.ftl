@@ -882,6 +882,7 @@ harvest-needs = Needs
 harvest-needs-import = A finished import
 harvest-needs-import-end = The import to finish
 harvest-needs-connection = A connection to Harvest
+harvest-needs-administrator = A Harvest administrator's connection
 harvest-needs-check = A parity check of all months
 harvest-needs-unexplained = { $count ->
     [one] { $count } unexplained difference to settle
@@ -1017,7 +1018,8 @@ harvest-mirror-state-off = Off
 harvest-mirror-turn-on = Turn on…
 harvest-mirror-turn-on-title = Turn on the mirror?
 harvest-mirror-turn-on-confirm = Turn on
-harvest-mirror-turn-on-hint = Records from Harvest become read only in { -brand }.
+harvest-mirror-turn-on-hint = Records from Harvest become read only in { -brand }, and new ones can only be added in Harvest.
+# Goes once the mirror can be turned off (spec 027, T075).
 harvest-mirror-turn-on-no-way-back = You can pause it, but not turn it off yet.
 harvest-mirror-paused-administrator = An administrator paused it.
 harvest-mirror-paused-connection = Harvest refused the connection. Reconnect Harvest, then resume the mirror.

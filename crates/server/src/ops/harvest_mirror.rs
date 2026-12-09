@@ -17,6 +17,9 @@ use crate::models::harvest_mirror::{
 const SWITCHED_OFF: &str =
     "The Harvest mirror is not enabled on this server (HORAE_HARVEST_MIRROR)";
 const NOT_CONNECTED: &str = "Connect Harvest before turning the mirror on";
+const NOT_ADMINISTRATOR: &str =
+    "Reconnect Harvest as a Harvest administrator before turning the mirror on";
+const UNKNOWN_ROLE: &str = "Check the Harvest connection before turning the mirror on: it has to be a Harvest administrator's";
 const NO_FULL_IMPORT: &str =
     "Run a full Harvest import of the connected account before turning the mirror on";
 const IMPORT_RUNNING: &str = "Wait for the queued and running Harvest imports to finish";
@@ -73,6 +76,11 @@ async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> 
                                        WHERE j.org_id = $1 AND j.status = 'succeeded'
                                          AND j.kind IN ('harvest_api_import', $2)
                                          AND j.started_at > refused.at))) AS "connected!",
+             EXISTS(SELECT 1 FROM harvest_credentials
+                     WHERE org_id = $1 AND harvest_role = 'administrator') AS "administrator!",
+             -- Harvest has said who the connection acts as, whatever the role.
+             EXISTS(SELECT 1 FROM harvest_credentials
+                     WHERE org_id = $1 AND checked_at IS NOT NULL) AS "identified!",
              EXISTS(SELECT 1 FROM horae_jobs
                      WHERE org_id = $1 AND kind = 'harvest_api_import' AND status = 'succeeded'
                        AND account_generation = COALESCE(
@@ -90,6 +98,10 @@ async fn need(tx: &mut Tx, org_id: Uuid) -> Result<Option<MirrorNeed>, OpError> 
     .await?;
     if !checks.connected {
         Ok(Some(MirrorNeed::Connection))
+    } else if !checks.identified {
+        Ok(Some(MirrorNeed::ConnectionCheck))
+    } else if !checks.administrator {
+        Ok(Some(MirrorNeed::Administrator))
     } else if !checks.imported {
         Ok(Some(MirrorNeed::Import))
     } else if checks.importing {
@@ -123,6 +135,8 @@ pub async fn enable(
     if let Some(need) = need(tx, org_id).await? {
         return Err(OpError::conflict(match need {
             MirrorNeed::Connection => NOT_CONNECTED,
+            MirrorNeed::ConnectionCheck => UNKNOWN_ROLE,
+            MirrorNeed::Administrator => NOT_ADMINISTRATOR,
             MirrorNeed::Import => NO_FULL_IMPORT,
             MirrorNeed::ImportEnd => IMPORT_RUNNING,
             MirrorNeed::ParityCheck => NOT_CHECKED,

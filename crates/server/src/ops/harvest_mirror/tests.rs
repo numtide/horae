@@ -8,7 +8,7 @@ use crate::config::JobPolicy;
 use crate::jobs::{self, JobPayload};
 use crate::models::harvest_mirror::{MirrorEntityCounts, MirrorPassReport};
 use crate::ops::{Caller, NoEvents, OpError, begin};
-use horae_core::importers::harvest::types::{ImportMode, SyncScope};
+use horae_core::importers::harvest::types::{HarvestIdentity, HarvestRole, ImportMode, SyncScope};
 
 const KEY: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
@@ -27,8 +27,25 @@ async fn connected(pool: &PgPool) -> Org {
     org
 }
 
-/// Connects Harvest, or connects it again.
+/// Connects Harvest as an administrator of it, or connects it again.
 async fn connect(pool: &PgPool, org: &Org) {
+    connect_unidentified(pool, org).await;
+    identify(pool, org, Some(HarvestRole::Administrator)).await;
+}
+
+/// Harvest says who the connection acts as.
+async fn identify(pool: &PgPool, org: &Org, role: Option<HarvestRole>) {
+    let identity = HarvestIdentity {
+        user: "Ana Sanz".into(),
+        role,
+        company: None,
+    };
+    crate::importers::harvest::credentials::save_identity(pool, org.id, &identity, None)
+        .await
+        .unwrap();
+}
+
+async fn connect_unidentified(pool: &PgPool, org: &Org) {
     crate::importers::harvest::credentials::store(
         pool,
         org.id,
@@ -363,6 +380,40 @@ async fn a_connection_harvest_refuses_does_not_count(pool: PgPool) {
     )
     .await;
     assert_eq!(needs(&pool, &org).await, None);
+}
+
+#[sqlx::test(migrator = "crate::db::MIGRATOR")]
+async fn only_a_harvest_administrators_connection_turns_the_mirror_on(pool: PgPool) {
+    let org = connected(&pool).await;
+    imported(&pool, &org).await;
+    checked(&pool, &org, 0, 0).await;
+    let turn_on = async || {
+        as_admin(&pool, &org, async |tx, actor| {
+            enable(tx, actor, true, 300).await
+        })
+        .await
+    };
+    let refusal = async || match turn_on().await {
+        Err(OpError::Conflict(message)) => message,
+        other => panic!("{other:?}"),
+    };
+
+    // Someone connected, and Harvest has not said who.
+    connect_unidentified(&pool, &org).await;
+    assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::ConnectionCheck));
+    assert_eq!(refusal().await, UNKNOWN_ROLE);
+
+    // With no role Horae knows, checking again would not help.
+    for role in [Some(HarvestRole::Manager), Some(HarvestRole::Member), None] {
+        identify(&pool, &org, role).await;
+        assert_eq!(needs(&pool, &org).await, Some(MirrorNeed::Administrator));
+        assert_eq!(refusal().await, NOT_ADMINISTRATOR);
+    }
+    assert!(pass_jobs(&pool, &org).await.is_empty());
+
+    identify(&pool, &org, Some(HarvestRole::Administrator)).await;
+    assert_eq!(needs(&pool, &org).await, None);
+    assert_eq!(turn_on().await.unwrap().state, MirrorState::On);
 }
 
 #[sqlx::test(migrator = "crate::db::MIGRATOR")]
